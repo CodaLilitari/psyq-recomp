@@ -640,6 +640,10 @@ void psx_libgte_mul_matrix(psx_cpu *c, uint32_t pc);
  * which is also the answer; the first keeps its values. */
 void psx_libgte_mul_matrix_into_second(psx_cpu *c, uint32_t pc);
 
+/* The same composition with the product written to a third matrix, which
+ * is also the answer; both inputs keep their values. */
+void psx_libgte_mul_matrix_into_third(psx_cpu *c, uint32_t pc);
+
 /* libgte's one-vertex rotate, translate and perspective (vector, sxy, ir0,
  * flag): the packed short vector runs through RTPS; the new screen point,
  * interpolation factor and GTE flags land at the three outputs, and the
