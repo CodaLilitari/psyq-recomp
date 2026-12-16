@@ -37,6 +37,7 @@ static int device, step, last_slot = -1;
 static uint8_t sent[16], received[16];
 static unsigned exchanged, acks;
 static uint64_t pad_reads[2], unanswered[2];
+static uint64_t commands[256];        /* selections on slot 1, by the byte after the 01h address */
 
 static unsigned slot(void) { return (ctrl >> 13) & 1u; }
 static int selected(void) { return (ctrl & 0x0002u) != 0; }
@@ -65,6 +66,7 @@ static void end_selection(uint32_t pc) {
         psx_trace_event(pc, "%s", line);
         if (device == DEV_DONE && sent[0] == 0x01) pad_reads[last_slot & 1]++;
         else unanswered[last_slot & 1]++;
+        if (last_slot == 0 && exchanged >= 2 && sent[0] == 0x01) commands[sent[1]]++;
     }
     device = DEV_NONE;
     step = 0;
@@ -113,6 +115,7 @@ void psx_sio0_reset(void) {
     last_slot = -1;
     memset(pad_reads, 0, sizeof pad_reads);
     memset(unanswered, 0, sizeof unanswered);
+    memset(commands, 0, sizeof commands);
     psx_schedule(PSX_EVENT_SIO0, UINT64_MAX);
 }
 
@@ -216,4 +219,12 @@ void psx_sio0_report(FILE *out) {
                  "slot 2 (empty): %llu reads, %llu unanswered selections\n",
             (unsigned long long)pad_reads[0], (unsigned long long)unanswered[0],
             (unsigned long long)pad_reads[1], (unsigned long long)unanswered[1]);
+    int any = 0;
+    for (unsigned i = 0; i < 256; i++) any |= commands[i] != 0;
+    if (any) {
+        fprintf(out, "  slot 1 commands after the address:");
+        for (unsigned i = 0; i < 256; i++)
+            if (commands[i]) fprintf(out, " %02x=%llu", i, (unsigned long long)commands[i]);
+        fprintf(out, "\n");
+    }
 }
