@@ -27,6 +27,25 @@ DATA = 0x80100000
 COUNTER, BUFFER, STACK_TOP = DATA, DATA + 0x10, DATA + 0x1F0
 
 
+def gte_set(a: Asm, data: dict[int, int], ctrl: dict[int, int]) -> None:
+    for reg, value in data.items():
+        a.li(T0, value)
+        a.mtc2(T0, reg)
+    for reg, value in ctrl.items():
+        a.li(T0, value)
+        a.ctc2(T0, reg)
+
+
+def gte_store(a: Asm, regs: list[int], offset: int = 0) -> None:
+    """Copy GTE data registers to the RAM window, then FLAG (control register 31) after them."""
+    a.li(T2, DATA)
+    for i, reg in enumerate(regs):
+        a.swc2(reg, offset + 4 * i, T2)
+    a.cfc2(T0, 31)
+    a.nop()
+    a.sw(T0, offset + 4 * len(regs), T2)
+
+
 def bios_stub(a: Asm, name: str, vector: int, number: int) -> None:
     a.label(name)
     a.addiu(10, ZERO, vector)
@@ -346,6 +365,115 @@ class Runtime(unittest.TestCase):
         self.assertEqual(bytes(ram[0x20:0x22]), b"A\0")               # good ran once, and never resumed
         self.assertEqual(word(0x10), 1)
         self.assertEqual(word(0x1C), 0)                               # main never carried on
+
+    # -- the GTE (psx-spx, "Geometry Transformation Engine (GTE)"): the commands the first game runs --
+
+    def gte_words(self, ram: bytes, count: int) -> list[int]:
+        return [int.from_bytes(ram[4 * i:4 * i + 4], "little", signed=True) for i in range(count)]
+
+    def gte_main(self, body) -> Asm:
+        a = Asm(BASE)
+        a.label("main")
+        body(a)
+        a.jr(RA)
+        a.nop()
+        return a
+
+    def test_gte_mvmva_multiplies_and_translates(self):
+        """Identity rotation scaled by 1.0, plus a translation: MAC and IR hold V0+TR. sf=1."""
+        def body(a):
+            gte_set(a,
+                    data={0: ((-200 & 0xFFFF) << 16) | 100, 1: 300},          # V0 = (100, -200, 300)
+                    ctrl={0: 0x1000, 2: 0x1000, 4: 0x1000,                    # RT11 = RT22 = RT33 = 1.0
+                          5: 10, 6: 20, 7: 30})                               # TR = (10, 20, 30)
+            a.gte(0x480012)                                                   # MVMVA sf=1 mx=RT v=V0 cv=TR lm=0
+            gte_store(a, [25, 26, 27, 9, 10, 11])                             # MAC1..3, IR1..3, FLAG
+        stop, _, ram = self.run_program(self.gte_main(body), "main", "gte-mvmva")
+        self.assertEqual(stop, 5, self.last_stderr)
+        self.assertEqual(self.gte_words(ram, 7), [110, -180, 330, 110, -180, 330, 0])
+
+    def test_gte_mvmva_saturates_ir_and_sets_flag(self):
+        """A near-8x diagonal takes IR past 16 bits: lm=1 clamps at 0, FLAG carries both IR bits."""
+        def body(a):
+            gte_set(a,
+                    data={0: ((-8192 & 0xFFFF) << 16) | 8192, 1: 0},          # V0 = (8192, -8192, 0)
+                    ctrl={0: 0x7FFF, 2: 0x7FFF, 4: 0x7FFF})                   # diag = 7.9998
+            a.gte(0x486412)                                                   # MVMVA sf=1 cv=None lm=1
+            gte_store(a, [25, 26, 27, 9, 10, 11])
+        stop, _, ram = self.run_program(self.gte_main(body), "main", "gte-mvmva-sat")
+        self.assertEqual(stop, 5, self.last_stderr)
+        words = self.gte_words(ram, 7)
+        self.assertEqual(words[:6], [65534, -65534, 0, 32767, 0, 0])          # MAC keeps the value, IR clamps
+        self.assertEqual(words[6] & 0xFFFFFFFF, 0x81800000)                   # IR1+IR2 saturated, summary bit
+
+    def test_gte_rtps_projects_one_vertex(self):
+        """Identity rotation: the vertex lands at (OFX + x*H/z, OFY + y*H/z) in the FIFO heads."""
+        def body(a):
+            gte_set(a,
+                    data={0: ((-128 & 0xFFFF) << 16) | 256, 1: 512},          # V0 = (256, -128, 512)
+                    ctrl={0: 0x1000, 2: 0x1000, 4: 0x1000,
+                          24: 160 << 16, 25: 120 << 16, 26: 512})             # OFX, OFY, H
+            a.gte(0x0180001)                                                  # RTPS sf=1
+            gte_store(a, [14, 19, 8, 9, 10, 11])                              # SXY2, SZ3, IR0, IR1..3, FLAG
+        stop, _, ram = self.run_program(self.gte_main(body), "main", "gte-rtps")
+        self.assertEqual(stop, 5, self.last_stderr)
+        words = self.gte_words(ram, 7)
+        self.assertEqual(words[0] & 0xFFFFFFFF, ((-8 & 0xFFFF) << 16) | 416)   # SX=160+256, SY=120-128
+        self.assertEqual(words[1:], [512, 0, 256, -128, 512, 0])
+
+    def test_gte_nclip_and_avsz3(self):
+        """The clip test's signed area in MAC0, then the averaged Z in OTZ."""
+        def body(a):
+            gte_set(a,
+                    data={12: 0, 13: 10, 14: 20 << 16,                        # (0,0), (10,0), (0,20)
+                          17: 100, 18: 200, 19: 300},                         # SZ1..SZ3
+                    ctrl={29: 0x1000})                                        # ZSF3 = 1.0 in 12-bit fraction
+            a.gte(0x1400006)                                                  # NCLIP
+            a.li(T2, DATA)
+            a.swc2(24, 0, T2)                                                 # MAC0 = 10*20
+            a.gte(0x158002D)                                                  # AVSZ3
+            a.swc2(7, 4, T2)                                                  # OTZ
+            a.swc2(24, 8, T2)                                                 # MAC0
+            a.cfc2(T0, 31)
+            a.nop()
+            a.sw(T0, 12, T2)
+        stop, _, ram = self.run_program(self.gte_main(body), "main", "gte-nclip")
+        self.assertEqual(stop, 5, self.last_stderr)
+        self.assertEqual(self.gte_words(ram, 4), [200, 600, 600 * 4096, 0])
+
+    def test_gte_op_and_sqr(self):
+        """Cross product against the rotation diagonal, then squares (the big one saturates IR3)."""
+        def body(a):
+            gte_set(a,
+                    data={9: 2, 10: 3, 11: 4},                                # IR = (2, 3, 4)
+                    ctrl={0: 5, 2: 6, 4: 7})                                  # D = (RT11, RT22, RT33) = (5, 6, 7)
+            a.gte(0x170000C)                                                  # OP sf=0 lm=0
+            a.li(T2, DATA)
+            for i, reg in enumerate((25, 26, 27)):
+                a.swc2(reg, 4 * i, T2)
+            gte_set(a, data={9: -3, 10: 4, 11: 256}, ctrl={})
+            a.gte(0x0A00028)                                                  # SQR sf=0
+            gte_store(a, [25, 26, 27, 9, 10, 11], offset=12)
+        stop, _, ram = self.run_program(self.gte_main(body), "main", "gte-op-sqr")
+        self.assertEqual(stop, 5, self.last_stderr)
+        words = self.gte_words(ram, 10)
+        self.assertEqual(words[:3], [4 * 6 - 3 * 7, 2 * 7 - 4 * 5, 3 * 5 - 2 * 6])
+        self.assertEqual(words[3:9], [9, 16, 65536, 9, 16, 32767])
+        self.assertEqual(words[9] & 0xFFFFFFFF, 0x00400000)                   # IR3 saturated; outside the summary
+
+    def test_gte_dpcs_depth_cues_a_colour(self):
+        """Half-way to a black far colour (IR0 = 1/2): each byte halves in the FIFO, code kept."""
+        def body(a):
+            gte_set(a,
+                    data={6: 0x2A204080, 8: 0x0800},                          # RGBC R=80h G=40h B=20h code 2Ah; IR0
+                    ctrl={21: 0, 22: 0, 23: 0})                               # FC = black
+            a.gte(0x0780010)                                                  # DPCS
+            gte_store(a, [22, 9, 10, 11])                                     # RGB2, IR1..3, FLAG
+        stop, _, ram = self.run_program(self.gte_main(body), "main", "gte-dpcs")
+        self.assertEqual(stop, 5, self.last_stderr)
+        words = self.gte_words(ram, 5)
+        self.assertEqual(words[0] & 0xFFFFFFFF, 0x2A102040)
+        self.assertEqual(words[1:], [1024, 512, 256, 0])
 
 
 if __name__ == "__main__":
