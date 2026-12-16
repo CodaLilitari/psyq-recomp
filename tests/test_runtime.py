@@ -1858,6 +1858,31 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x3C), word(0x40), word(0x44), word(0x48)), (25, 3072, 4096, 0))
         self.assertEqual((word(0x4C), word(0x50), word(0x54), word(0x58)), (25, 0, 5120, 0))
 
+    def test_bios_strstr(self):
+        """BIOS A(24h) strstr: finds a needle in the middle and at the last
+        character, answers the haystack itself for an empty needle, and 0
+        when the needle is absent or longer than the haystack tail."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for off, val in ((0x80, 0x6C6C6568), (0x84, 0x6F77206F), (0x88, 0x00646C72),   # "hello world"
+                         (0x90, 0x00726F77), (0x98, 0x007A7978),                       # "wor", "xyz"
+                         (0xA8, 0x6C6C6568), (0xAC, 0x6F77206F), (0xB0, 0x21646C72),   # "hello world!"
+                         (0xB8, 0x00000064)):                                          # "d"
+            a.li(T1, val); a.sw(T1, off, S0)
+        a.sw(ZERO, 0xA0, S0)                                                           # ""
+        for i, needle in enumerate((0x90, 0x98, 0xA0, 0xA8, 0xB8)):
+            a.li(A0, DATA + 0x80); a.li(A1, DATA + needle)
+            a.jal("strstr"); a.nop(); a.sw(V0, 4 * i, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        bios_stub(a, "strstr", 0xA0, 0x24)
+        stop, _, ram = self.run_program(a, "main", "biosstrstr")
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(tuple(uword(4 * i) for i in range(5)),
+                         (DATA + 0x86, 0, DATA + 0x80, 0, DATA + 0x8A))
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

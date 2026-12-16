@@ -622,6 +622,16 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             RET(found);
             break;
         }
+        case 0x24: { /* strstr */
+            uint32_t n = psx_guest_strlen(a1), found = n == 0 ? a0 : 0;
+            for (uint32_t i = 0; !found && read8(a0 + i); i++) {
+                uint32_t j = 0;
+                while (j < n && read8(a0 + i + j) == read8(a1 + j)) j++;
+                if (j == n) found = a0 + i;
+            }
+            RET(found);
+            break;
+        }
         case 0x28: /* bzero(dst, len) */
             for (uint32_t i = 0; i < a1; i++) write8(a0 + i, 0);
             RET(a0);
