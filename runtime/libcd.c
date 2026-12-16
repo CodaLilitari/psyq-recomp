@@ -446,3 +446,56 @@ void psx_libcd_control_blocking(psx_cpu *c, uint32_t pc, const psx_libcd_wait_la
                                 const psx_libcd_control_layout *l) {
     control_run(c, pc, w, l, CONTROL_BLOCKING);
 }
+
+/* ---- CD_init: resetting the controller ----------------------------------------------------- */
+
+void psx_libcd_cd_init(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *w,
+                       const psx_libcd_cw_layout *cw, const psx_libcd_init_layout *l) {
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t value = 0xFFFFFFFFu;
+    c->cycles += 12;   /* entry and the banner print */
+    c->cycles += 19;
+    psx_sb(c, cw->last_command, 0, pc);
+    psx_sb(c, cw->saved_mode, 0, pc);
+    psx_sw(c, w->data_callback, 0, pc);
+    psx_sw(c, w->sync_callback, 0, pc);
+    psx_sw(c, l->clear_word, 0, pc);
+    psx_sw(c, l->status_byte, 0, pc);
+    psx_call(c, l->enter_helper, pc);   /* arguments pass through, as the guest leaves them */
+    c->cycles += 4;
+    guest_call(c, pc, l->install_helper, 2, l->handler);
+    c->cycles += 26;
+    psx_sb(c, psx_lw(c, w->port0_word, pc), 1, pc);
+    while (psx_lbu(c, psx_lw(c, l->port3_word, pc), pc) & 7u) {   /* acknowledge all pending */
+        c->cycles += 43;
+        psx_sb(c, psx_lw(c, w->port0_word, pc), 1, pc);
+        psx_sb(c, psx_lw(c, l->port3_word, pc), 7, pc);
+        psx_sb(c, psx_lw(c, cw->port2_word, pc), 7, pc);
+        loop_check(c, pc);
+    }
+    c->cycles += 44;
+    psx_sb(c, w->sync_bytes + 2, 0, pc);
+    psx_sb(c, w->sync_bytes + 1, psx_lbu(c, w->sync_bytes + 2, pc), pc);
+    psx_sb(c, w->sync_bytes, 2, pc);
+    psx_sb(c, psx_lw(c, w->port0_word, pc), 0, pc);
+    psx_sb(c, psx_lw(c, l->port3_word, pc), 0, pc);
+    psx_sw(c, psx_lw(c, l->com_delay_word, pc), 4901, pc);
+    guest_call4(c, pc, l->cd_cw, 1, 0, 0, 0);   /* Getstat; the answer is dropped */
+    c->cycles += 10;
+    if (psx_lw(c, l->status_byte, pc) & 0x10u) {
+        c->cycles += 4;
+        guest_call4(c, pc, l->cd_cw, 1, 0, 0, 0);
+    }
+    c->cycles += 5;
+    if (guest_call4(c, pc, l->cd_cw, 10, 0, 0, 0) != 0) goto done;   /* Init */
+    c->cycles += 7;
+    if (guest_call4(c, pc, l->cd_cw, 12, 0, 0, 0) != 0) { c->cycles += 1; goto done; }   /* Demute */
+    c->cycles += 4;
+    value = guest_call(c, pc, cw->cd_sync, 0, 0) == 2u ? 0u : 0xFFFFFFFFu;
+    c->cycles += 6;
+done:
+    c->cycles += 8;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}

@@ -135,14 +135,27 @@ static psx_libcd_wait_layout wait_layout(psx_cpu *c) {
 void harness_cd_sync(psx_cpu *c) { psx_libcd_wait_layout l = wait_layout(c); psx_libcd_sync(c, 0, &l); }
 void harness_cd_ready(psx_cpu *c) { psx_libcd_wait_layout l = wait_layout(c); psx_libcd_ready(c, 0, &l); }
 void harness_cd_datasync(psx_cpu *c) { psx_libcd_wait_layout l = wait_layout(c); psx_libcd_datasync(c, 0, &l); }
-void harness_cd_cw(psx_cpu *c) {
-    /* CD_cw's tables at DATA+0x300.. (inputs), its saved bytes and RAM ports inside
-     * the returned window at DATA+0x1C0... */
-    psx_libcd_wait_layout w = wait_layout(c);
+/* CD_cw's tables at DATA+0x300.. (inputs), its saved bytes and RAM ports inside
+ * the returned window at DATA+0x1C0... */
+static psx_libcd_cw_layout cw_layout(psx_cpu *c) {
     psx_libcd_cw_layout l = {0x801001F0u, 0x80100300u, 0x801003A0u, 0x801001C0u, 0x801001C4u,
                              0x801001C5u, 0x801001CCu, 0x801001D0u, 0, 0x801001F4u};
     l.cd_sync = psx_lw(c, 0x801001D4u, 0);
+    return l;
+}
+void harness_cd_cw(psx_cpu *c) {
+    psx_libcd_wait_layout w = wait_layout(c);
+    psx_libcd_cw_layout l = cw_layout(c);
     psx_libcd_cw(c, 0, &w, &l);
+}
+void harness_cd_init(psx_cpu *c) {
+    psx_libcd_wait_layout w = wait_layout(c);
+    psx_libcd_cw_layout cw = cw_layout(c);
+    psx_libcd_init_layout l = {0x801001F8u, 0x801001E8u, 0x801001ECu, 0x801001E4u, 0, 0, 0x80100ABCu, 0};
+    l.enter_helper = psx_lw(c, 0x801001D8u, 0);
+    l.install_helper = psx_lw(c, 0x801001DCu, 0);
+    l.cd_cw = psx_lw(c, 0x801001E0u, 0);
+    psx_libcd_cd_init(c, 0, &w, &cw, &l);
 }
 
 /* The CdControl test's layout: status byte in the window, flag table outside it,

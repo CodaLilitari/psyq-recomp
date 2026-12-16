@@ -555,6 +555,82 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x20), word(0x24)), (0xCA11, 0xCA11))   # callback restored
         self.assertEqual(word(0x1CC), 2)                   # CD_sync only on sent blockings
 
+    def test_native_libcd_cd_init(self):
+        """The native CD_init (emitter override): clears the library state, installs
+        the handler through the guest helpers, acknowledges a pending interrupt on
+        the real CD model, primes COM_DELAY and the result codes, then Getstat (twice
+        while the status bit is set by the install stub), Init, Demute and CD_sync
+        through a recording CD_cw stub; a failing Init answers -1 at once."""
+        a = Asm(BASE)
+        a.label("enter_stub")
+        a.li(T0, DATA); a.lw(T1, 0x1A4, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1A4, T0)
+        a.jr(RA); a.nop()
+        a.label("install_stub")                            # records (2, handler); revives the status bit
+        a.li(T0, DATA); a.sw(A0, 0x1A8, T0); a.sw(A1, 0x1AC, T0)
+        a.lw(T1, 0x1B0, T0); a.nop(); a.beq(T1, ZERO, "inst_done"); a.nop()
+        a.addiu(T1, ZERO, 0x10); a.sb(T1, 0x1F8, T0)
+        a.label("inst_done"); a.jr(RA); a.nop()
+        a.label("cw_stub")                                 # logs commands; fails the named one
+        a.li(T0, DATA); a.lw(T1, 0x190, T0); a.nop()
+        a.addiu(T2, T0, 0x194); a.addu(T2, T2, T1); a.sb(A0, 0, T2)
+        a.addiu(T1, T1, 1); a.sw(T1, 0x190, T0)
+        a.lw(T1, 0x1B4, T0); a.nop(); a.bne(A0, T1, "cw_ok"); a.nop()
+        a.addiu(V0, ZERO, -1); a.jr(RA); a.nop()
+        a.label("cw_ok"); a.addu(V0, ZERO, ZERO); a.jr(RA); a.nop()
+        a.label("sync_stub")
+        a.li(T0, DATA); a.lw(T1, 0x1BC, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1BC, T0)
+        a.lw(V0, 0x1C8, T0); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, stub in ((0x1D8, "enter_stub"), (0x1DC, "install_stub"),
+                           (0x1E0, "cw_stub"), (0x1D4, "sync_stub")):
+            a.li(T1, a.labels[stub]); a.sw(T1, slot, S0)
+        a.li(T1, 0x1F801800); a.sw(T1, 0x138, S0)          # real CD ports through the words
+        a.li(T1, 0x1F801801); a.sw(T1, 0x1CC, S0)
+        a.li(T1, 0x1F801802); a.sw(T1, 0x1D0, S0)
+        a.li(T1, 0x1F801803); a.sw(T1, 0x1EC, S0)
+        a.li(T1, 0x1F801020); a.sw(T1, 0x1E4, S0)
+        a.li(T1, 0xCA11); a.sw(T1, 0x134, S0)              # callbacks and saved bytes to clear
+        a.li(T1, 0xCA12); a.sw(T1, 0x130, S0)
+        a.addiu(T1, ZERO, 0x66); a.sb(T1, 0x1C4, S0)
+        a.addiu(T1, ZERO, 0x77); a.sb(T1, 0x1C5, S0)
+        a.li(T1, 0xFFFFFFFF); a.sw(T1, 0x1E8, S0)
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x1B0, S0)          # install revives the status bit
+        a.addiu(T1, ZERO, 0xFF); a.sw(T1, 0x1B4, S0)       # no command fails yet
+        a.addiu(T1, ZERO, 2); a.sw(T1, 0x1C8, S0)          # CD_sync will say 2
+        a.lui(T0, 0x1F80)                                  # raise a pending CD interrupt
+        a.sb(ZERO, 0x1800, T0)
+        a.addiu(T1, ZERO, 1); a.sb(T1, 0x1801, T0)
+        a.sb(T1, 0x1800, T0)                               # index 1: watch the interrupt flags
+        a.label("pend"); a.lbu(T1, 0x1803, T0); a.nop(); a.andi(T1, T1, 7)
+        a.beq(T1, ZERO, "pend"); a.nop()
+        a.jal("init"); a.nop(); a.sw(V0, 0, S0)
+        a.lui(T0, 0x1F80); a.addiu(T1, ZERO, 1); a.sb(T1, 0x1800, T0)
+        a.lbu(T1, 0x1803, T0); a.nop(); a.andi(T1, T1, 7); a.sw(T1, 0xC, S0)   # flags after
+        a.lui(T0, 0x1F80); a.lw(T1, 0x1020, T0); a.nop(); a.sw(T1, 8, S0)      # COM_DELAY
+        a.addiu(T1, ZERO, 10); a.sw(T1, 0x1B4, S0)         # Init fails this time
+        a.sw(ZERO, 0x190, S0)                              # fresh command log
+        a.jal("init"); a.nop(); a.sw(V0, 4, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("init"); a.jr(RA); a.nop()                 # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdinit", overrides={"init": "harness_cd_init"},
+            roots=["enter_stub", "install_stub", "cw_stub", "sync_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0), word(4)), (0, -1))      # success, then Init refuses
+        self.assertEqual(word(0xC), 0)                     # pending interrupt acknowledged
+        self.assertEqual(word(8), 4901)                    # COM_DELAY primed
+        self.assertEqual(ram[0x194:0x194 + word(0x190)], bytes([1, 1, 10]))   # second run's sends
+        self.assertEqual(word(0x1A4), 2)                   # enter helper, once per run
+        self.assertEqual((word(0x1A8), uword(0x1AC)), (2, DATA + 0xABC))       # handler installed
+        self.assertEqual((ram[0x1C4], ram[0x1C5]), (0, 0))                     # saved bytes cleared
+        self.assertEqual((word(0x130), word(0x134), uword(0x1E8)), (0, 0, 0))  # callbacks, word cleared
+        self.assertEqual(ram[0x100:0x103], bytes([2, 0, 0]))                   # result codes primed
+        self.assertEqual(word(0x1BC), 1)                   # CD_sync only on the good run
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

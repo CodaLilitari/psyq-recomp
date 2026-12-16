@@ -214,6 +214,26 @@ void psx_libcd_control_no_result(psx_cpu *c, uint32_t pc, const psx_libcd_wait_l
 void psx_libcd_control_blocking(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait,
                                 const psx_libcd_control_layout *layout);
 
+/* CD_init's own state: the words it clears and writes while resetting the controller. */
+typedef struct psx_libcd_init_layout {
+    uint32_t status_byte;    /* byte (cleared as a word, read for its 0x10 bit) */
+    uint32_t clear_word;     /* word cleared beside it */
+    uint32_t port3_word;     /* word holding 1F801803h */
+    uint32_t com_delay_word; /* word holding the COM_DELAY address (1F801020h) */
+    uint32_t enter_helper;   /* guest helper called before installing (arguments pass through) */
+    uint32_t install_helper; /* guest helper called with (2, handler) */
+    uint32_t handler;        /* the CD interrupt handler it installs */
+    uint32_t cd_cw;          /* guest CD_cw entry */
+} psx_libcd_init_layout;
+
+/* libcd CD_init: clears the saved bytes, callbacks and status, installs the CD
+ * interrupt handler through the guest helpers, acknowledges every pending CD
+ * interrupt, primes the result codes (2, 0, 0) and COM_DELAY, then Getstat (again
+ * while the status bit is set), Init and Demute through CD_cw and a final CD_sync.
+ * Answers 0, or -1 at the first step that fails. Its banner print is skipped. */
+void psx_libcd_cd_init(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait,
+                       const psx_libcd_cw_layout *cw, const psx_libcd_init_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
