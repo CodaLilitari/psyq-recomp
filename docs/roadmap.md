@@ -11,7 +11,8 @@ Each phase is checked against a game before the next starts. The first game is *
 
 - `tools/psxscan.py` (15 December): control-flow discovery from the entry point, `jal` targets, prologues and code pointers in data; BIOS call stubs; I/O access, direct and through variables; GTE use; calls that leave the binary; the library boundary given the libraries' start address.
 - `recomp/mips/isa.py` and `recomp/mips/analysis.py` (15 December): the full decoder with a test per opcode; discovery as a module that `psxscan.py` uses; switch tables bounded by their `sltiu`, also with the base in a saved register; callbacks without a frame, from data and from the addresses code builds; the second return of `setjmp`; per-function bodies, tail calls, load delay hazards.
-- Next: overlay entry points from the main program's calls; library identification, by behaviour first (registers touched, BIOS calls made, strings printed), then signature sets once two or three PSY-Q games have been surveyed.
+- Done, 15 December: overlay entry points from the main program's calls, each taken only where it fits the overlay's code.
+- Next: library identification, by behaviour first (registers touched, BIOS calls made, strings printed), then signature sets once two or three PSY-Q games have been surveyed.
 
 ## Phase 2: the recompiler (first version, 15 December 2026)
 

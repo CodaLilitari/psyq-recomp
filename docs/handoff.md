@@ -2,7 +2,7 @@
 
 ## Pick up here (end of 15 December 2026)
 
-Andrei paused the work at about 22:00 Eastern. Everything is committed and pushed. The code is as of `0f5b522`; the commits after it add only these notes. *Special Forces* (OpenMKSF) runs 14,033 frames and stops at its own process scheduler, which needs host fibers. That is the next piece of work here:
+Andrei paused the work at about 22:00 Eastern. Everything is committed and pushed. The code is as of `0f5b522`; the commits after it change only the documentation. *Special Forces* (OpenMKSF) runs 14,033 frames and stops at its own process scheduler, which needs host fibers. That is the next piece of work here:
 
 1. **`runtime/fiber.c`**: create, switch to and destroy a fiber, and find the main one. It uses `ucontext` on Linux and macOS (with the feature macros it needs) and Windows fibers (`ConvertThreadToFiber`, `CreateFiber`, `SwitchToFiber`), with a few hundred KB of stack each.
 2. **`psx_stop` inside a fiber.** It must not `longjmp` across stacks. Record the stop, switch to the main fiber, and leave the run from there; every switch back to the main fiber checks for a pending stop. Interrupts are fine as they are: the BIOS's `setjmp` and `longjmp` stay inside one fiber.
