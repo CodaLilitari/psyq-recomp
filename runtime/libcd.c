@@ -1,0 +1,34 @@
+/* psyq-recomp runtime: native libcd replacements (Phase 4).
+ *
+ * Written from the behaviour of the library as the first game's copy is observed to work
+ * and from psx-spx's CD-ROM chapters; nothing here is library code. First slice: the two
+ * pure position conversions, which touch no device and no library state, so the rest of
+ * libcd (still recompiled, on the CD controller model) cannot tell the difference.
+ */
+#include "psx.h"
+
+/* BCD as the library decodes it: high nibble times ten plus low nibble, with no
+ * validity clamp (a nibble above 9 just counts higher). */
+static uint32_t unbcd(uint32_t byte) { return (byte >> 4) * 10u + (byte & 15u); }
+static uint32_t bcd(uint32_t value) { return ((value / 10u) << 4) | (value % 10u); }
+
+void psx_libcd_pos_to_int(psx_cpu *c, uint32_t pc) {
+    uint32_t at = c->r[4];
+    uint32_t minutes = unbcd(psx_lbu(c, at, pc));
+    uint32_t seconds = unbcd(psx_lbu(c, at + 1, pc));
+    uint32_t frames = unbcd(psx_lbu(c, at + 2, pc));
+    c->r[2] = (minutes * 60u + seconds) * 75u + frames - 150u;
+}
+
+void psx_libcd_int_to_pos(psx_cpu *c, uint32_t pc) {
+    int32_t total = (int32_t)c->r[4] + 150;
+    uint32_t out = c->r[5];
+    int32_t frames = total % 75;
+    total /= 75;
+    int32_t seconds = total % 60;
+    int32_t minutes = total / 60;
+    psx_sb(c, out, bcd((uint32_t)minutes), pc);
+    psx_sb(c, out + 1, bcd((uint32_t)seconds), pc);
+    psx_sb(c, out + 2, bcd((uint32_t)frames), pc);
+    c->r[2] = out;
+}

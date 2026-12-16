@@ -114,6 +114,12 @@ typedef struct psx_libetc_vsync_layout {
  * exactly as they are inside recompiled code. */
 void psx_libetc_vsync(psx_cpu *c, uint32_t pc, const psx_libetc_vsync_layout *layout);
 
+/* libcd's position conversions: three BCD bytes (minutes, seconds, frames at 75 a second)
+ * at a0 to a sector number in v0, counting the two-second pregap; and back, from a sector
+ * in a0 to the bytes at a1, returning a1. Pure: no device, no library state. */
+void psx_libcd_pos_to_int(psx_cpu *c, uint32_t pc);
+void psx_libcd_int_to_pos(psx_cpu *c, uint32_t pc);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

@@ -111,6 +111,10 @@ void harness_vsync(psx_cpu *c) {
     psx_libetc_vsync(c, 0, &layout);
 }
 
+/* ---- the libcd test's conversions (tests/test_runtime.py) ---------------------------------------- */
+void harness_pos_to_int(psx_cpu *c) { psx_libcd_pos_to_int(c, 0); }
+void harness_int_to_pos(psx_cpu *c) { psx_libcd_int_to_pos(c, 0); }
+
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {

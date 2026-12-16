@@ -228,6 +228,38 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x58), 50)                      # 1050 - 1000
         self.assertEqual((word(4), word(8)), (4, 1000))      # last_counter, last_timer left behind
 
+    def test_native_libcd_position_conversions(self):
+        """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
+        seconds and frames to a sector number counting the two-second pregap, and back."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(T0, DATA)
+        a.li(T1, 0x56); a.sb(T1, 2, T0)                    # 02:34:56 as three BCD bytes
+        a.li(T1, 0x34); a.sb(T1, 1, T0)
+        a.li(T1, 0x02); a.sb(T1, 0, T0)
+        a.li(A0, DATA); a.jal("pos2int"); a.nop()
+        a.li(T0, DATA); a.sw(V0, 16, T0)                   # the sector number
+        a.addu(A0, V0, ZERO); a.li(A1, DATA + 32); a.jal("int2pos"); a.nop()
+        a.li(T0, DATA); a.sw(V0, 20, T0)                   # the returned pointer
+        a.addiu(A0, ZERO, 0); a.li(A1, DATA + 48); a.jal("int2pos"); a.nop()   # sector 0
+        a.li(T0, DATA); a.sw(ZERO, 0, T0)                  # 00:00:00
+        a.li(A0, DATA); a.jal("pos2int"); a.nop()
+        a.li(T0, DATA); a.sw(V0, 24, T0)                   # -150
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("pos2int"); a.jr(RA); a.nop()              # native (tests/harness.c)
+        a.label("int2pos"); a.jr(RA); a.nop()
+        stop, _, ram = self.run_program(a, "main", "cdpos",
+                                        overrides={"pos2int": "harness_pos_to_int",
+                                                   "int2pos": "harness_int_to_pos"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        self.assertEqual(word(16), (2 * 60 + 34) * 75 + 56 - 150)
+        self.assertEqual(int.from_bytes(ram[20:24], "little"), DATA + 32)
+        self.assertEqual(ram[32:35], bytes([0x02, 0x34, 0x56]))
+        self.assertEqual(ram[48:51], bytes([0x00, 0x02, 0x00]))
+        self.assertEqual(word(24), -150)
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)
