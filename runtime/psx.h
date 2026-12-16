@@ -608,6 +608,11 @@ void psx_libgte_square_root0(psx_cpu *c, uint32_t pc, const psx_libgte_tables_la
 void psx_libgte_normalize_long(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *layout);
 void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *layout);
 
+/* The long-in/short-out normalize some library copies carry beside the long
+ * and short forms: same body, word loads in, halfword stores out. */
+void psx_libgte_normalize_long_to_short(psx_cpu *c, uint32_t pc,
+                                        const psx_libgte_tables_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

@@ -133,6 +133,20 @@ void psx_libgte_normalize_long(psx_cpu *c, uint32_t pc, const psx_libgte_tables_
     psx_sw(c, out + 8u, z, pc);
 }
 
+/* The long-in/short-out normalize some library copies also carry: its entry
+ * charges 17 for the loads and its jump into the shared tail, then 3 more. */
+void psx_libgte_normalize_long_to_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *l) {
+    uint32_t in = c->r[4], out = c->r[5];
+    c->cycles += 17;
+    uint32_t x = psx_lw(c, in, pc), y = psx_lw(c, in + 4u, pc), z = psx_lw(c, in + 8u, pc);
+    c->cycles += 3;
+    normalize(c, pc, l, &x, &y, &z);
+    c->cycles += 9;
+    psx_sh(c, out, x, pc);
+    psx_sh(c, out + 2u, y, pc);
+    psx_sh(c, out + 4u, z, pc);
+}
+
 void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *l) {
     uint32_t in = c->r[4], out = c->r[5];
     c->cycles += 18;

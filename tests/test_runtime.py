@@ -1834,8 +1834,11 @@ class Runtime(unittest.TestCase):
         a.li(A0, DATA + 0xC0); a.li(A1, DATA + 0xC8); a.jal("norms"); a.nop(); a.sw(V0, 0x4C, S0)
         for i in range(3):
             a.lh(T1, 0xC8 + 2 * i, S0); a.nop(); a.sw(T1, 0x50 + 4 * i, S0)
+        a.li(A0, DATA + 0xA0); a.li(A1, DATA + 0xD0); a.jal("normls"); a.nop()   # long in, short out
+        for i in range(3):
+            a.lh(T1, 0xD0 + 2 * i, S0); a.nop(); a.sw(T1, 0x5C + 4 * i, S0)
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
-        for name in ("setrot", "settrans", "geomoff", "geomscr", "sqrt", "norml", "norms"):
+        for name in ("setrot", "settrans", "geomoff", "geomscr", "sqrt", "norml", "norms", "normls"):
             a.label(name); a.jr(RA); a.nop()                          # native (tests/harness.c)
         stop, _, ram = self.run_program(
             a, "main", "gtelib", overrides={"setrot": "harness_gte_set_rot",
@@ -1844,7 +1847,8 @@ class Runtime(unittest.TestCase):
                                             "geomscr": "harness_gte_geom_screen",
                                             "sqrt": "harness_gte_sqrt",
                                             "norml": "harness_gte_normalize_long",
-                                            "norms": "harness_gte_normalize_short"})
+                                            "norms": "harness_gte_normalize_short",
+                                            "normls": "harness_gte_normalize_lts"})
         self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
         word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
         uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
@@ -1857,6 +1861,7 @@ class Runtime(unittest.TestCase):
         # shifted right by the count's (31-26)/2 = 2.
         self.assertEqual((word(0x3C), word(0x40), word(0x44), word(0x48)), (25, 3072, 4096, 0))
         self.assertEqual((word(0x4C), word(0x50), word(0x54), word(0x58)), (25, 0, 5120, 0))
+        self.assertEqual((word(0x5C), word(0x60), word(0x64)), (3072, 4096, 0))
 
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
