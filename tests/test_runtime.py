@@ -130,6 +130,25 @@ class Runtime(unittest.TestCase):
         head, regs_line, window = result.stdout.splitlines()[:3]
         return int(head.split()[1]), [int(x, 16) for x in regs_line.split()], bytes.fromhex(window)
 
+    @staticmethod
+    def _emit_pad_xfer(a: Asm):
+        """xfer(a0): send one byte on SIO0; the reply in v0, in v1 whether IRQ7 (/ACK) followed."""
+        a.label("xfer")
+        a.lui(T0, 0x1F80)
+        a.label("tx_ready"); a.lhu(T1, 0x1044, T0); a.nop(); a.andi(T1, T1, 1); a.beq(T1, ZERO, "tx_ready"); a.nop()
+        a.sb(A0, 0x1040, T0)
+        a.label("rx_ready"); a.lhu(T1, 0x1044, T0); a.nop(); a.andi(T1, T1, 2); a.beq(T1, ZERO, "rx_ready"); a.nop()
+        a.lbu(V0, 0x1040, T0)
+        a.addiu(T2, ZERO, 200); a.addiu(V1, ZERO, 0)
+        a.label("ack_wait"); a.lw(T1, 0x1070, T0); a.nop(); a.andi(T1, T1, 0x80); a.bne(T1, ZERO, "acked"); a.nop()
+        a.addiu(T2, T2, -1); a.bne(T2, ZERO, "ack_wait"); a.nop()
+        a.jr(RA); a.nop()
+        a.label("acked"); a.addiu(V1, ZERO, 1)
+        a.label("ack_high"); a.lhu(T1, 0x1044, T0); a.nop(); a.andi(T1, T1, 0x80); a.bne(T1, ZERO, "ack_high"); a.nop()
+        a.lhu(T1, 0x104A, T0); a.nop(); a.ori(T1, T1, 0x10); a.sh(T1, 0x104A, T0)   # acknowledge JOY_STAT.9
+        a.addiu(T1, ZERO, -129); a.sw(T1, 0x1070, T0)                 # and IRQ7 in I_STAT
+        a.jr(RA); a.nop()
+
     def test_vblank_interrupt_reaches_a_custom_exit(self):
         """The libetc pattern: SaveState + SetCustomExitFromException, then interrupts arrive there."""
         a = Asm(BASE)
@@ -212,7 +231,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x40) & (1 << 24), 0)                   # busy cleared when it finished
 
     def test_pad_read_on_the_controller_port(self):
-        """A digital pad read by polling, as the libraries do it: 01 42 00 00 00, /ACK after all but the last."""
+        """The pad read in its digital mode, as the libraries do it: 01 42 00 00 00, /ACK after all but the last."""
         a = Asm(BASE)
         a.label("main")
         a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
@@ -237,22 +256,7 @@ class Runtime(unittest.TestCase):
         a.lui(T0, 0x1F80); a.sh(ZERO, 0x104A, T0)
         a.lhu(T1, 0x1044, T0); a.nop(); a.sh(T1, 20, S0)              # JOY_STAT when idle
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
-        # xfer(a0): send a byte, return the reply in v0 and in v1 whether IRQ7 (/ACK) followed
-        a.label("xfer")
-        a.lui(T0, 0x1F80)
-        a.label("tx_ready"); a.lhu(T1, 0x1044, T0); a.nop(); a.andi(T1, T1, 1); a.beq(T1, ZERO, "tx_ready"); a.nop()
-        a.sb(A0, 0x1040, T0)
-        a.label("rx_ready"); a.lhu(T1, 0x1044, T0); a.nop(); a.andi(T1, T1, 2); a.beq(T1, ZERO, "rx_ready"); a.nop()
-        a.lbu(V0, 0x1040, T0)
-        a.addiu(T2, ZERO, 200); a.addiu(V1, ZERO, 0)
-        a.label("ack_wait"); a.lw(T1, 0x1070, T0); a.nop(); a.andi(T1, T1, 0x80); a.bne(T1, ZERO, "acked"); a.nop()
-        a.addiu(T2, T2, -1); a.bne(T2, ZERO, "ack_wait"); a.nop()
-        a.jr(RA); a.nop()
-        a.label("acked"); a.addiu(V1, ZERO, 1)
-        a.label("ack_high"); a.lhu(T1, 0x1044, T0); a.nop(); a.andi(T1, T1, 0x80); a.bne(T1, ZERO, "ack_high"); a.nop()
-        a.lhu(T1, 0x104A, T0); a.nop(); a.ori(T1, T1, 0x10); a.sh(T1, 0x104A, T0)   # acknowledge JOY_STAT.9
-        a.addiu(T1, ZERO, -129); a.sw(T1, 0x1070, T0)                 # and IRQ7 in I_STAT
-        a.jr(RA); a.nop()
+        self._emit_pad_xfer(a)
         stop, _, ram = self.run_program(a, "main", "pad", env={"HARNESS_PAD": hex(0x4008)})   # cross + start
         self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-3000:])
         self.assertEqual(list(ram[0:5]), [0xFF, 0x41, 0x5A, 0xF7, 0xBF])   # high-Z, ID 5A41h, buttons active low
@@ -262,6 +266,42 @@ class Runtime(unittest.TestCase):
         stat = int.from_bytes(ram[20:22], "little")
         self.assertEqual(stat & 0x0287, 0x0005)                            # idle: TX ready 1 and 2, no IRQ
         self.assertIn("SIO0 slot 1: 01>ff 42>41 00>5a 00>f7 00>bf (4 ACK)", self.last_trace)
+
+    def test_pad_configuration_commands(self):
+        """Config mode the libraries' way: 43h in, 45h answered, 44h analog, 43h out, then a 9-byte read."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.lui(T0, 0x1F80)
+        a.addiu(T1, ZERO, 0x40); a.sh(T1, 0x104A, T0)                 # JOY_CTRL: reset
+        a.sh(ZERO, 0x104A, T0)
+        a.addiu(T1, ZERO, 0x0D); a.sh(T1, 0x1048, T0)                 # JOY_MODE
+        a.addiu(T1, ZERO, 0x88); a.sh(T1, 0x104E, T0)                 # JOY_BAUD: about 250 kHz
+        a.li(S0, DATA)
+        selections = [
+            (0,  [0x01, 0x43, 0x00, 0x01, 0x00]),                     # enter config (answers as a read)
+            (8,  [0x01, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            (24, [0x01, 0x44, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),   # analog LED on
+            (40, [0x01, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            (56, [0x01, 0x43, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),   # leave config
+            (72, [0x01, 0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),   # an analog read
+        ]
+        for at, send in selections:
+            a.lui(T0, 0x1F80); a.li(T1, 0x1003); a.sh(T1, 0x104A, T0)      # TXEN, /JOY1, ACK interrupt
+            for i, byte in enumerate(send):
+                a.addiu(A0, ZERO, byte); a.jal("xfer"); a.nop()
+                a.sb(V0, at + i, S0)
+            a.lui(T0, 0x1F80); a.sh(ZERO, 0x104A, T0)                      # deselect
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        self._emit_pad_xfer(a)
+        stop, _, ram = self.run_program(a, "main", "padcfg", env={"HARNESS_PAD": hex(0x4008)})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-3000:])
+        self.assertEqual(list(ram[0:5]), [0xFF, 0x41, 0x5A, 0xF7, 0xBF])          # still digital, this once
+        self.assertEqual(list(ram[8:17]), [0xFF, 0xF3, 0x5A, 0x01, 0x02, 0x00, 0x02, 0x01, 0x00])
+        self.assertEqual(list(ram[24:33]), [0xFF, 0xF3, 0x5A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        self.assertEqual(list(ram[40:49]), [0xFF, 0xF3, 0x5A, 0x01, 0x02, 0x01, 0x02, 0x01, 0x00])   # LED on
+        self.assertEqual(list(ram[56:65]), [0xFF, 0xF3, 0x5A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        self.assertEqual(list(ram[72:81]), [0xFF, 0x73, 0x5A, 0xF7, 0xBF, 0x80, 0x80, 0x80, 0x80])
 
     def test_overlays_share_a_region(self):
         """Two overlays loaded in turn at one address: each call runs the one in RAM at the time."""

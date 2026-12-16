@@ -89,7 +89,7 @@ enum {   /* a standard pad's buttons, in the order it sends them (psx-spx); bits
     PSX_PAD_L2 = 1u << 8, PSX_PAD_R2 = 1u << 9, PSX_PAD_L1 = 1u << 10, PSX_PAD_R1 = 1u << 11,
     PSX_PAD_TRIANGLE = 1u << 12, PSX_PAD_CIRCLE = 1u << 13, PSX_PAD_CROSS = 1u << 14, PSX_PAD_SQUARE = 1u << 15,
 };
-extern uint16_t psx_pad_buttons[2];                    /* held now, 1 = pressed; slot 1 has a digital pad */
+extern uint16_t psx_pad_buttons[2];                    /* held now, 1 = pressed; slot 1 has an analog pad */
 uint32_t psx_sio0_read(psx_cpu *c, uint32_t physical, int size);
 void psx_sio0_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_sio0_reset(void);

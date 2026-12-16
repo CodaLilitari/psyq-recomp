@@ -8,10 +8,15 @@
  * /ACK low a little later for a short while; with JOY_CTRL bit 12 set, that sets JOY_STAT bit 9
  * and raises IRQ7. Bit 9 is level-triggered: it cannot be acknowledged while /ACK is still low.
  *
- * What is plugged in: a standard digital pad (ID 5A41h) in slot 1, whose buttons come from
- * psx_pad_buttons; nothing in slot 2, and no memory cards. A byte nothing answers reads FFh and
- * gets no /ACK, as on hardware. The pad answers 43h (a DualShock's configuration command) like 42h,
- * a read; that a digital pad does so is a guess. Other commands get no answer after the address.
+ * What is plugged in: an analog pad in slot 1 (the SCPH-1200 form: digital until told otherwise,
+ * ID 5A41h, or 5A73h in analog mode), whose buttons come from psx_pad_buttons and whose sticks sit
+ * centred, there being no host sticks yet; nothing in slot 2, and no memory cards. A byte nothing
+ * answers reads FFh and gets no /ACK, as on hardware. The pad speaks the configuration protocol
+ * (psx-spx, "Controllers - Configuration Commands" and "Vibration/Rumble Control"): 43h enters and
+ * leaves config mode (ID 5AF3h, always nine bytes), 44h sets the analog LED, 45h to 48h and 4Ch
+ * answer the type and actuator questions with the analog pad's constants, and 4Dh gets and sets the
+ * rumble byte mapping, which is kept (there are no motors to drive). Entering config mode arms the
+ * watchdog: about a second with no communication resets the pad to digital, motors unmapped.
  * Timings are approximate and deterministic.
  */
 #include <string.h>
@@ -38,6 +43,17 @@ static uint8_t sent[16], received[16];
 static unsigned exchanged, acks;
 static uint64_t pad_reads[2], unanswered[2];
 static uint64_t commands[256];        /* selections on slot 1, by the byte after the 01h address */
+
+/* The analog pad in slot 1. Changes a command asks for (config mode, the LED, the rumble mapping)
+ * are noted as pending and take hold when the selection ends, as the transfer that carries them
+ * still answers in the old mode. */
+static int pad_config, pad_analog;
+static uint8_t pad_align[6];          /* 4Dh: which read bytes drive which motor; FFh = none */
+static int pend_config = -1, pend_analog = -1, pend_align;
+static uint8_t pend_align_bytes[6];
+static uint8_t cur_cmd, cur_in[6];    /* this selection's command and the bytes after its 00h */
+static int watchdog_armed;
+static uint64_t last_pad_byte;
 
 static unsigned slot(void) { return (ctrl >> 13) & 1u; }
 static int selected(void) { return (ctrl & 0x0002u) != 0; }
@@ -68,31 +84,109 @@ static void end_selection(uint32_t pc) {
         else unanswered[last_slot & 1]++;
         if (last_slot == 0 && exchanged >= 2 && sent[0] == 0x01) commands[sent[1]]++;
     }
+    if (pend_config >= 0) {
+        pad_config = pend_config;
+        if (pad_config) watchdog_armed = 1;
+        pend_config = -1;
+    }
+    if (pend_analog >= 0) { pad_analog = pend_analog; pend_analog = -1; }
+    if (pend_align) { memcpy(pad_align, pend_align_bytes, sizeof pad_align); pend_align = 0; }
     device = DEV_NONE;
     step = 0;
     exchanged = acks = 0;
+}
+
+/* How long a normal-mode reply is: nine bytes in analog mode; in digital mode, five, or more when
+ * the rumble mapping (4Dh) uses the later read bytes (the ID's low nibble grows with it). */
+static unsigned pad_length(void) {
+    if (pad_analog) return 9;
+    if (pad_align[4] != 0xFF || pad_align[5] != 0xFF) return 9;
+    if (pad_align[2] != 0xFF || pad_align[3] != 0xFF) return 7;
+    return 5;
+}
+
+static uint8_t pad_id(void) {
+    if (pad_config) return 0xF3;
+    if (pad_analog) return 0x73;
+    return (uint8_t)(0x40u + (pad_length() - 3) / 2);
+}
+
+/* One of the data bytes (transfer positions 3 on) of the current command's reply. */
+static uint8_t data_byte(unsigned pos) {
+    if (cur_cmd == 0x42 || (cur_cmd == 0x43 && !pad_config)) {
+        uint16_t pressed = psx_pad_buttons[0];
+        if (!pad_analog && !pad_config) pressed &= (uint16_t)~(PSX_PAD_L3 | PSX_PAD_R3);
+        uint16_t pad = (uint16_t)~pressed;      /* the pad sends 0 for a pressed button */
+        if (pos == 3) return (uint8_t)pad;
+        if (pos == 4) return (uint8_t)(pad >> 8);
+        return (pad_analog || pad_config) ? 0x80 : 0x00;   /* the sticks, centred */
+    }
+    switch (cur_cmd) {                          /* config mode from here */
+    case 0x45:                                  /* type, modes, LED, actuators, combiner lists */
+        switch (pos) {
+        case 3: return 0x01;
+        case 4: return 0x02;
+        case 5: return pad_analog ? 0x01 : 0x00;
+        case 6: return 0x02;
+        case 7: return 0x01;
+        default: return 0x00;
+        }
+    case 0x46: {                                /* one actuator's function, sub-type, size, power */
+        static const uint8_t actuators[2][4] = {{0x01, 0x02, 0x00, 0x0A}, {0x01, 0x01, 0x01, 0x14}};
+        if (pos < 5 || cur_in[0] > 1) return 0x00;
+        return actuators[cur_in[0]][pos - 5];
+    }
+    case 0x47:                                  /* combiner list 0: the two actuators */
+        if (cur_in[0] != 0) return 0x00;
+        return pos == 5 ? 0x02 : pos == 7 ? 0x01 : 0x00;
+    case 0x48:
+        return pos == 7 && cur_in[0] <= 1 ? 0x01 : 0x00;
+    case 0x4C:                                  /* one mode's extended ID nibble */
+        return pos == 6 ? (cur_in[0] == 0 ? 0x04 : cur_in[0] == 1 ? 0x07 : 0x00) : 0x00;
+    case 0x4D:                                  /* the old rumble mapping */
+        return pad_align[pos - 3];
+    default:                                    /* 43h in config mode, 44h, and the unused commands */
+        return 0x00;
+    }
+}
+
+/* What a data byte sent to the pad asks it to change, noted for the end of the selection. */
+static void take_byte(unsigned pos, uint8_t byte) {
+    cur_in[pos - 3] = byte;
+    if (cur_cmd == 0x43 && pos == 3) {
+        if (!pad_config && byte == 0x01) pend_config = 1;
+        if (pad_config && byte == 0x00) pend_config = 0;
+    }
+    if (cur_cmd == 0x44 && pos == 3 && byte <= 0x01) pend_analog = byte;
+    if (cur_cmd == 0x4D) { pend_align_bytes[pos - 3] = byte; pend_align = 1; }
 }
 
 /* The selected slot's answer to one byte: what it sends back, and whether it pulls /ACK. */
 static uint8_t answer(uint8_t byte, int *ack) {
     *ack = 0;
     if (slot() != 0) return 0xFF;                  /* slot 2: nothing plugged in */
-    uint16_t pad = (uint16_t)~psx_pad_buttons[0];  /* the pad sends 0 for a pressed button */
-    switch (step++) {
-    case 0:
+    unsigned pos = (unsigned)step++;
+    if (pos == 0) {
         if (byte != 0x01) { device = DEV_NONE; step = 99; return 0xFF; }   /* 81h: a memory card's address */
         device = DEV_PAD;
+        cur_cmd = 0;
         *ack = 1;
         return 0xFF;
-    case 1:
-        if (byte != 0x42 && byte != 0x43) { step = 99; return 0xFF; }
-        *ack = 1;
-        return 0x41;                               /* ID low byte: digital pad */
-    case 2: *ack = 1; return 0x5A;                 /* ID high byte */
-    case 3: *ack = 1; return (uint8_t)pad;         /* buttons 0-7 */
-    case 4: device = DEV_DONE; return (uint8_t)(pad >> 8);   /* buttons 8-15, the last byte: no /ACK */
-    default: step = 99; return 0xFF;
     }
+    if (device != DEV_PAD && device != DEV_DONE) return 0xFF;
+    if (pos == 1) {
+        cur_cmd = byte;
+        if (!pad_config && byte != 0x42 && byte != 0x43) { step = 99; return 0xFF; }
+        *ack = 1;
+        return pad_id();
+    }
+    unsigned length = pad_config ? 9 : pad_length();
+    if (pos >= length) { step = 99; return 0xFF; }
+    if (pos >= 3) take_byte(pos, byte);
+    if (pos + 1 < length) *ack = 1;                /* no /ACK after the last byte */
+    else if (cur_cmd == 0x42 || (cur_cmd == 0x43 && !pad_config)) device = DEV_DONE;
+    if (pos == 2) return 0x5A;                     /* ID high byte */
+    return data_byte(pos);
 }
 
 static void start_transfer(psx_cpu *c, uint8_t byte) {
@@ -116,14 +210,25 @@ void psx_sio0_reset(void) {
     memset(pad_reads, 0, sizeof pad_reads);
     memset(unanswered, 0, sizeof unanswered);
     memset(commands, 0, sizeof commands);
+    pad_config = pad_analog = 0;
+    memset(pad_align, 0xFF, sizeof pad_align);
+    pend_config = pend_analog = -1;
+    pend_align = 0;
+    watchdog_armed = 0;
+    last_pad_byte = 0;
     psx_schedule(PSX_EVENT_SIO0, UINT64_MAX);
 }
 
 void psx_sio0_event(psx_cpu *c, uint64_t now) {
+    if (watchdog_armed && last_pad_byte && now - last_pad_byte > 33868800u && (pad_config || pad_analog)) {
+        pad_config = pad_analog = 0;            /* a second of silence resets the pad to digital */
+        memset(pad_align, 0xFF, sizeof pad_align);
+    }
     if (transfer_end <= now) {
         transfer_end = UINT64_MAX;
         busy = 0;
         int ack = 0;
+        if (selected() && slot() == 0) last_pad_byte = now;
         uint8_t reply = selected() ? answer(tx_byte, &ack) : 0xFF;
         if (exchanged < sizeof sent) { sent[exchanged] = tx_byte; received[exchanged] = reply; }
         exchanged++;
@@ -215,7 +320,7 @@ void psx_sio0_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {
 }
 
 void psx_sio0_report(FILE *out) {
-    fprintf(out, "controller port: slot 1 (digital pad): %llu reads, %llu unanswered selections; "
+    fprintf(out, "controller port: slot 1 (analog pad): %llu reads, %llu unanswered selections; "
                  "slot 2 (empty): %llu reads, %llu unanswered selections\n",
             (unsigned long long)pad_reads[0], (unsigned long long)unanswered[0],
             (unsigned long long)pad_reads[1], (unsigned long long)unanswered[1]);
