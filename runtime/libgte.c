@@ -347,6 +347,45 @@ void psx_libgte_rot_matrix(psx_cpu *c, uint32_t pc, const psx_libgte_trig_layout
     psx_sh(c, out + 14u, (uint32_t)((int32_t)(uint32_t)((uint64_t)c3 * s1) >> 12) - t, pc);
 }
 
+/* The second rotation-matrix builder: the same table and product web with
+ * the first angle in the middle role (its sine stands alone at offset 14),
+ * so the elements combine differently: offset 14 is sin(first), offset 12
+ * the negated cos(first)*sin(second), offset 16 cos(first)*cos(second),
+ * and the rest through the third angle. It answers a1. */
+void psx_libgte_rot_matrix_first(psx_cpu *c, uint32_t pc, const psx_libgte_trig_layout *l) {
+    uint32_t angles = c->r[4], out = c->r[5];
+    uint32_t s1, c1, s2, c2, s3, c3;
+    c->cycles += 8;
+    c->r[2] = out;
+    uint32_t a1st = psx_lh(c, angles, pc);
+    if ((int32_t)a1st >= 0) c->cycles += 12; else c->cycles += 17;
+    trig_pair(c, pc, l, a1st, &s1, &c1);
+    c->cycles += 8;
+    uint32_t a2nd = psx_lh(c, angles + 2u, pc);
+    if ((int32_t)a2nd >= 0) c->cycles += 12; else c->cycles += 17;
+    trig_pair(c, pc, l, a2nd, &s2, &c2);
+    c->cycles += 32;
+    psx_sh(c, out + 14u, s1, pc);
+    psx_sh(c, out + 12u, (uint32_t)((int32_t)(0u - (uint32_t)((uint64_t)c1 * s2)) >> 12), pc);
+    uint32_t a3rd = psx_lh(c, angles + 4u, pc);
+    if ((int32_t)a3rd >= 0) c->cycles += 16; else c->cycles += 21;
+    psx_sh(c, out + 16u, (uint32_t)((int32_t)(uint32_t)((uint64_t)c1 * c2) >> 12), pc);
+    trig_pair(c, pc, l, a3rd, &s3, &c3);
+    c->cycles += 177;
+    psx_sh(c, out + 8u, (uint32_t)((int32_t)(uint32_t)((uint64_t)c3 * c1) >> 12), pc);
+    psx_sh(c, out + 2u, (uint32_t)((int32_t)(0u - (uint32_t)((uint64_t)s3 * c1)) >> 12), pc);
+    uint32_t x = (uint32_t)((int32_t)(uint32_t)((uint64_t)s1 * s2) >> 12);
+    uint32_t t = (uint32_t)((int32_t)(uint32_t)((uint64_t)x * s3) >> 12);
+    psx_sh(c, out, (uint32_t)((int32_t)(uint32_t)((uint64_t)c3 * c2) >> 12) - t, pc);
+    t = (uint32_t)((int32_t)(uint32_t)((uint64_t)x * c3) >> 12);
+    psx_sh(c, out + 6u, (uint32_t)((int32_t)(uint32_t)((uint64_t)s3 * c2) >> 12) + t, pc);
+    x = (uint32_t)((int32_t)(uint32_t)((uint64_t)s1 * c2) >> 12);
+    t = (uint32_t)((int32_t)(uint32_t)((uint64_t)x * s3) >> 12);
+    psx_sh(c, out + 4u, (uint32_t)((int32_t)(uint32_t)((uint64_t)c3 * s2) >> 12) + t, pc);
+    t = (uint32_t)((int32_t)(uint32_t)((uint64_t)x * c3) >> 12);
+    psx_sh(c, out + 10u, (uint32_t)((int32_t)(uint32_t)((uint64_t)s3 * s2) >> 12) - t, pc);
+}
+
 /* The geometry init: parks the return address in the layout's word, runs the
  * guest helper (the library's own set-up, still guest code), enables COP2 in
  * the COP0 status register, and loads the default geometry state: ZSF3 341,

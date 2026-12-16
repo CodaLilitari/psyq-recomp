@@ -2052,7 +2052,9 @@ class Runtime(unittest.TestCase):
         """The rotation-matrix builder over a synthetic trig table whose
         entry 0 is sine 0, cosine 1000h and whose entry 256 is sine and
         cosine both 1000h: zero angles build the identity, and a first
-        angle of -256 negates its sine through the web of products."""
+        angle of -256 negates its sine through the web of products. The
+        second builder (first angle in the middle role) also builds the
+        identity at zero, and at (-256, -256, 0) combines differently."""
         a = Asm(BASE)
         a.label("main")
         a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
@@ -2067,10 +2069,20 @@ class Runtime(unittest.TestCase):
         a.li(A0, DATA); a.li(A1, DATA + 0x40); a.jal("rotmat"); a.nop(); a.sw(V0, 0x64, S0)
         for i in range(9):
             a.lh(T1, 0x40 + 2 * i, S0); a.nop(); a.sw(T1, 0xC0 + 4 * i, S0)
+        a.sh(ZERO, 0, S0)
+        a.li(A0, DATA); a.li(A1, DATA + 0x40); a.jal("rotmat1"); a.nop(); a.sw(V0, 0x68, S0)
+        for i in range(9):
+            a.lh(T1, 0x40 + 2 * i, S0); a.nop(); a.sw(T1, 0x100 + 4 * i, S0)
+        a.addiu(T1, ZERO, -256); a.sh(T1, 0, S0); a.sh(T1, 2, S0)
+        a.li(A0, DATA); a.li(A1, DATA + 0x40); a.jal("rotmat1"); a.nop(); a.sw(V0, 0x6C, S0)
+        for i in range(9):
+            a.lh(T1, 0x40 + 2 * i, S0); a.nop(); a.sw(T1, 0x140 + 4 * i, S0)
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
         a.label("rotmat"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("rotmat1"); a.jr(RA); a.nop()
         stop, _, ram = self.run_program(
-            a, "main", "gterot", overrides={"rotmat": "harness_gte_rot_matrix"})
+            a, "main", "gterot", overrides={"rotmat": "harness_gte_rot_matrix",
+                                            "rotmat1": "harness_gte_rot_matrix_first"})
         self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
         word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
         uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
@@ -2079,6 +2091,11 @@ class Runtime(unittest.TestCase):
                          (0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000))
         self.assertEqual(tuple(word(0xC0 + 4 * i) for i in range(9)),
                          (0x1000, 0, 0, 0, 0x1000, 0x1000, 0, -0x1000, 0x1000))
+        self.assertEqual((uword(0x68), uword(0x6C)), (DATA + 0x40, DATA + 0x40))
+        self.assertEqual(tuple(word(0x100 + 4 * i) for i in range(9)),
+                         (0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000))
+        self.assertEqual(tuple(word(0x140 + 4 * i) for i in range(9)),
+                         (0x1000, 0, -0x1000, 0x1000, 0x1000, 0x1000, 0x1000, -0x1000, 0x1000))
 
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last

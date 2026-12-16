@@ -662,6 +662,10 @@ typedef struct psx_libgte_trig_layout {
  * layout's table; it answers matrix. */
 void psx_libgte_rot_matrix(psx_cpu *c, uint32_t pc, const psx_libgte_trig_layout *layout);
 
+/* The second builder, with the first angle in the middle role: its sine
+ * stands alone at offset 14 and the products combine in the other order. */
+void psx_libgte_rot_matrix_first(psx_cpu *c, uint32_t pc, const psx_libgte_trig_layout *layout);
+
 /* libgte's one-vertex rotate, translate and perspective (vector, sxy, ir0,
  * flag): the packed short vector runs through RTPS; the new screen point,
  * interpolation factor and GTE flags land at the three outputs, and the

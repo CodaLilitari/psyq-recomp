@@ -322,6 +322,7 @@ void harness_gte_mul_matrix3(psx_cpu *c) { psx_libgte_mul_matrix_into_third(c, 0
 void harness_gte_apply_matrix_long(psx_cpu *c) { psx_libgte_apply_matrix_long(c, 0); }
 static const psx_libgte_trig_layout harness_gte_trig = {0x80100400u};
 void harness_gte_rot_matrix(psx_cpu *c) { psx_libgte_rot_matrix(c, 0, &harness_gte_trig); }
+void harness_gte_rot_matrix_first(psx_cpu *c) { psx_libgte_rot_matrix_first(c, 0, &harness_gte_trig); }
 void harness_gte_set_depth_range(psx_cpu *c) {
     psx_libgte_depth_range_layout l = {0, 0};
     l.set_depth_a = psx_lw(c, 0x80100230u, 0);
