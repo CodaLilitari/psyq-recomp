@@ -569,6 +569,52 @@ void psx_libgte_rot_matrix_gte_first_neg(psx_cpu *c, uint32_t pc, const psx_libg
     psx_sw(c, out + 12u, ((w3 - y3) & 0xFFFFu) | ((z3 + y2) << 16), pc);
 }
 
+/* The four-vertex rotate, translate and perspective entry: the packed
+ * short vectors at a0, a1 and a2 go through RTPT, the GTE flags land
+ * through the last stack pointer, and NCLIP decides the rest. A back face
+ * (the clip result not positive) answers that result at once; otherwise
+ * the three screen points go through the first three stack pointers, the
+ * vector at a3 goes through RTPS, its screen point, IR0, the combined
+ * flags and the AVSZ4 OTZ follow through the remaining pointers, and the
+ * clip result is still the answer. */
+void psx_libgte_rot_trans_pers4(psx_cpu *c, uint32_t pc) {
+    uint32_t sp = c->r[29];
+    c->cycles += 90;
+    gte_write_data(c, 0, psx_lw(c, c->r[4], pc));
+    gte_write_data(c, 1, psx_lw(c, c->r[4] + 4u, pc));
+    gte_write_data(c, 2, psx_lw(c, c->r[5], pc));
+    gte_write_data(c, 3, psx_lw(c, c->r[5] + 4u, pc));
+    gte_write_data(c, 4, psx_lw(c, c->r[6], pc));
+    gte_write_data(c, 5, psx_lw(c, c->r[6] + 4u, pc));
+    gte_command(c, 0x0280030u, pc);   /* RTPT */
+    uint32_t flags_at = psx_lw(c, sp + 40u, pc);
+    uint32_t flags = gte_read_ctrl(c, 31);
+    psx_sw(c, flags_at, flags, pc);
+    gte_command(c, 0x1400006u, pc);   /* NCLIP */
+    uint32_t sxy0_at = psx_lw(c, sp + 16u, pc);
+    uint32_t sxy1_at = psx_lw(c, sp + 20u, pc);
+    uint32_t sxy2_at = psx_lw(c, sp + 24u, pc);
+    c->r[2] = gte_read_data(c, 24);
+    if ((int32_t)c->r[2] <= 0) {
+        c->cycles += 4;
+        return;
+    }
+    c->cycles += 70;
+    psx_sw(c, sxy0_at, gte_read_data(c, 12), pc);
+    psx_sw(c, sxy1_at, gte_read_data(c, 13), pc);
+    psx_sw(c, sxy2_at, gte_read_data(c, 14), pc);
+    gte_write_data(c, 0, psx_lw(c, c->r[7], pc));
+    gte_write_data(c, 1, psx_lw(c, c->r[7] + 4u, pc));
+    gte_command(c, 0x0180001u, pc);   /* RTPS */
+    psx_sw(c, psx_lw(c, sp + 28u, pc), gte_read_data(c, 14), pc);
+    flags |= gte_read_ctrl(c, 31);
+    psx_sw(c, psx_lw(c, sp + 32u, pc), gte_read_data(c, 8), pc);
+    psx_sw(c, psx_lw(c, sp + 40u, pc), flags, pc);
+    gte_command(c, 0x168002Eu, pc);   /* AVSZ4 */
+    psx_sw(c, psx_lw(c, sp + 36u, pc), gte_read_data(c, 7), pc);
+    c->cycles += 2;
+}
+
 /* The geometry init: parks the return address in the layout's word, runs the
  * guest helper (the library's own set-up, still guest code), enables COP2 in
  * the COP0 status register, and loads the default geometry state: ZSF3 341,

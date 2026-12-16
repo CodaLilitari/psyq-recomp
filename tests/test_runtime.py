@@ -2181,6 +2181,46 @@ class Runtime(unittest.TestCase):
         self.assertEqual(tuple(word(0x140 + 4 * i) for i in range(9)),
                          (0x1000, 0x1000, -0x1000, -0x1000, 0x1000, 0, 0x1000, 0x1000, 0x1000))
 
+    def test_native_libgte_rot_trans_pers4(self):
+        """The four-vertex transform under the identity matrix, no offset,
+        H 256: the front-facing quad (0,0),(16,0),(0,16),(16,16) at z 256
+        answers the clip result 256 and stores its four screen points, IR0
+        (from DQB), the AVSZ4 OTZ and the combined flags through the stack
+        pointers; with the middle vertices swapped the clip result is -256
+        and only the first flags store lands."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -64); a.sw(RA, 60, SP)
+        a.li(S0, DATA)
+        gte_set(a, {}, {0: 0x1000, 1: 0, 2: 0x1000, 3: 0, 4: 0x1000,
+                        5: 0, 6: 0, 7: 0, 24: 0, 25: 0, 26: 256,
+                        27: 0, 28: 0x100000, 30: 256})
+        for i, (x, y) in enumerate(((0, 0), (16, 0), (0, 16), (16, 16))):
+            a.li(T1, x | (y << 16)); a.sw(T1, 8 * i, S0)
+            a.li(T1, 256); a.sw(T1, 8 * i + 4, S0)
+        for run, (p1, p2) in enumerate(((0x08, 0x10), (0x10, 0x08))):
+            base = 0x40 + 0x20 * run
+            for j in range(7):
+                a.li(T1, 0xDEADBEEF); a.sw(T1, base + 4 * j, S0)
+                a.li(T1, DATA + base + 4 * j); a.sw(T1, 16 + 4 * j, SP)
+            a.li(A0, DATA); a.li(A1, DATA + p1); a.li(A2, DATA + p2); a.li(A3, DATA + 0x18)
+            a.jal("rtpers4"); a.nop(); a.sw(V0, base + 0x1C, S0)
+        a.lw(RA, 60, SP); a.jr(RA); a.addiu(SP, SP, 64)
+        a.label("rtpers4"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "gtert4", overrides={"rtpers4": "harness_gte_rot_trans_pers4"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x40), uword(0x44), uword(0x48), uword(0x4C)),
+                         (0, 0x10, 0x100000, 0x100010))
+        self.assertEqual((word(0x50), word(0x54), uword(0x58), word(0x5C)),
+                         (0x100, 64, 0, 256))
+        self.assertEqual((uword(0x60), uword(0x64), uword(0x68), uword(0x6C),
+                          uword(0x70), uword(0x74)),
+                         (0xDEADBEEF,) * 6)
+        self.assertEqual((uword(0x78), word(0x7C)), (0, -256))
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

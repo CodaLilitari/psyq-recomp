@@ -691,6 +691,11 @@ void psx_libgte_rot_matrix_gte_first_neg(psx_cpu *c, uint32_t pc, const psx_libg
  * projected depth shifted down 2 is the answer. */
 void psx_libgte_rot_trans_pers(psx_cpu *c, uint32_t pc);
 
+/* The four-vertex form: a0..a2 through RTPT and NCLIP, then (front faces
+ * only) a3 through RTPS and AVSZ4; the seven result pointers are the
+ * stack arguments at sp+16..sp+40 and the clip result is the answer. */
+void psx_libgte_rot_trans_pers4(psx_cpu *c, uint32_t pc);
+
 /* libgte's matrix getter (matrix): GTE control registers 0..7 copied to
  * the structure (the rotation matrix's packed words, then the translation). */
 void psx_libgte_get_matrix(psx_cpu *c, uint32_t pc);
