@@ -2425,6 +2425,41 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x11C), uword(0x60), uword(0x120)),
                          (DATA + 0x60, 0xDEADBEEF, 0xDEADBEEF))
 
+    def test_native_libgpu_attributes(self):
+        """The two pure libgpu attribute assemblers: the texture-page
+        identifier packs colour mode, semi-transparency mode, x in
+        64-word steps and the two y bits; the CLUT identifier packs y
+        high and x in 16-word steps, masked to a halfword."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.addiu(A0, ZERO, 2); a.addiu(A1, ZERO, 1); a.li(A2, 640); a.li(A3, 256 + 512)
+        a.jal("tpage"); a.nop(); a.sw(V0, 0x00, S0)
+        a.addiu(A0, ZERO, 0); a.addiu(A1, ZERO, 0); a.addiu(A2, ZERO, 0); a.addiu(A3, ZERO, 0)
+        a.jal("tpage"); a.nop(); a.sw(V0, 0x04, S0)
+        a.li(A0, 5 | (1 << 24)); a.li(A1, 6 | (1 << 24)); a.li(A2, 63); a.li(A3, 511)
+        a.jal("tpage"); a.nop(); a.sw(V0, 0x08, S0)
+        a.li(A0, 320); a.li(A1, 481)
+        a.jal("clut"); a.nop(); a.sw(V0, 0x0C, S0)
+        a.li(A0, 0); a.li(A1, 0)
+        a.jal("clut"); a.nop(); a.sw(V0, 0x10, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("tpage"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("clut"); a.jr(RA); a.nop()
+        stop, _, ram = self.run_program(
+            a, "main", "gpuattr", overrides={"tpage": "harness_gpu_texture_page",
+                                             "clut": "harness_gpu_clut_id"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        # (2<<7) | (1<<5) | ((768&0x100)>>4) | ((640&0x3FF)>>6) | ((768&0x200)<<2)
+        self.assertEqual(uword(0x00), 0x100 | 0x20 | 0x10 | 10 | 0x800)
+        self.assertEqual(uword(0x04), 0)
+        # arguments masked: (1<<7) | (2<<5) | ((511&0x100)>>4) | 0 | 0
+        self.assertEqual(uword(0x08), (1 << 7) | (2 << 5) | 0x10)
+        self.assertEqual(uword(0x0C), ((481 << 6) | 20) & 0xFFFF)
+        self.assertEqual(uword(0x10), 0)
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

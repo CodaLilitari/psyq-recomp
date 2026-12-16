@@ -733,6 +733,14 @@ typedef struct psx_libgte_subdiv_layout {
  * the second names. Answers the advanced cursor. */
 void psx_libgte_subdiv_transform(psx_cpu *c, uint32_t pc, const psx_libgte_subdiv_layout *layout);
 
+/* libgpu's texture-page identifier (colour mode, semi-transparency mode,
+ * x, y), packed into the GPU's texture-page bit layout. */
+void psx_libgpu_texture_page(psx_cpu *c, uint32_t pc);
+
+/* libgpu's CLUT identifier for the position (a0, a1): y high, x in
+ * 16-word steps low, as a halfword. */
+void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc);
+
 /* libgte's matrix getter (matrix): GTE control registers 0..7 copied to
  * the structure (the rotation matrix's packed words, then the translation). */
 void psx_libgte_get_matrix(psx_cpu *c, uint32_t pc);

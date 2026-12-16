@@ -332,6 +332,8 @@ static const psx_libgte_atan_layout harness_gte_atan = {0x80100400u};
 void harness_gte_arctan(psx_cpu *c) { psx_libgte_arctan(c, 0, &harness_gte_atan); }
 void harness_gte_subdiv_packet(psx_cpu *c) { psx_libgte_subdiv_packet(c, 0); }
 void harness_gte_subdiv_quad(psx_cpu *c) { psx_libgte_subdiv_quad(c, 0x80088E64u); }
+void harness_gpu_texture_page(psx_cpu *c) { psx_libgpu_texture_page(c, 0); }
+void harness_gpu_clut_id(psx_cpu *c) { psx_libgpu_clut_id(c, 0); }
 void harness_gte_subdiv_transform(psx_cpu *c) {
     psx_libgte_subdiv_layout l;
     l.transform4 = psx_lw(c, 0x80100240u, 0);
