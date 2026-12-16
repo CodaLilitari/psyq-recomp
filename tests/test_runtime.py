@@ -2460,6 +2460,40 @@ class Runtime(unittest.TestCase):
         self.assertEqual(uword(0x0C), ((481 << 6) | 20) & 0xFFFF)
         self.assertEqual(uword(0x10), 0)
 
+    def test_native_libgpu_load_image(self):
+        """The image load: the guard runs first under the layout's name
+        with the rect, then the queue table's +8 worker runs with the
+        table's +32 word, the rect, command 8 and the data; the guard's
+        and worker's arguments are recorded by guest stubs and the
+        worker's answer comes back."""
+        a = Asm(BASE)
+        a.label("guardstub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9); a.sw(A1, 0x04, T9); a.jr(RA); a.nop()
+        a.label("workerstub")
+        a.li(T9, DATA)
+        a.sw(A0, 0x08, T9); a.sw(A1, 0x0C, T9); a.sw(A2, 0x10, T9); a.sw(A3, 0x14, T9)
+        a.addiu(V0, ZERO, 42); a.jr(RA); a.nop()
+        a.label("loadimg"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, DATA + 0x280); a.sw(T1, 0x240, S0)           # table pointer word
+        a.li(T1, a.labels["guardstub"]); a.sw(T1, 0x248, S0)
+        a.li(T1, a.labels["workerstub"]); a.sw(T1, 0x288, S0)  # table +8
+        a.li(T1, 0xFEED); a.sw(T1, 0x2A0, S0)                  # table +32
+        a.li(A0, DATA + 0x300); a.li(A1, DATA + 0x320)
+        a.jal("loadimg"); a.nop(); a.sw(V0, 0x18, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpuload", overrides={"loadimg": "harness_gpu_load_image"},
+            roots=["guardstub", "workerstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x00), uword(0x04)), (DATA + 0x2C0, DATA + 0x300))
+        self.assertEqual((uword(0x08), uword(0x0C), uword(0x10), uword(0x14)),
+                         (0xFEED, DATA + 0x300, 8, DATA + 0x320))
+        self.assertEqual(uword(0x18), 42)
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

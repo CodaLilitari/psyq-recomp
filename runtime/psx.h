@@ -737,6 +737,19 @@ void psx_libgte_subdiv_transform(psx_cpu *c, uint32_t pc, const psx_libgte_subdi
  * x, y), packed into the GPU's texture-page bit layout. */
 void psx_libgpu_texture_page(psx_cpu *c, uint32_t pc);
 
+/* The addresses the image load needs from the game's library copy: the
+ * debug guard entry, the name string it is guarded under, and the word
+ * holding the queue-table pointer. */
+typedef struct psx_libgpu_queue_layout {
+    uint32_t guard;
+    uint32_t load_name;
+    uint32_t table_word;
+} psx_libgpu_queue_layout;
+
+/* The image load (rect, data): guard the rect, then dispatch through the
+ * queue table with command 8; the worker's answer is the answer. */
+void psx_libgpu_load_image(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout *layout);
+
 /* libgpu's CLUT identifier for the position (a0, a1): y high, x in
  * 16-word steps low, as a halfword. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc);
