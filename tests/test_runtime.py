@@ -2248,6 +2248,38 @@ class Runtime(unittest.TestCase):
         self.assertEqual(tuple(word(4 * i) for i in range(8)),
                          (0, 0, 222, 802, -222, 1826, 1024, 222))
 
+    def test_native_libgte_subdiv_packet(self):
+        """The subdivision leaf: the packet at a0 takes the old ordering
+        head marked as five following words, then the +16 words of the
+        context and of the four vertex structures in t0..t3; the head
+        becomes the packet's masked address and a0 ends 24 bytes on."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, 0x00ABCDEF); a.sw(T1, 0x90, S0)              # the old head word
+        a.li(T1, DATA + 0x90); a.sw(T1, 0x84, S0)             # context+20 -> head
+        a.li(T1, 0x11111111); a.sw(T1, 0x80, S0)              # context+16
+        for i, v in enumerate((0x22222222, 0x33333333, 0x44444444, 0x55555555)):
+            a.li(T1, v); a.sw(T1, 0xA0 + 0x20 * i, S0)        # vertex i +16, at +0x90+0x20*i base below
+        a.li(A0, DATA + 0x40); a.li(A1, DATA + 0x70)
+        a.li(T0, DATA + 0x90); a.li(T1, DATA + 0xB0); a.li(T2, DATA + 0xD0); a.li(T3, DATA + 0xF0)
+        a.jal("packet"); a.nop(); a.sw(A0, 0x00, S0)
+        for i in range(6):
+            a.lw(T1, 0x40 + 4 * i, S0); a.nop(); a.sw(T1, 0x04 + 4 * i, S0)
+        a.lw(T1, 0x90, S0); a.nop(); a.sw(T1, 0x1C, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("packet"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "gtepkt", overrides={"packet": "harness_gte_subdiv_packet"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(uword(0x00), DATA + 0x40 + 24)
+        self.assertEqual(tuple(uword(0x04 + 4 * i) for i in range(6)),
+                         (0x05000000 | 0x00ABCDEF, 0x11111111, 0x22222222,
+                          0x33333333, 0x44444444, 0x55555555))
+        self.assertEqual(uword(0x1C), (DATA + 0x40) & 0xFFFFFF)
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

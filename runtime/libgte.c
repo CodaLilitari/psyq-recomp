@@ -692,6 +692,31 @@ void psx_libgte_arctan(psx_cpu *c, uint32_t pc, const psx_libgte_atan_layout *l)
     c->cycles += 2;
 }
 
+/* The subdivision leaf: build one six-word ordering-table packet at a0
+ * from the words at +16 in the context at a1 and in the four vertex
+ * structures t0..t3, link it at the head word a1+20 points to (the old
+ * head, marked as five following words, becomes the packet's first word),
+ * and leave a0 past the packet. The answer register is untouched. */
+void psx_libgte_subdiv_packet(psx_cpu *c, uint32_t pc) {
+    uint32_t packet = c->r[4], context = c->r[5];
+    c->cycles += 56;
+    uint32_t w0 = psx_lw(c, context + 16u, pc);
+    uint32_t w1 = psx_lw(c, c->r[8] + 16u, pc);
+    uint32_t w2 = psx_lw(c, c->r[9] + 16u, pc);
+    uint32_t w3 = psx_lw(c, c->r[10] + 16u, pc);
+    uint32_t w4 = psx_lw(c, c->r[11] + 16u, pc);
+    psx_sw(c, packet + 4u, w0, pc);
+    psx_sw(c, packet + 8u, w1, pc);
+    psx_sw(c, packet + 12u, w2, pc);
+    psx_sw(c, packet + 16u, w3, pc);
+    psx_sw(c, packet + 20u, w4, pc);
+    uint32_t head = psx_lw(c, context + 20u, pc);
+    uint32_t old = psx_lw(c, head, pc);
+    psx_sw(c, head, packet & 0xFFFFFFu, pc);
+    psx_sw(c, packet, old | 0x05000000u, pc);
+    c->r[4] = packet + 24u;
+}
+
 /* The geometry init: parks the return address in the layout's word, runs the
  * guest helper (the library's own set-up, still guest code), enables COP2 in
  * the COP0 status register, and loads the default geometry state: ZSF3 341,

@@ -705,6 +705,11 @@ typedef struct psx_libgte_atan_layout {
  * table and guarded divides; both arguments zero answers 0. */
 void psx_libgte_arctan(psx_cpu *c, uint32_t pc, const psx_libgte_atan_layout *layout);
 
+/* The subdivision leaf: one six-word ordering-table packet at a0 from the
+ * +16 words of the context at a1 and the vertex structures in t0..t3,
+ * linked at the head a1+20 points to; a0 ends past the packet. */
+void psx_libgte_subdiv_packet(psx_cpu *c, uint32_t pc);
+
 /* libgte's matrix getter (matrix): GTE control registers 0..7 copied to
  * the structure (the rotation matrix's packed words, then the translation). */
 void psx_libgte_get_matrix(psx_cpu *c, uint32_t pc);
