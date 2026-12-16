@@ -681,6 +681,10 @@ void psx_libgte_rot_matrix_gte_second_neg(psx_cpu *c, uint32_t pc, const psx_lib
  * offset 4). */
 void psx_libgte_rot_matrix_gte_second(psx_cpu *c, uint32_t pc, const psx_libgte_trig_layout *layout);
 
+/* The third GTE builder: the GPF twin of the third plain builder (the
+ * first angle in the middle role, its negated sine alone at offset 10). */
+void psx_libgte_rot_matrix_gte_first_neg(psx_cpu *c, uint32_t pc, const psx_libgte_trig_layout *layout);
+
 /* libgte's one-vertex rotate, translate and perspective (vector, sxy, ir0,
  * flag): the packed short vector runs through RTPS; the new screen point,
  * interpolation factor and GTE flags land at the three outputs, and the
