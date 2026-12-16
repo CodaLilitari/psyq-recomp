@@ -280,6 +280,20 @@ void harness_cd_stream_read(psx_cpu *c) {
     psx_libcd_stream_ring_layout l = {0x80100080u};
     psx_libcd_stream_read(c, 0, &l);
 }
+void harness_cd_stream_stop(psx_cpu *c) {
+    psx_libcd_stream_stop_layout l = {0x80100100u, 0x80100104u, 0x80100108u, 0, 0, 0, 0, 0, 0};
+    l.enter_critical = psx_lw(c, 0x8010010Cu, 0);
+    l.exit_critical = psx_lw(c, 0x80100110u, 0);
+    l.extra_callback = psx_lw(c, 0x80100114u, 0);
+    l.data_callback = psx_lw(c, 0x80100118u, 0);
+    l.mode_extra = psx_lw(c, 0x8010011Cu, 0);
+    l.mode_data = psx_lw(c, 0x80100120u, 0);
+    psx_libcd_stream_stop(c, 0, &l);
+}
+void harness_cd_stream_sector_count(psx_cpu *c) {
+    psx_libcd_stream_sector_count_layout l = {0x80100080u, 0x80100180u};
+    psx_libcd_stream_sector_count(c, 0, &l);
+}
 void harness_cd_read_data(psx_cpu *c) {
     psx_libcd_read_data_layout l = {0x80100100u, 0x801001A4u, 0x801001A8u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                     0x801001F8u};

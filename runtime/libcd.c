@@ -1345,3 +1345,60 @@ void psx_libcd_stream_read(psx_cpu *c, uint32_t pc, const psx_libcd_stream_ring_
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- the streaming stop and sector-count callback ------------------------------------------- */
+
+void psx_libcd_stream_stop(psx_cpu *c, uint32_t pc, const psx_libcd_stream_stop_layout *l) {
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    c->cycles += 5;
+    guest_call(c, pc, l->enter_critical, 0, 0);
+    c->cycles += 9;
+    if (psx_lw(c, l->mode_word, pc) == 1u) {
+        c->cycles += 2;
+        guest_call(c, pc, l->mode_extra, 0, 0);
+        c->cycles += 2;
+        guest_call(c, pc, l->mode_data, 0, 0);
+        c->cycles += 2;
+    } else {
+        c->cycles += 2;
+        guest_call(c, pc, l->extra_callback, 0, 0);
+        c->cycles += 2;
+        guest_call(c, pc, l->data_callback, 0, 0);
+    }
+    c->cycles += 19;
+    psx_sb(c, psx_lw(c, l->cd_index_word, pc), 0, pc);
+    psx_sb(c, psx_lw(c, l->cd_port3_word, pc), 0, pc);
+    uint32_t value = guest_call(c, pc, l->exit_critical, 0, 0);
+    c->cycles += 8;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}
+
+void psx_libcd_stream_sector_count(psx_cpu *c, uint32_t pc,
+                                   const psx_libcd_stream_sector_count_layout *l) {
+    uint32_t result = c->r[5];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t state = l->state, user = l->user_state;
+    c->cycles += 61;
+    uint32_t entry = psx_lw(c, state + 64u, pc) + (psx_lw(c, state + 40u, pc) << 5);
+    psx_sh(c, entry, 2, pc);
+    uint32_t trailing = psx_lwl(c, entry + 31u, 2, pc);
+    trailing = psx_lwr(c, entry + 28u, trailing, pc);
+    psx_swl(c, user + 3u, trailing, pc);
+    psx_swr(c, user, trailing, pc);
+    uint32_t value = psx_lw(c, entry + 8u, pc);
+    uint32_t next_index = psx_lw(c, state + 36u, pc);
+    uint32_t callback = psx_lw(c, user + 16u, pc);
+    psx_sw(c, user + 4u, value, pc);
+    psx_sw(c, state + 40u, next_index, pc);
+    if (callback != 0) {
+        c->cycles += 2;
+        value = guest_call(c, pc, callback, callback, result);
+    }
+    c->cycles += 11;
+    psx_sw(c, state + 28u, 0, pc);
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}

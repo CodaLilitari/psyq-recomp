@@ -1525,6 +1525,113 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0xAC), uword(0xC8), uword(0xCC)), (0, 0x55555555, 0x55555555))
         self.assertEqual((half(0x100), half(0x100 + 4 * 32)), (3, 1))
 
+    def test_native_libcd_stream_stop(self):
+        """The native streaming stop (emitter override): clears the callback
+        pair selected by the mode word inside the critical section and writes
+        both CD port bytes before leaving it."""
+        a = Asm(BASE)
+
+        def log_stub(label, ident, answer=0):
+            a.label(label)
+            a.li(T0, DATA); a.lw(T2, 0x14C, T0); a.nop(); a.addiu(T1, T2, 1); a.sw(T1, 0x14C, T0)
+            a.addiu(T3, T0, 0x150); a.addu(T3, T3, T2); a.addiu(T1, ZERO, ident); a.sb(T1, 0, T3)
+            a.addiu(T3, T0, 0x160); a.addu(T3, T3, T2); a.sb(A0, 0, T3)
+            a.addiu(V0, ZERO, answer); a.jr(RA); a.nop()
+
+        log_stub("enter_stub", 1)
+        log_stub("modeextra_stub", 2)
+        log_stub("modedata_stub", 3)
+        log_stub("extra_stub", 4)
+        log_stub("data_stub", 5)
+        log_stub("exit_stub", 6, 0x777)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, name in ((0x10C, "enter_stub"), (0x110, "exit_stub"), (0x114, "extra_stub"),
+                           (0x118, "data_stub"), (0x11C, "modeextra_stub"), (0x120, "modedata_stub")):
+            a.li(T1, a.labels[name]); a.sw(T1, slot, S0)
+        a.li(T1, DATA + 0x130); a.sw(T1, 0x104, S0)
+        a.li(T1, DATA + 0x134); a.sw(T1, 0x108, S0)
+
+        def call_stop(mode, out, port_out):
+            a.li(T1, mode); a.sw(T1, 0x100, S0)
+            a.li(T1, 0xFFFFFFFF); a.sw(T1, 0x130, S0); a.sw(T1, 0x134, S0)
+            a.jal("stop"); a.nop(); a.sw(V0, out, S0)
+            a.lw(T1, 0x130, S0); a.nop(); a.sw(T1, port_out, S0)
+            a.lw(T1, 0x134, S0); a.nop(); a.sw(T1, port_out + 4, S0)
+
+        call_stop(1, 0, 0x20)
+        call_stop(0, 4, 0x28)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("stop"); a.jr(RA); a.nop()                 # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdstreamstop", overrides={"stop": "harness_cd_stream_stop"},
+            roots=["enter_stub", "exit_stub", "extra_stub", "data_stub", "modeextra_stub",
+                   "modedata_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0), word(4)), (0x777, 0x777))
+        self.assertEqual(ram[0x150:0x158], bytes([1, 2, 3, 6, 1, 4, 5, 6]))
+        self.assertEqual(ram[0x160:0x168], bytes(8))       # every clear passed callback 0
+        self.assertEqual((uword(0x20), uword(0x24), uword(0x28), uword(0x2C)),
+                         (0xFFFFFF00, 0xFFFFFF00, 0xFFFFFF00, 0xFFFFFF00))
+
+    def test_native_libcd_stream_sector_count(self):
+        """The native streaming sector-count callback (emitter override):
+        marks and copies the current entry, advances to the next index, calls
+        the user callback when installed, and clears the pending word."""
+        a = Asm(BASE)
+        a.label("user_stub")
+        a.li(T0, DATA); a.lw(T1, 0x1A0, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1A0, T0)
+        a.sw(A0, 0x1A4, T0); a.sw(A1, 0x1A8, T0); a.lw(V0, 0x1AC, T0); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA); a.li(T1, DATA + 0x100); a.sw(T1, 0xC0, S0)
+        a.li(T1, 0x2468); a.sw(T1, 0x1AC, S0)
+
+        def set_word(offset, value):
+            a.li(T1, value); a.sw(T1, offset, S0)
+
+        def set_entry(index, trailing, word8):
+            a.li(T2, DATA + 0x100)
+            a.li(T1, trailing); a.sw(T1, index * 32 + 28, T2)
+            a.li(T1, word8); a.sw(T1, index * 32 + 8, T2)
+            a.addiu(T1, ZERO, 0x7777); a.sh(T1, index * 32, T2)
+
+        def snap_word(out, offset):
+            a.lw(T1, offset, S0); a.nop(); a.sw(T1, out, S0)
+
+        def snap_entry(out, index):
+            a.li(T2, DATA + 0x100); a.lhu(T1, index * 32, T2); a.nop(); a.sw(T1, out, S0)
+
+        set_word(0xA8, 2); set_word(0xA4, 7); set_word(0x9C, 99)
+        a.li(T1, a.labels["user_stub"]); a.sw(T1, 0x190, S0)
+        set_entry(2, 0x11223344, 0x55667788)
+        a.li(A1, DATA + 0x90); a.jal("count"); a.nop(); a.sw(V0, 0, S0)
+        snap_entry(0x20, 2); snap_word(0x24, 0x180); snap_word(0x28, 0x184)
+        snap_word(0x2C, 0xA8); snap_word(0x30, 0x9C); snap_word(0x34, 0x1A4); snap_word(0x38, 0x1A8)
+        set_word(0xA8, 3); set_word(0xA4, 9); set_word(0x9C, 88); set_word(0x190, 0)
+        set_entry(3, 0xAABBCCDD, 0x13579BDF)
+        a.li(A1, DATA + 0x94); a.jal("count"); a.nop(); a.sw(V0, 4, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("count"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdstreamcount", overrides={"count": "harness_cd_stream_sector_count"},
+            roots=["user_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        half = lambda o: int.from_bytes(ram[o:o + 2], "little")  # noqa: E731
+        self.assertEqual((uword(0), uword(4)), (0x2468, 0x13579BDF))
+        self.assertEqual((word(0x20), uword(0x24), uword(0x28), word(0x2C), word(0x30)),
+                         (2, 0x11223344, 0x55667788, 7, 0))
+        self.assertEqual(uword(0x38), DATA + 0x90)
+        self.assertEqual(uword(0x34), a.labels["user_stub"])  # called with its own address in a0
+        self.assertEqual((half(0x100 + 3 * 32), uword(0x180), uword(0x184), word(0xA8), word(0x9C)),
+                         (2, 0xAABBCCDD, 0x13579BDF, 9, 0))
+        self.assertEqual(word(0x1A0), 1)
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

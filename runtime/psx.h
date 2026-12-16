@@ -499,6 +499,39 @@ void psx_libcd_stream_release(psx_cpu *c, uint32_t pc, const psx_libcd_stream_ri
  * answers 0; otherwise it answers 1. */
 void psx_libcd_stream_read(psx_cpu *c, uint32_t pc, const psx_libcd_stream_ring_layout *layout);
 
+/* The streaming stop's mode word, CD port words, critical-section entries
+ * and the two callback pairs it can clear. */
+typedef struct psx_libcd_stream_stop_layout {
+    uint32_t mode_word;       /* word selecting the callback pair when it is 1 */
+    uint32_t cd_index_word;   /* word holding the CD index/status port address */
+    uint32_t cd_port3_word;   /* word holding the CD port-3 address */
+    uint32_t enter_critical;  /* guest critical-section entry */
+    uint32_t exit_critical;   /* guest critical-section exit */
+    uint32_t extra_callback;  /* guest third-callback registration */
+    uint32_t data_callback;   /* guest data-callback registration */
+    uint32_t mode_extra;      /* guest mode-selected third-callback registration */
+    uint32_t mode_data;       /* guest mode-selected data-callback store */
+} psx_libcd_stream_stop_layout;
+
+/* libcd's streaming stop: inside a critical section it clears the two
+ * streaming callbacks (the mode-selected pair when the layout's mode word
+ * is 1, otherwise the usual third and data callbacks), selects CD index 0,
+ * and writes 0 to CD port 3 before leaving the critical section. */
+void psx_libcd_stream_stop(psx_cpu *c, uint32_t pc, const psx_libcd_stream_stop_layout *layout);
+
+/* The streaming sector-count callback's two state blocks. */
+typedef struct psx_libcd_stream_sector_count_layout {
+    uint32_t state;       /* the streaming state words */
+    uint32_t user_state;  /* copied entry fields and the user callback word */
+} psx_libcd_stream_sector_count_layout;
+
+/* libcd's streaming sector-count callback: marks the current ring entry 2,
+ * copies its trailing unaligned word and its word at +8 to the user state,
+ * replaces the current index with the state's next index, calls the user
+ * callback when one is installed, and clears the pending word. */
+void psx_libcd_stream_sector_count(psx_cpu *c, uint32_t pc,
+                                   const psx_libcd_stream_sector_count_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
