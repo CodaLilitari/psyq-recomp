@@ -367,7 +367,7 @@ int main(int argc, char **argv) {
             if (psx_frame_budget) break;                    /* bounded run: fall through to the outputs */
             if (!announced) {
                 announced = 1;
-                char title[256];
+                char title[640];
                 snprintf(title, sizeof title, "psyq-recomp play — stopped: %s at %08x: %s",
                          psx_stop_name(guest_stop), psx_last_run.stop_pc, psx_last_run.message);
                 SDL_SetWindowTitle(window, title);
