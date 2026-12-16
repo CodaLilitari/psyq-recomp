@@ -305,12 +305,8 @@ class Runtime(unittest.TestCase):
         a.addu(T1, T1, V0); a.sw(T1, 0x160, T0); a.jr(RA); a.nop()
         a.label("irq_stub")
         a.li(T0, DATA); a.lw(V0, 0x164, T0); a.jr(RA); a.nop()
-        a.label("poll_stub")                               # pending bits; each read consumes one
-        a.li(T0, DATA); a.lw(V0, 0x168, T0); a.nop()
-        a.andi(T2, V0, 4); a.beq(T2, ZERO, "poll_c2"); a.nop()
-        a.andi(T2, V0, 0xFFFB); a.j("poll_store"); a.nop()
-        a.label("poll_c2"); a.andi(T2, V0, 0xFFFD)
-        a.label("poll_store"); a.sw(T2, 0x168, T0)
+        a.label("poll_stub")                               # reports the bits once, acknowledging them
+        a.li(T0, DATA); a.lw(V0, 0x168, T0); a.sw(ZERO, 0x168, T0)
         a.lui(T1, 0x1F80); a.addiu(T2, ZERO, 2); a.sb(T2, 0x1800, T1)   # disturbs the index
         a.jr(RA); a.nop()
         a.label("reset_stub")

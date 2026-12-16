@@ -58,6 +58,13 @@ void psx_libcd_int_to_pos(psx_cpu *c, uint32_t pc) {
 
 /* ---- the completion waits ------------------------------------------------------------------ */
 
+/* The waits charge what the guest bodies charged on the path taken — the first game's
+ * emitted block sums for entry, each pass, dispatch, the result copy and the epilogue.
+ * The guest helpers and callbacks they call charge themselves. The one piece left out
+ * is the timeout message (its two print calls), like VSync's. Time spent waiting still
+ * passes through device events, so a wait that needs several events takes fewer, longer
+ * passes than the guest's spin took short ones; the totals agree to within a pass. */
+
 /* One call into guest code with two arguments. Guest functions keep their own stack
  * discipline, so the caller's stack (r29) serves; everything the waits keep lives in
  * C locals and guest memory, re-read after each call. */
@@ -74,14 +81,20 @@ static int32_t vblank_now(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *
 
 /* The 960-vblank deadline block: set at entry, counted each pass. Returns nonzero
  * once the wait has timed out. */
-static void deadline_start(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l, uint32_t reason) {
-    psx_sw(c, l->deadline, (uint32_t)(vblank_now(c, pc, l) + 960), pc);
+static void deadline_start(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l, uint32_t reason,
+                           uint32_t entry_pre, uint32_t entry_post) {
+    c->cycles += entry_pre;
+    int32_t now = vblank_now(c, pc, l);
+    c->cycles += entry_post;
+    psx_sw(c, l->deadline, (uint32_t)(now + 960), pc);
     psx_sw(c, l->deadline + 4, 0, pc);
     psx_sw(c, l->deadline + 8, reason, pc);
 }
 
-static int deadline_passed(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l) {
+static int deadline_passed(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l, uint32_t pass_post) {
+    c->cycles += 2;
     int32_t now = vblank_now(c, pc, l);
+    c->cycles += pass_post;
     if ((int32_t)psx_lw(c, l->deadline, pc) < now) return 1;
     uint32_t counter = psx_lw(c, l->deadline + 4, pc);
     psx_sw(c, l->deadline + 4, counter + 1, pc);
@@ -92,52 +105,77 @@ static int deadline_passed(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout 
  * registered callbacks themselves, until a poll finds nothing left to report. The
  * index port is put back afterwards. */
 static void manual_dispatch(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l) {
+    c->cycles += 14;
     uint32_t port0 = psx_lw(c, l->port0_word, pc);
     uint32_t saved = psx_lbu(c, port0, pc) & 3u;
     for (;;) {
+        c->cycles += 2;
         uint32_t bits = guest_call(c, pc, l->poll, 0, 0);
+        c->cycles += 3;
         if (!bits) break;
+        c->cycles += 2;
         if (bits & 4u) {
+            c->cycles += 9;
             uint32_t callback = psx_lw(c, l->data_callback, pc);
             if (callback) {
+                c->cycles += 8;
                 guest_call(c, pc, callback, psx_lbu(c, l->sync_bytes + 1, pc), l->results + 8);
-                continue;
             }
+            c->cycles += 1;
         }
         if (bits & 2u) {
+            c->cycles += 11;
             uint32_t callback = psx_lw(c, l->sync_callback, pc);
-            if (callback) guest_call(c, pc, callback, psx_lbu(c, l->sync_bytes, pc), l->results);
+            if (callback) {
+                c->cycles += 8;
+                guest_call(c, pc, callback, psx_lbu(c, l->sync_bytes, pc), l->results);
+                c->cycles += 2;
+            }
         }
     }
+    c->cycles += 9;
     psx_sb(c, port0, saved, pc);
 }
 
 static void copy_result(psx_cpu *c, uint32_t pc, uint32_t from, uint32_t to) {
     if (!to) return;
-    for (int i = 0; i < 8; i++) psx_sb(c, to + (uint32_t)i, psx_lbu(c, from + (uint32_t)i, pc), pc);
+    for (int i = 0; i < 8; i++) {
+        c->cycles += 11;
+        psx_sb(c, to + (uint32_t)i, psx_lbu(c, from + (uint32_t)i, pc), pc);
+    }
 }
 
 /* check returns 1 with *value set once the wait's completion holds. */
 typedef int (*wait_check)(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l,
                           uint32_t result, uint32_t *value);
 
+/* The timeout tail minus its message: the reset helper still runs. */
+static void wait_timeout(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l) {
+    c->cycles += 53;
+    guest_call(c, pc, l->timeout_reset, 0, 0);
+    c->cycles += 4;
+}
+
 static void wait_run(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l, uint32_t reason,
-                     int dispatch, wait_check check) {
+                     wait_check check) {
     uint32_t mode = c->r[4], result = c->r[5];
     uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
-    deadline_start(c, pc, l, reason);
+    deadline_start(c, pc, l, reason, 25, 20);
     uint32_t value = 0;
     for (;;) {
-        if (deadline_passed(c, pc, l)) {
-            guest_call(c, pc, l->timeout_reset, 0, 0);
+        if (deadline_passed(c, pc, l, 26)) {
+            wait_timeout(c, pc, l);
             value = 0xFFFFFFFFu;
             break;
         }
-        if (dispatch && guest_call(c, pc, l->irq_live, 0, 0) != 0) manual_dispatch(c, pc, l);
+        c->cycles += 7;
+        if (guest_call(c, pc, l->irq_live, 0, 0) != 0) manual_dispatch(c, pc, l);
         if (check(c, pc, l, result, &value)) break;
+        c->cycles += 2;
         if (mode != 0) { value = 0; break; }
         psx_wait_event(c, pc);
     }
+    c->cycles += 52;
     c->r[29] = saved_sp;
     c->r[31] = saved_ra;
     c->r[2] = value;
@@ -145,27 +183,36 @@ static void wait_run(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l, ui
 
 static int check_sync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l,
                       uint32_t result, uint32_t *value) {
+    c->cycles += 11;
     uint32_t code = psx_lbu(c, l->sync_bytes, pc);
     if (code != 2u && code != 5u) return 0;
+    c->cycles += 8;
     psx_sb(c, l->sync_bytes, 2, pc);
     copy_result(c, pc, l->results, result);
+    c->cycles += 2;
     *value = code;
     return 1;
 }
 
 static int check_ready(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l,
                        uint32_t result, uint32_t *value) {
+    c->cycles += 15;
     uint32_t end = psx_lbu(c, l->sync_bytes + 2, pc);
     if (end != 0) {
+        c->cycles += 2;
         psx_sb(c, l->sync_bytes + 2, 0, pc);
         copy_result(c, pc, l->results + 16, result);
+        c->cycles += 2;
         *value = end;
         return 1;
     }
+    c->cycles += 16;
     uint32_t ready = psx_lbu(c, l->sync_bytes + 1, pc);
     if (ready == 0) return 0;
+    c->cycles += 1;
     psx_sb(c, l->sync_bytes + 1, 0, pc);
     copy_result(c, pc, l->results + 8, result);
+    c->cycles += 2;
     *value = ready;
     return 1;
 }
@@ -173,6 +220,7 @@ static int check_ready(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l,
 static int check_datasync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l,
                           uint32_t result, uint32_t *value) {
     (void)result;
+    c->cycles += 21;
     uint32_t busy = psx_lw(c, psx_lw(c, l->dma_busy_word, pc), pc) & 0x01000000u;
     if (busy) return 0;
     *value = 0;
@@ -180,21 +228,21 @@ static int check_datasync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *
 }
 
 void psx_libcd_sync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l) {
-    wait_run(c, pc, l, l->sync_reason, 1, check_sync);
+    wait_run(c, pc, l, l->sync_reason, check_sync);
 }
 
 void psx_libcd_ready(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l) {
-    wait_run(c, pc, l, l->ready_reason, 1, check_ready);
+    wait_run(c, pc, l, l->ready_reason, check_ready);
 }
 
 void psx_libcd_datasync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l) {
     /* datasync has no pending code: busy with a nonzero mode answers 1, not 0. */
     uint32_t mode = c->r[4], saved_sp = c->r[29], saved_ra = c->r[31];
-    deadline_start(c, pc, l, l->datasync_reason);
+    deadline_start(c, pc, l, l->datasync_reason, 16, 19);
     uint32_t value = 0;
     for (;;) {
-        if (deadline_passed(c, pc, l)) {
-            guest_call(c, pc, l->timeout_reset, 0, 0);
+        if (deadline_passed(c, pc, l, 24)) {
+            wait_timeout(c, pc, l);
             value = 0xFFFFFFFFu;
             break;
         }
@@ -202,6 +250,7 @@ void psx_libcd_datasync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l)
         if (mode != 0) { value = 1; break; }
         psx_wait_event(c, pc);
     }
+    c->cycles += 32;
     c->r[29] = saved_sp;
     c->r[31] = saved_ra;
     c->r[2] = value;
