@@ -5,6 +5,10 @@
 
 #include "runtime.h"
 
+#if defined(__GLIBC__)
+#include <execinfo.h>
+#endif
+
 uint64_t psx_loop_check_at = 1u << 22;
 FILE *psx_trace;
 psx_run psx_last_run;
@@ -108,6 +112,27 @@ const char *psx_stop_name(psx_stop_kind kind) {
     return "?";
 }
 
+/* The recompiled functions on the host stack, innermost first: f_XXXXXXXX names, where the
+ * C library can name frames (glibc; the program linked with -rdynamic). */
+static void call_chain(char *out, size_t size) {
+    out[0] = 0;
+#if defined(__GLIBC__)
+    void *frames[64];
+    int n = backtrace(frames, 64);
+    char **names = backtrace_symbols(frames, n);
+    if (!names) return;
+    size_t used = 0;
+    for (int i = 0; i < n && used + 12 < size; i++) {
+        const char *f = strstr(names[i], "(f_");
+        if (!f) continue;
+        used += (size_t)snprintf(out + used, size - used, "%s%.8s", used ? " < " : "", f + 3);
+    }
+    free(names);
+#else
+    (void)size;
+#endif
+}
+
 void psx_stop(psx_stop_kind kind, uint32_t pc, const char *fmt, ...) {
     psx_last_run.stop = kind;
     psx_last_run.stop_pc = pc;
@@ -115,7 +140,9 @@ void psx_stop(psx_stop_kind kind, uint32_t pc, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(psx_last_run.message, sizeof psx_last_run.message, fmt, ap);
     va_end(ap);
+    call_chain(psx_last_run.chain, sizeof psx_last_run.chain);
     psx_trace_event(pc, "STOP (%s): %s", psx_stop_name(kind), psx_last_run.message);
+    if (psx_last_run.chain[0]) psx_trace_event(pc, "  called from: %s", psx_last_run.chain);
     psx_trace_flush();
     if (!running) {
         fprintf(stderr, "psx_stop outside a run: %s\n", psx_last_run.message);

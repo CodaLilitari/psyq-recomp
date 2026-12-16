@@ -66,10 +66,14 @@ typedef struct psx_run {
     psx_stop_kind stop;
     uint32_t stop_pc;
     char message[512];
+    char chain[512];   /* recompiled functions on the host stack at the stop, innermost first, if known */
 } psx_run;
 extern psx_run psx_last_run;
 /* Calls `entry` with the context; returns when the program stops. */
 psx_stop_kind psx_run_from(psx_cpu *c, uint32_t entry);
+/* Native code a game links in: overrides, patches. Every program provides it; runtime/game_none.c
+ * is the empty one. Called once the functions and the BIOS are registered. */
+void psx_game_init(psx_cpu *c);
 
 #ifdef __cplusplus
 }

@@ -36,6 +36,8 @@ Every claim in `docs/` should point at something checkable: a psx-spx section, a
 ## Code
 
 - Runtime, device models and generated code: C11. The recompiler and the analysis tools: Python 3.10+, standard library preferred; name any extra dependency at the top of the script.
+- Layout: `recomp/mips/` (decoder, analysis, emitter), `recomp/psxrecomp.py` (the recompiler's command line), `runtime/` (C11), `tools/` (disc and survey tools), `tests/` (`python -B -m unittest discover tests`; `test_emit.py` needs gcc).
+- A change to the emitter or the runtime's instruction helpers gets a case in `tests/test_emit.py`, checked against `tests/mips_ref.py`. Keep the two written separately: the reference is only worth having if it was not derived from the emitter.
 - Tools that read game files must be read-only.
 - The runtime must stay deterministic for a given input stream: no wall-clock time, host thread order or uninitialised memory may reach game-visible state.
 

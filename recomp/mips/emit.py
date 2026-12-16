@@ -22,7 +22,7 @@ import io
 from dataclasses import dataclass, field
 
 from . import isa
-from .analysis import Function, Program
+from .analysis import Function, Program, _constant
 
 HEADER = '#include "psx.h"\n'
 
@@ -279,7 +279,9 @@ class FunctionEmitter:
                 out.append("} }")
             else:
                 out.append(f"psx_call(c, t, {imm32(pc)}); return; }}")
-                self.notes.append(f"{pc:#010x}: jr {isa.GPR_NAMES[insn.rs]} without a table: indirect tail call")
+                known = _constant(self.image, pc, insn.rs)
+                if known not in (0xA0, 0xB0, 0xC0):     # BIOS stubs jump to a vector: nothing to report
+                    self.notes.append(f"{pc:#010x}: jr {isa.GPR_NAMES[insn.rs]} without a table: indirect tail call")
             return out
         raise ValueError(f"{pc:#010x}: not a control transfer")
 

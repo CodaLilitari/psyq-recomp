@@ -2,7 +2,7 @@
 
 A clean-room toolkit for native PC ports of PlayStation games built with Sony's PSY-Q libraries. The plan: translate the game's own MIPS R3000A code into C ahead of time, and stop the PlayStation at the library boundary. Calls into libgpu, libgte, libcd, libspu, libpad, libetc and the rest land in native code. Models of the console's chips exist only as the baseline those replacements are checked against, and are switched off as each family is replaced. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp) and works the same way.
 
-**Status, 15 December 2026: day one.** The disc reader and the survey tool are written and tested; the design, the baseline arrangement included, is agreed. The recompiler and runtime are not started. [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
+**Status, 15 December 2026.** The disc reader, the survey tool, the recompiler and the runtime core are written and tested. The first game's executable recompiles to C and runs headless from its entry point through PSY-Q's start-up to its first wait on a device (the CD controller, in `CdInit`). No device models, interrupts or library replacements yet. [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
 
 **First project** · OpenMKSF, a native PC port of *Mortal Kombat: Special Forces* (PlayStation, USA). It uses this toolkit as a submodule.
 
@@ -22,7 +22,7 @@ Run these from the toolkit root with Python 3.10 or newer. They need only the st
 python -B -m unittest discover tests
 ```
 
-The tests build a small synthetic disc image and synthetic MIPS code in memory.
+The tests build a small synthetic disc image and synthetic MIPS code in memory. `tests/test_emit.py` also needs gcc: it compiles recompiled test code and compares it with a separate interpreter (`tests/mips_ref.py`).
 
 ## Survey your own disc
 
@@ -40,6 +40,14 @@ python -B tools/psxscan.py ../psx-work/extracted/SLUS_000.00 --lib-start 0x80070
 
 Keep reports and extracted files local. Only publish names, addresses and hashes, after review.
 
+## Recompile and run
+
+```sh
+python -B recomp/psxrecomp.py ../psx-work/extracted/SLUS_000.00 --out ../psx-work/generated --config game.json
+```
+
+This writes one C function per guest function, a function table and `recomp-report.txt` into `generated/`, which is derived from the game and stays out of every repository. Compile it with `runtime/` (`cpu.c`, `memory.c`, `bios.c`, `gte.c`, `headless.c`, and the game's own `psx_game_init`, or `game_none.c`), then run `headless GAME.EXE --trace trace.txt`. Each game's repository has a script that does all of this; OpenMKSF's is `tools/build_headless.py`.
+
 ## No game data, no SDK code
 
 This repository never contains disc images, files from discs, BIOS images, recompiled game code, or any code from Sony's or SN Systems' development kits: no headers, no library objects, no sample code, and no decompiled library code. Each game project tells you how to use your own disc. Rules for contributors, human or AI: [AGENTS.md](AGENTS.md).
@@ -47,7 +55,7 @@ This repository never contains disc images, files from discs, BIOS images, recom
 ## Credits
 
 - **Andrei Kiralv**: project lead
-- **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, documentation
+- **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, MIPS decoder and analysis, C emitter, runtime, tests, documentation
 
 ## License
 

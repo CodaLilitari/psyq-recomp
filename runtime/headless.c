@@ -15,9 +15,6 @@
 extern const psx_function recomp_functions[];
 extern const unsigned recomp_function_count;
 
-/* A game links its own native code in through this (overrides, patches); optional. */
-__attribute__((weak)) void psx_game_init(psx_cpu *c) { (void)c; }
-
 static uint32_t number(const char *text) { return (uint32_t)strtoul(text, NULL, 0); }
 
 static int usage(void) {
@@ -85,6 +82,7 @@ int main(int argc, char **argv) {
     if (!out) out = stdout;
     fprintf(out, "stop: %s at %08x (function %08x)\n  %s\n", psx_stop_name(stop), psx_last_run.stop_pc,
             psx_function_owner(psx_last_run.stop_pc), psx_last_run.message);
+    if (psx_last_run.chain[0]) fprintf(out, "  called from: %s\n", psx_last_run.chain);
     fprintf(out, "backward branches: %llu\n", (unsigned long long)c->loops);
     fprintf(out, "registers:");
     for (int i = 0; i < 32; i++) fprintf(out, "%s r%-2d=%08x", i % 8 ? "" : "\n ", i, c->r[i]);
@@ -94,6 +92,7 @@ int main(int argc, char **argv) {
     if (out != stdout) {
         fclose(out);
         printf("stop: %s at %08x: %s\n", psx_stop_name(stop), psx_last_run.stop_pc, psx_last_run.message);
+        if (psx_last_run.chain[0]) printf("  called from: %s\n", psx_last_run.chain);
     }
     if (psx_trace) fclose(psx_trace);
     return (int)stop;
