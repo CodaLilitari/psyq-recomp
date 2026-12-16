@@ -1,0 +1,158 @@
+/* psyq-recomp runtime: the CPU context and the calls recompiled code makes.
+ *
+ * Recompiled functions take a psx_cpu and run the guest's instructions on it.
+ * Memory accesses go through the inline functions below: RAM is a plain array,
+ * everything else (scratchpad, I/O registers, the kernel area, cache control)
+ * goes to the runtime's slow path, which is where the baseline's device models
+ * and the logs hook in. Written from psx-spx; see docs/architecture.md.
+ */
+#ifndef PSX_H
+#define PSX_H
+
+#include <stdint.h>
+#include <string.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(__GNUC__)
+#define PSX_NORETURN __attribute__((noreturn))
+#define PSX_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define PSX_NORETURN
+#define PSX_UNLIKELY(x) (x)
+#endif
+
+enum { PSX_RAM_SIZE = 0x200000, PSX_SCRATCH_SIZE = 0x400, PSX_KERNEL_END = 0x10000 };
+
+/* COP0 registers that matter on the PS1 (psx-spx, "COP0 - Register Summary"). */
+enum { COP0_BPC = 3, COP0_BDA = 5, COP0_JUMPDEST = 6, COP0_DCIC = 7, COP0_BADVADDR = 8, COP0_BDAM = 9,
+       COP0_BPCM = 11, COP0_SR = 12, COP0_CAUSE = 13, COP0_EPC = 14, COP0_PRID = 15 };
+
+typedef struct psx_cpu {
+    uint32_t r[32];
+    uint32_t hi, lo;
+    uint32_t cop0[32];
+    uint32_t gte_data[32];
+    uint32_t gte_ctrl[32];
+    uint32_t pc;              /* the guest instruction that last entered the runtime, for logs */
+    uint64_t loops;           /* backward branches taken; the runtime checks for waits every so often */
+} psx_cpu;
+
+typedef void (*psx_func)(psx_cpu *c);
+
+typedef struct psx_function {
+    uint32_t address;
+    psx_func func;
+} psx_function;
+
+extern uint8_t psx_ram[PSX_RAM_SIZE];
+extern int psx_cache_isolated;      /* SR.IsC: stores go to the cache, not to memory */
+extern uint64_t psx_loop_check_at;  /* value of c->loops at which psx_loop_check runs next */
+
+/* Slow paths and services (runtime). */
+uint32_t psx_read_slow(psx_cpu *c, uint32_t address, int size, uint32_t pc);
+void psx_write_slow(psx_cpu *c, uint32_t address, uint32_t value, int size, uint32_t pc);
+void psx_call(psx_cpu *c, uint32_t target, uint32_t pc);           /* jalr, jr to a register, external */
+void psx_syscall(psx_cpu *c, uint32_t pc);
+PSX_NORETURN void psx_break(psx_cpu *c, uint32_t pc, uint32_t code);
+PSX_NORETURN void psx_overflow(psx_cpu *c, uint32_t pc);
+PSX_NORETURN void psx_invalid(psx_cpu *c, uint32_t pc, const char *why);
+PSX_NORETURN void psx_bad_jump(psx_cpu *c, uint32_t pc, uint32_t target);
+void psx_loop_check(psx_cpu *c, uint32_t pc);
+uint32_t psx_mfc0(psx_cpu *c, int reg, uint32_t pc);
+void psx_mtc0(psx_cpu *c, int reg, uint32_t value, uint32_t pc);
+void psx_rfe(psx_cpu *c, uint32_t pc);
+uint32_t gte_read_data(psx_cpu *c, int reg);
+uint32_t gte_read_ctrl(psx_cpu *c, int reg);
+void gte_write_data(psx_cpu *c, int reg, uint32_t value);
+void gte_write_ctrl(psx_cpu *c, int reg, uint32_t value);
+void gte_command(psx_cpu *c, uint32_t command, uint32_t pc);
+
+/* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
+ * misaligned accesses and everything outside RAM take the slow path. */
+static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
+    uint32_t physical = address & 0x1FFFFFFFu;
+    if (physical >= 0x00800000u || (address & align_mask)) return UINT32_MAX;
+    uint32_t offset = physical & (PSX_RAM_SIZE - 1);
+    return offset >= PSX_KERNEL_END ? offset : UINT32_MAX;
+}
+
+static inline uint32_t psx_lw(psx_cpu *c, uint32_t a, uint32_t pc) {
+    uint32_t o = psx_ram_offset(a, 3);
+    if (PSX_UNLIKELY(o == UINT32_MAX)) return psx_read_slow(c, a, 4, pc);
+    uint32_t v; memcpy(&v, psx_ram + o, 4); return v;
+}
+static inline uint32_t psx_lhu(psx_cpu *c, uint32_t a, uint32_t pc) {
+    uint32_t o = psx_ram_offset(a, 1);
+    if (PSX_UNLIKELY(o == UINT32_MAX)) return psx_read_slow(c, a, 2, pc) & 0xFFFFu;
+    uint16_t v; memcpy(&v, psx_ram + o, 2); return v;
+}
+static inline uint32_t psx_lh(psx_cpu *c, uint32_t a, uint32_t pc) { return (uint32_t)(int32_t)(int16_t)psx_lhu(c, a, pc); }
+static inline uint32_t psx_lbu(psx_cpu *c, uint32_t a, uint32_t pc) {
+    uint32_t o = psx_ram_offset(a, 0);
+    if (PSX_UNLIKELY(o == UINT32_MAX)) return psx_read_slow(c, a, 1, pc) & 0xFFu;
+    return psx_ram[o];
+}
+static inline uint32_t psx_lb(psx_cpu *c, uint32_t a, uint32_t pc) { return (uint32_t)(int32_t)(int8_t)psx_lbu(c, a, pc); }
+
+static inline void psx_sw(psx_cpu *c, uint32_t a, uint32_t v, uint32_t pc) {
+    uint32_t o = psx_ram_offset(a, 3);
+    if (PSX_UNLIKELY(o == UINT32_MAX || psx_cache_isolated)) { psx_write_slow(c, a, v, 4, pc); return; }
+    memcpy(psx_ram + o, &v, 4);
+}
+static inline void psx_sh(psx_cpu *c, uint32_t a, uint32_t v, uint32_t pc) {
+    uint32_t o = psx_ram_offset(a, 1);
+    if (PSX_UNLIKELY(o == UINT32_MAX || psx_cache_isolated)) { psx_write_slow(c, a, v & 0xFFFFu, 2, pc); return; }
+    uint16_t h = (uint16_t)v; memcpy(psx_ram + o, &h, 2);
+}
+static inline void psx_sb(psx_cpu *c, uint32_t a, uint32_t v, uint32_t pc) {
+    uint32_t o = psx_ram_offset(a, 0);
+    if (PSX_UNLIKELY(o == UINT32_MAX || psx_cache_isolated)) { psx_write_slow(c, a, v & 0xFFu, 1, pc); return; }
+    psx_ram[o] = (uint8_t)v;
+}
+
+/* LWL/LWR/SWL/SWR, little-endian (psx-spx, "CPU Load/Store Opcodes"). */
+static inline uint32_t psx_lwl(psx_cpu *c, uint32_t a, uint32_t old, uint32_t pc) {
+    uint32_t w = psx_lw(c, a & ~3u, pc), shift = (a & 3) * 8;
+    uint32_t keep = 0x00FFFFFFu >> shift;
+    return (old & keep) | (w << (24 - shift));
+}
+static inline uint32_t psx_lwr(psx_cpu *c, uint32_t a, uint32_t old, uint32_t pc) {
+    uint32_t w = psx_lw(c, a & ~3u, pc), shift = (a & 3) * 8;
+    uint32_t keep = shift ? 0xFFFFFFFFu << (32 - shift) : 0;
+    return (old & keep) | (w >> shift);
+}
+static inline void psx_swl(psx_cpu *c, uint32_t a, uint32_t v, uint32_t pc) {
+    uint32_t aligned = a & ~3u, shift = (a & 3) * 8;
+    uint32_t keep = shift == 24 ? 0 : 0xFFFFFF00u << shift;
+    uint32_t w = psx_lw(c, aligned, pc);
+    psx_sw(c, aligned, (w & keep) | (v >> (24 - shift)), pc);
+}
+static inline void psx_swr(psx_cpu *c, uint32_t a, uint32_t v, uint32_t pc) {
+    uint32_t aligned = a & ~3u, shift = (a & 3) * 8;
+    uint32_t keep = shift ? 0xFFFFFFFFu >> (32 - shift) : 0;
+    uint32_t w = psx_lw(c, aligned, pc);
+    psx_sw(c, aligned, (w & keep) | (v << shift), pc);
+}
+
+/* DIV/DIVU, including what the R3000A gives for division by zero and for INT_MIN / -1
+ * (psx-spx, "CPU Arithmetic Opcodes"). */
+static inline void psx_div(psx_cpu *c, uint32_t n, uint32_t d) {
+    int32_t sn = (int32_t)n, sd = (int32_t)d;
+    if (sd == 0) { c->lo = sn < 0 ? 1u : 0xFFFFFFFFu; c->hi = n; return; }
+    if (n == 0x80000000u && sd == -1) { c->lo = 0x80000000u; c->hi = 0; return; }
+    c->lo = (uint32_t)(sn / sd); c->hi = (uint32_t)(sn % sd);
+}
+static inline void psx_divu(psx_cpu *c, uint32_t n, uint32_t d) {
+    if (d == 0) { c->lo = 0xFFFFFFFFu; c->hi = n; return; }
+    c->lo = n / d; c->hi = n % d;
+}
+
+#define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY(++(c)->loops >= psx_loop_check_at)) psx_loop_check((c), (pc)); } while (0)
+
+#ifdef __cplusplus
+}
+#endif
+#endif

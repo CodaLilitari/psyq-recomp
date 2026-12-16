@@ -1,0 +1,77 @@
+/* psyq-recomp runtime: what the runtime's parts and a game's own native code share. */
+#ifndef PSX_RUNTIME_H
+#define PSX_RUNTIME_H
+
+#include <stdarg.h>
+#include <stdio.h>
+
+#include "psx.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- stopping ---------------------------------------------------------------------------------- */
+typedef enum {
+    PSX_STOP_NONE = 0,
+    PSX_STOP_WAIT,       /* the game is waiting on a device the baseline does not model yet */
+    PSX_STOP_SPIN,       /* a loop with no I/O and no BIOS calls: waiting on memory nothing will change */
+    PSX_STOP_MISSING,    /* a BIOS function, device behaviour or GTE command not written yet */
+    PSX_STOP_ERROR,      /* something the recompiled program should never do */
+    PSX_STOP_EXIT,       /* the program ended (returned, exit(), WarmBoot) */
+    PSX_STOP_BUDGET,     /* ran as long as it was allowed to */
+} psx_stop_kind;
+
+PSX_NORETURN void psx_stop(psx_stop_kind kind, uint32_t pc, const char *fmt, ...);
+const char *psx_stop_name(psx_stop_kind kind);
+
+/* ---- logging ------------------------------------------------------------------------------------ */
+extern FILE *psx_trace;              /* every BIOS call and register access, repeats folded; may be NULL */
+void psx_trace_event(uint32_t pc, const char *fmt, ...);   /* one line, folded with identical neighbours */
+void psx_trace_flush(void);
+void psx_note_progress(void);        /* I/O write, BIOS call: resets the wait detectors */
+
+/* ---- functions ---------------------------------------------------------------------------------- */
+void psx_register_functions(const psx_function *table, unsigned count);
+psx_func psx_find_function(uint32_t address);
+uint32_t psx_function_owner(uint32_t address);   /* nearest registered function start at or below */
+/* A native function that answers calls to `address` (BIOS vectors, game overrides). */
+typedef void (*psx_native)(psx_cpu *c, uint32_t address, uint32_t pc);
+void psx_register_native(uint32_t address, psx_native native);
+
+/* ---- memory and devices ------------------------------------------------------------------------- */
+void psx_memory_reset(void);
+const char *psx_io_name(uint32_t physical);       /* register name from psx-spx, or NULL */
+const char *psx_io_group(uint32_t physical);
+void psx_memory_report(FILE *out);                 /* reads and writes per register */
+extern uint32_t psx_cache_control;
+
+/* ---- the BIOS, answered natively ------------------------------------------------------------- */
+void psx_bios_init(psx_cpu *c);
+void psx_bios_call(psx_cpu *c, char table, uint32_t function, uint32_t pc);
+void psx_bios_report(FILE *out);
+uint32_t psx_guest_strlen(uint32_t address);
+void psx_guest_read(uint32_t address, void *out, uint32_t size);
+void psx_guest_write(uint32_t address, const void *data, uint32_t size);
+void psx_guest_string(uint32_t address, char *out, size_t size);
+
+/* ---- wait detection ------------------------------------------------------------------------------ */
+extern unsigned psx_waits_allowed;   /* waits to log and run past before stopping */
+extern uint64_t psx_poll_threshold;  /* identical register reads that make a wait */
+extern uint64_t psx_loop_budget;     /* backward branches before PSX_STOP_BUDGET; 0 = none */
+void psx_io_read_seen(uint32_t physical, uint32_t value, int size, uint32_t pc);
+
+/* ---- the run ------------------------------------------------------------------------------------ */
+typedef struct psx_run {
+    psx_stop_kind stop;
+    uint32_t stop_pc;
+    char message[512];
+} psx_run;
+extern psx_run psx_last_run;
+/* Calls `entry` with the context; returns when the program stops. */
+psx_stop_kind psx_run_from(psx_cpu *c, uint32_t entry);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

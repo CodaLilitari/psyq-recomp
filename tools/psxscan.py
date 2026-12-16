@@ -28,8 +28,11 @@ from __future__ import annotations
 import argparse
 import bisect
 import collections
-import struct
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from recomp.mips import analysis, isa  # noqa: E402
 
 # I/O map (psx-spx, "Memory Map" and "I/O Map"). Start, end (exclusive), group.
 IO_GROUPS = [
@@ -48,13 +51,6 @@ IO_GROUPS = [
     (0x1F802000, 0x1F803000, "expansion2"),
 ]
 
-JR_RA = 0x03E00008
-JR_T2 = 0x01400008
-
-VALID_OPCODES = set(range(0x00, 0x10)) | {0x10, 0x12, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
-                                          0x28, 0x29, 0x2A, 0x2B, 0x2E, 0x32, 0x3A}
-VALID_SPECIAL = {0x00, 0x02, 0x03, 0x04, 0x06, 0x07, 0x08, 0x09, 0x0C, 0x0D, 0x10, 0x11, 0x12, 0x13,
-                 0x18, 0x19, 0x1A, 0x1B, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2A, 0x2B}
 LOADS = {0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x32}
 STORES = {0x28, 0x29, 0x2A, 0x2B, 0x2E, 0x3A}
 
@@ -108,176 +104,36 @@ def simm16(word: int) -> int:
 
 
 def valid(word: int) -> bool:
-    op = word >> 26
-    if op not in VALID_OPCODES:
-        return False
-    if op == 0:
-        return (word & 0x3F) in VALID_SPECIAL
-    if op == 1:
-        return ((word >> 16) & 31) in (0x00, 0x01, 0x10, 0x11)
-    return True
+    return isa.decode(word, 0).kind != isa.INVALID
 
 
-class Binary:
-    def __init__(self, path: str, base: int | None) -> None:
-        with open(path, "rb") as handle:
-            data = handle.read()
-        if data[:8] == b"PS-X EXE":
-            pc0, _gp0, t_addr, t_size = struct.unpack_from("<4I", data, 0x10)
-            self.base, self.code, self.entry, self.kind = t_addr, data[0x800:0x800 + t_size], pc0, "PS-X EXE"
-        else:
-            if base is None:
-                raise SystemExit(f"{path}: not a PS-X EXE; give its load address with --base")
-            self.base, self.code, self.entry, self.kind = base, data, None, "raw"
-        self.code = self.code[:len(self.code) & ~3]
-        self.words = struct.unpack_from(f"<{len(self.code) // 4}I", self.code)
-        self.end = self.base + len(self.code)
-
-    def contains(self, address: int) -> bool:
-        return self.base <= address < self.end and not address & 3
-
-    def word(self, address: int) -> int:
-        return self.words[(address - self.base) >> 2]
+def Binary(path: str, base: int | None) -> analysis.Image:
+    """A PS-X EXE's text, or a raw overlay loaded at `base`."""
+    return analysis.Image.from_file(path, base)
 
 
-def find_bios_stubs(binary: Binary) -> dict[int, tuple[str, int]]:
-    stubs = {}
-    words = binary.words
-    for i in range(len(words) - 2):
-        first, second, third = words[i], words[i + 1], words[i + 2]
-        if second == JR_T2 and (first & 0xFFFFFF0F) == 0x240A0000 and (first & 0xFF) in (0xA0, 0xB0, 0xC0) \
-                and (third >> 16) == 0x2409:
-            stubs[binary.base + 4 * i] = ({0xA0: "A", 0xB0: "B", 0xC0: "C"}[first & 0xFF], third & 0xFFFF)
-    return stubs
+find_bios_stubs = analysis.find_bios_stubs
 
 
-def jump_table(binary: Binary, jr_address: int, register: int) -> list[int]:
-    """Targets of a `lui r, hi ; addu r, r, x ; lw r, lo(r) ; jr r` switch, if the pattern is there."""
-    for back in range(1, 8):
-        address = jr_address - 4 * back
-        if not binary.contains(address):
-            break
-        word = binary.word(address)
-        if word >> 26 == 0x23 and ((word >> 16) & 31) == register:  # lw r, lo(base)
-            base_register = (word >> 21) & 31
-            low = simm16(word)
-            for back2 in range(1, 8):
-                address2 = address - 4 * back2
-                if not binary.contains(address2):
-                    break
-                word2 = binary.word(address2)
-                if word2 >> 26 == 0x0F and ((word2 >> 16) & 31) == base_register:
-                    table = ((word2 & 0xFFFF) << 16) + low & 0xFFFFFFFF
-                    targets = []
-                    cursor = table
-                    while binary.contains(cursor) and len(targets) < 512:
-                        target = binary.word(cursor)
-                        if not binary.contains(target):
-                            break
-                        targets.append(target)
-                        cursor += 4
-                    return targets
-            break
-    return []
+def jump_table(binary: analysis.Image, jr_address: int, register: int) -> list[int]:
+    table = analysis.jump_table(binary, jr_address, register)
+    return table.targets if table else []
 
 
-def discover(binary: Binary, extra_roots: set[int]) -> tuple[set[int], set[int], collections.Counter, collections.Counter]:
+def discover(binary: analysis.Image, extra_roots: set[int]):
     """Follow control flow. Returns code addresses, function starts, jal counts, calls leaving the binary."""
-    code: set[int] = set()
-    functions: set[int] = set()
-    jal_counts: collections.Counter[int] = collections.Counter()
-    external: collections.Counter[int] = collections.Counter()
-    work = sorted(extra_roots)
-    functions.update(extra_roots)
-    queued = set(work)
-
-    def push(address: int, is_function: bool = False) -> None:
-        if not binary.contains(address):
-            return
-        if is_function:
-            functions.add(address)
-        if address not in queued:
-            queued.add(address)
-            work.append(address)
-
-    while work:
-        pc = work.pop()
-        while binary.contains(pc) and pc not in code:
-            word = binary.word(pc)
-            if not valid(word):
-                break
-            code.add(pc)
-            op = word >> 26
-            delay = pc + 4
-            if op == 0x02 or op == 0x03:
-                target = ((pc + 4) & 0xF0000000) | ((word & 0x03FFFFFF) << 2)
-                if op == 0x03:
-                    if binary.contains(target):
-                        jal_counts[target] += 1
-                        push(target, True)
-                    else:
-                        external[target] += 1
-                    pc += 4
-                    continue
-                if binary.contains(delay) and valid(binary.word(delay)):
-                    code.add(delay)
-                push(target)
-                break
-            if op in (0x04, 0x05, 0x06, 0x07) or op == 0x01:
-                target = pc + 4 + (simm16(word) << 2)
-                push(target)
-                unconditional = op == 0x04 and ((word >> 21) & 31) == 0 and ((word >> 16) & 31) == 0
-                if unconditional:
-                    if binary.contains(delay) and valid(binary.word(delay)):
-                        code.add(delay)
-                    break
-                pc += 4
-                continue
-            if op == 0 and (word & 0x3F) == 0x08:  # jr
-                register = (word >> 21) & 31
-                if binary.contains(delay) and valid(binary.word(delay)):
-                    code.add(delay)
-                if register != 31:
-                    for target in jump_table(binary, pc, register):
-                        push(target)
-                break
-            if op == 0 and (word & 0x3F) == 0x0D:  # break
-                break
-            pc += 4
-    return code, functions, jal_counts, external
+    return analysis.discover_code(binary, extra_roots)
 
 
-def scan(binary: Binary, extra_roots: set[int] | None = None) -> dict:
+def scan(binary: analysis.Image, extra_roots: set[int] | None = None) -> dict:
     words = binary.words
     base = binary.base
     stubs = find_bios_stubs(binary)
 
-    roots: set[int] = set(stubs) | {a for a in (extra_roots or ()) if binary.contains(a)}
-    if binary.entry is not None:
-        roots.add(binary.entry)
-    for i, word in enumerate(words[:-2]):
-        follow = words[i + 2]
-        if word == JR_RA and (follow >> 16) == 0x27BD and follow & 0x8000:
-            roots.add(base + 4 * (i + 2))
-    code, functions, jal_counts, external = discover(binary, roots)
-
-    # Code addresses kept in data (callbacks, tables): add those that land on a prologue.
-    pointer_roots = set()
-    for i, word in enumerate(words):
-        if base + 4 * i in code:
-            continue
-        if binary.contains(word) and word not in code:
-            target_word = binary.word(word)
-            if (target_word >> 16) == 0x27BD and target_word & 0x8000:
-                pointer_roots.add(word)
-    if pointer_roots:
-        more_code, more_functions, more_jal, more_external = discover(binary, pointer_roots)
-        code |= more_code
-        functions |= more_functions
-        jal_counts.update(more_jal)
-        external.update(more_external)
-
-    ordered = sorted(functions)
+    program = analysis.analyse(binary, extra_roots)
+    code, jal_counts, external = program.code, program.jal_counts, program.external
+    pointer_roots = program.roots_from_pointers
+    ordered = program.entries
 
     def owner(address: int) -> int | None:
         index = bisect.bisect_right(ordered, address) - 1
