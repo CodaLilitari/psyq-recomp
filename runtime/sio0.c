@@ -9,8 +9,9 @@
  * and raises IRQ7. Bit 9 is level-triggered: it cannot be acknowledged while /ACK is still low.
  *
  * What is plugged in: an analog pad in slot 1 (the SCPH-1200 form: digital until told otherwise,
- * ID 5A41h, or 5A73h in analog mode), whose buttons come from psx_pad_buttons and whose sticks sit
- * centred, there being no host sticks yet; nothing in slot 2, and no memory cards. A byte nothing
+ * ID 5A41h, or 5A73h in analog mode), whose buttons come from psx_pad_buttons and whose sticks
+ * from psx_pad_sticks (centred until a front end moves them); nothing in slot 2, and no memory
+ * cards. A byte nothing
  * answers reads FFh and gets no /ACK, as on hardware. The pad speaks the configuration protocol
  * (psx-spx, "Controllers - Configuration Commands" and "Vibration/Rumble Control"): 43h enters and
  * leaves config mode (ID 5AF3h, always nine bytes), 44h sets the analog LED, 45h to 48h and 4Ch
@@ -24,6 +25,7 @@
 #include "devices.h"
 
 uint16_t psx_pad_buttons[2];        /* 1 = pressed, in psx-spx's bit order (PSX_PAD_*) */
+uint8_t psx_pad_sticks[4] = {0x80, 0x80, 0x80, 0x80};   /* slot 1: right X, right Y, left X, left Y */
 
 enum { ACK_DELAY = 400, ACK_LENGTH = 100 };   /* cycles after the last bit; /ACK low for about 3 us */
 
@@ -119,7 +121,8 @@ static uint8_t data_byte(unsigned pos) {
         uint16_t pad = (uint16_t)~pressed;      /* the pad sends 0 for a pressed button */
         if (pos == 3) return (uint8_t)pad;
         if (pos == 4) return (uint8_t)(pad >> 8);
-        return (pad_analog || pad_config) ? 0x80 : 0x00;   /* the sticks, centred */
+        if (!(pad_analog || pad_config)) return 0x00;
+        return pos <= 8 ? psx_pad_sticks[pos - 5] : 0x80;   /* right X, right Y, left X, left Y */
     }
     switch (cur_cmd) {                          /* config mode from here */
     case 0x45:                                  /* type, modes, LED, actuators, combiner lists */

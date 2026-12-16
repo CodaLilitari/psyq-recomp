@@ -544,32 +544,44 @@ void psx_gpu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {
     else psx_gpu_gp0(value);
 }
 
-/* The display area as a binary PPM, for looking at a run. The size is the display range when
- * GP1 set one, else the mode's usual height; 24-bit display reads VRAM as a byte stream. */
+/* One display pixel (the area itself is display_rect, above); 24-bit display reads VRAM as a
+ * byte stream. */
+static void display_pixel(uint32_t dx, uint32_t dy, uint32_t x, uint32_t y, uint8_t rgb[3]) {
+    if ((stat_bits >> 21) & 1) {                              /* 24-bit: VRAM as a byte stream */
+        size_t byte_at = ((size_t)((dy + y) & (VRAM_H - 1)) * VRAM_W + dx) * 2 + (size_t)x * 3;
+        for (int i = 0; i < 3; i++) {
+            size_t at = (byte_at + i) % (sizeof vram);
+            rgb[i] = (uint8_t)(vram[at / 2] >> (8 * (at & 1)));
+        }
+    } else {
+        uint16_t p = *vram_at(dx + x, dy + y);
+        rgb[0] = (uint8_t)(((p & 0x1F) << 3) | ((p & 0x1F) >> 2));
+        rgb[1] = (uint8_t)(((p >> 5 & 0x1F) << 3) | ((p >> 5 & 0x1F) >> 2));
+        rgb[2] = (uint8_t)(((p >> 10 & 0x1F) << 3) | ((p >> 10 & 0x1F) >> 2));
+    }
+}
+
+void psx_gpu_read_display(uint32_t *rgba, uint32_t *width, uint32_t *height) {
+    uint32_t dx, dy, w, h;
+    display_rect(&dx, &dy, &w, &h);
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++) {
+            uint8_t rgb[3];
+            display_pixel(dx, dy, x, y, rgb);
+            rgba[y * w + x] = 0xFF000000u | (uint32_t)rgb[2] << 16 | (uint32_t)rgb[1] << 8 | rgb[0];
+        }
+    *width = w;
+    *height = h;
+}
+
 void psx_gpu_write_frame(FILE *out) {
-    uint32_t start = display[5] & 0xFFFFFFu;
-    uint32_t dx = start & 0x3FF, dy = (start >> 10) & 0x1FF;
-    uint32_t w = psx_gpu_hres_dots();
-    uint32_t range = display[7] & 0xFFFFFFu;
-    uint32_t h = range ? ((range >> 10) & 0x3FF) - (range & 0x3FF) : 0;
-    if (!h || h > VRAM_H) h = ((stat_bits >> 19) & 1) && ((stat_bits >> 22) & 1) ? 480 : 240;
-    int depth24 = (stat_bits >> 21) & 1;
+    uint32_t dx, dy, w, h;
+    display_rect(&dx, &dy, &w, &h);
     fprintf(out, "P6\n%u %u\n255\n", w, h);
     for (uint32_t y = 0; y < h; y++) {
         for (uint32_t x = 0; x < w; x++) {
             uint8_t rgb[3];
-            if (depth24) {
-                size_t byte_at = ((size_t)((dy + y) & (VRAM_H - 1)) * VRAM_W + dx) * 2 + (size_t)x * 3;
-                for (int i = 0; i < 3; i++) {
-                    size_t at = (byte_at + i) % (sizeof vram);
-                    rgb[i] = (uint8_t)(vram[at / 2] >> (8 * (at & 1)));
-                }
-            } else {
-                uint16_t p = *vram_at(dx + x, dy + y);
-                rgb[0] = (uint8_t)(((p & 0x1F) << 3) | ((p & 0x1F) >> 2));
-                rgb[1] = (uint8_t)(((p >> 5 & 0x1F) << 3) | ((p >> 5 & 0x1F) >> 2));
-                rgb[2] = (uint8_t)(((p >> 10 & 0x1F) << 3) | ((p >> 10 & 0x1F) >> 2));
-            }
+            display_pixel(dx, dy, x, y, rgb);
             fwrite(rgb, 1, 3, out);
         }
     }

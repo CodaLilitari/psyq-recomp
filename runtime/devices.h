@@ -66,6 +66,8 @@ void psx_gpu_gp0(uint32_t word);                       /* a word sent to GP0 by 
 uint32_t psx_gpu_hres_dots(void);
 void psx_gpu_report(FILE *out);
 void psx_gpu_write_frame(FILE *out);                   /* the display area, as a binary PPM */
+void psx_gpu_read_display(uint32_t *rgba, uint32_t *width, uint32_t *height);
+    /* the display area as 0xFFBBGGRR pixels, row by row; rgba must hold 1024*512 pixels */
 uint32_t psx_dma_read(psx_cpu *c, uint32_t physical, int size);
 void psx_dma_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_dma_reset(void);
@@ -100,6 +102,7 @@ enum {   /* a standard pad's buttons, in the order it sends them (psx-spx); bits
     PSX_PAD_TRIANGLE = 1u << 12, PSX_PAD_CIRCLE = 1u << 13, PSX_PAD_CROSS = 1u << 14, PSX_PAD_SQUARE = 1u << 15,
 };
 extern uint16_t psx_pad_buttons[2];                    /* held now, 1 = pressed; slot 1 has an analog pad */
+extern uint8_t psx_pad_sticks[4];                      /* slot 1 sticks: RX, RY, LX, LY (0x80 centred) */
 uint32_t psx_sio0_read(psx_cpu *c, uint32_t physical, int size);
 void psx_sio0_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_sio0_reset(void);
