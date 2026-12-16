@@ -82,6 +82,8 @@ PSX_NORETURN void psx_overflow(psx_cpu *c, uint32_t pc);
 PSX_NORETURN void psx_invalid(psx_cpu *c, uint32_t pc, const char *why);
 PSX_NORETURN void psx_bad_jump(psx_cpu *c, uint32_t pc, uint32_t target);
 void psx_events(psx_cpu *c, uint32_t pc);     /* device events, interrupts, wait detection */
+void psx_wait_event(psx_cpu *c, uint32_t pc); /* advance the clock to the next event and run it:
+                                               what a native replacement's wait loop calls */
 uint32_t psx_mfc0(psx_cpu *c, int reg, uint32_t pc);
 void psx_mtc0(psx_cpu *c, int reg, uint32_t value, uint32_t pc);
 void psx_rfe(psx_cpu *c, uint32_t pc);
@@ -90,6 +92,27 @@ uint32_t gte_read_ctrl(psx_cpu *c, int reg);
 void gte_write_data(psx_cpu *c, int reg, uint32_t value);
 void gte_write_ctrl(psx_cpu *c, int reg, uint32_t value);
 void gte_command(psx_cpu *c, uint32_t command, uint32_t pc);
+
+/* Native library replacements (Phase 4). A replacement takes its arguments as the game passed
+ * them (a0..a3 and the stack, result in v0) and works on guest addresses. The library's own
+ * data words differ per game, so each replacement takes a layout of guest addresses that the
+ * game's project supplies from its identification work. */
+
+/* libetc VSync's data words (in the guest's library data area). */
+typedef struct psx_libetc_vsync_layout {
+    uint32_t counter;       /* the vblank counter, incremented by the game's vblank handler */
+    uint32_t last_counter;  /* the counter value the last waiting call left behind */
+    uint32_t last_timer;    /* the timer value the last waiting call left behind */
+    uint32_t gpustat_ptr;   /* a word holding the GPUSTAT address (1F801814h) */
+    uint32_t timer_ptr;     /* a word holding the timer 1 value address (1F801110h) */
+} psx_libetc_vsync_layout;
+
+/* libetc VSync(mode) in a0, result in v0: mode < 0 returns the vblank counter at once;
+ * mode == 1 returns the timer ticks since the last waiting call; mode == 0 waits for the
+ * next vblank; mode > 1 waits until the counter has advanced mode - 1 past the last wait,
+ * then for the following vblank edge. Waiting runs device events, so interrupts are taken
+ * exactly as they are inside recompiled code. */
+void psx_libetc_vsync(psx_cpu *c, uint32_t pc, const psx_libetc_vsync_layout *layout);
 
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */

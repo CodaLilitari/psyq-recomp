@@ -44,7 +44,7 @@ Each phase is checked against a game before the next starts. The first game is *
 
 In this order, each checked against the baseline and its model switched off once it passes:
 
-1. libetc and libapi: VSync, callbacks, events, root counters.
+1. libetc and libapi: VSync, callbacks, events, root counters. (Started, 16 December: `runtime/libetc.c` has VSync, written from the observed behaviour of the first game's copy; a layout of guest addresses says where its counter and register-pointer words are, so the game's own vblank handler keeps driving it. `psx_wait_event` in `runtime/time.c` is the wait loop replacements use: hop the clock to the next event and run it, so interrupts land as they do inside recompiled code. The "VSync: timeout" give-up path is not modelled; a counter that can never advance ends in the spin stop instead. Callbacks, events and root counters are already native one level down, in the BIOS answers.)
 2. libcd: file lookups and reads from the disc image, read callbacks.
 3. libgpu and the GTE functions: ordering tables, primitives, environments, VRAM transfers, on the GPU renderer.
 4. libpad: input.

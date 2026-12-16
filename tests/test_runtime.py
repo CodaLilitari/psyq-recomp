@@ -181,6 +181,53 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(8), STACK_TOP)                          # the handler ran on the buffer's sp
         self.assertEqual(regs[SP], 0x801FFF00)
 
+    def test_native_libetc_vsync(self):
+        """The native VSync replacement (harness_vsync, an emitter override): the vblank
+        counter is kept by a guest handler, the "registers" are RAM words the layout points
+        at. Mode -1 reads the counter without waiting, 0 waits one vblank, 3 waits until
+        three more have passed, 1 reports the timer ticks since the last waiting call."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(A0, BUFFER); a.jal("SaveState"); a.nop()
+        a.bne(V0, ZERO, "handler"); a.nop()
+        a.li(A0, BUFFER); a.jal("SetCustomExit"); a.nop()
+        a.li(T0, STACK_TOP); a.li(T1, BUFFER); a.sw(T0, 4, T1)
+        a.li(T0, DATA)
+        a.li(T1, DATA + 0x68); a.sw(T1, 0x60, T0)          # gpustat_ptr -> fake GPUSTAT word
+        a.li(T1, DATA + 0x6C); a.sw(T1, 0x64, T0)          # timer_ptr -> fake timer word
+        a.sw(ZERO, 0x68, T0)                               # GPUSTAT: not interlaced
+        a.li(T1, 1000); a.sw(T1, 0x6C, T0)                 # timer reads 1000
+        a.li(T1, 900); a.sw(T1, 8, T0)                     # last_timer 900
+        a.lui(T0, 0x1F80); a.addiu(T1, ZERO, 1); a.sh(T1, 0x1074, T0)  # I_MASK: vblank
+        a.addiu(A0, ZERO, 2); a.syscall()                  # ExitCriticalSection
+        a.addiu(A0, ZERO, -1); a.jal("vsync"); a.nop()     # the counter, at once
+        a.li(T0, DATA); a.sw(V0, 0x40, T0); a.lw(T1, 0, T0); a.nop(); a.sw(T1, 0x44, T0)
+        a.addiu(A0, ZERO, 0); a.jal("vsync"); a.nop()      # one vblank
+        a.li(T0, DATA); a.sw(V0, 0x48, T0); a.lw(T1, 0, T0); a.nop(); a.sw(T1, 0x4C, T0)
+        a.addiu(A0, ZERO, 3); a.jal("vsync"); a.nop()      # three more
+        a.li(T0, DATA); a.sw(V0, 0x50, T0); a.lw(T1, 0, T0); a.nop(); a.sw(T1, 0x54, T0)
+        a.li(T1, 1050); a.sw(T1, 0x6C, T0)                 # the timer has moved on
+        a.addiu(A0, ZERO, 1); a.jal("vsync"); a.nop()      # elapsed only
+        a.li(T0, DATA); a.sw(V0, 0x58, T0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("handler")
+        a.li(T0, COUNTER); a.lw(T1, 0, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0, T0)
+        a.lui(T0, 0x1F80); a.sh(ZERO, 0x1070, T0)
+        a.jal("ReturnFromException"); a.nop()
+        a.label("vsync"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        bios_stub(a, "SaveState", 0xA0, 0x13)
+        bios_stub(a, "SetCustomExit", 0xB0, 0x19)
+        bios_stub(a, "ReturnFromException", 0xB0, 0x17)
+        stop, _, ram = self.run_program(a, "main", "vsync", overrides={"vsync": "harness_vsync"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-3000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")       # noqa: E731
+        self.assertEqual((word(0x40), word(0x44)), (0, 0))    # counter read, nothing waited out
+        self.assertEqual((word(0x48), word(0x4C)), (100, 1))  # one vblank; 1000 - 900 ticks
+        self.assertEqual((word(0x50), word(0x54)), (0, 4))    # three more; timer unchanged
+        self.assertEqual(word(0x58), 50)                      # 1050 - 1000
+        self.assertEqual((word(4), word(8)), (4, 1000))      # last_counter, last_timer left behind
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

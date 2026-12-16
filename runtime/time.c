@@ -59,6 +59,17 @@ static void check(psx_cpu *c, uint32_t pc) {
     }
 }
 
+/* For native replacements: what recompiled code reaches by burning block cycles until an
+ * event lands. Hop the clock to the next scheduled event (or one check quantum, when the
+ * only thing scheduled is the check itself far ahead), then run what is due. */
+void psx_wait_event(psx_cpu *c, uint32_t pc) {
+    if (psx_next_event == UINT64_MAX)
+        c->cycles += CHECK_QUANTUM;
+    else if (psx_next_event > c->cycles)
+        c->cycles = psx_next_event;
+    psx_events(c, pc);
+}
+
 void psx_events(psx_cpu *c, uint32_t pc) {
     c->pc = pc;
     for (;;) {

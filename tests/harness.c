@@ -100,6 +100,17 @@ void harness_fiber_dispatch(psx_cpu *c) {
     fiber_current = FIBER_MAIN;
 }
 
+/* ---- the libetc test's VSync (tests/test_runtime.py) ---------------------------------------------
+ * A native override in a game's shape: the guest's "vsync" entry is harness_vsync through an
+ * emitter override, and the layout points at the test's RAM window: counter, last_counter and
+ * last_timer at DATA+0/4/8, the two register-address words at DATA+0x60/0x64. */
+void harness_vsync(psx_cpu *c) {
+    static const psx_libetc_vsync_layout layout = {
+        0x80100000u, 0x80100004u, 0x80100008u, 0x80100060u, 0x80100064u,
+    };
+    psx_libetc_vsync(c, 0, &layout);
+}
+
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {
