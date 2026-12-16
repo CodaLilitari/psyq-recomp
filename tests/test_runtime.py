@@ -1355,6 +1355,55 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x54), word(0x58), uword(0x5C), uword(0x60), uword(0x64)),
                          (0x21020843, 4901, 0x0765C321, 0x00010002, 0x00400100))
 
+    def test_native_libcd_stream_start(self):
+        """The native streaming start (emitter override): always sends Setmode
+        and ReadS, and only for a mode with its 0x100 bit records the 0x20
+        flag and installs the two streaming callbacks."""
+        a = Asm(BASE)
+        a.label("control_stub")
+        a.li(T0, DATA); a.lw(T2, 0x120, T0); a.nop(); a.addiu(T1, T2, 1); a.sw(T1, 0x120, T0)
+        a.addiu(T3, T0, 0x130); a.addu(T3, T3, T2); a.sb(A0, 0, T3)
+        a.addiu(T2, ZERO, 14); a.bne(A0, T2, "control_done"); a.nop()
+        a.lbu(T1, 0, A1); a.nop(); a.sw(T1, 0x128, T0)
+        a.label("control_done"); a.addiu(V0, A0, 100); a.jr(RA); a.nop()
+
+        def reg_stub(label, count, last):
+            a.label(label)
+            a.li(T0, DATA); a.lw(T1, count, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, count, T0)
+            a.sw(A0, last, T0); a.addu(V0, ZERO, ZERO); a.jr(RA); a.nop()
+
+        reg_stub("extra_stub", 0x140, 0x144)
+        reg_stub("data_stub", 0x148, 0x14C)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, name in ((0x104, "control_stub"), (0x108, "extra_stub"), (0x10C, "data_stub")):
+            a.li(T1, a.labels[name]); a.sw(T1, slot, S0)
+        a.li(T1, 0x55); a.sw(T1, 0x100, S0)                # flag sentinel
+
+        def call_start(mode, out, flag_out, byte_out):
+            a.li(A0, mode); a.jal("start"); a.nop(); a.sw(V0, out, S0)
+            a.lw(T1, 0x100, S0); a.nop(); a.sw(T1, flag_out, S0)
+            a.lw(T1, 0x128, S0); a.nop(); a.sw(T1, byte_out, S0)
+
+        call_start(0x0040, 0, 0x20, 0x30)                  # no streaming bit
+        call_start(0x0120, 4, 0x24, 0x34)                  # streaming, 0x20 set
+        call_start(0x0100, 8, 0x28, 0x38)                  # streaming, 0x20 clear
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("start"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdstreamstart", overrides={"start": "harness_cd_stream_start"},
+            roots=["control_stub", "extra_stub", "data_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0), word(4), word(8)), (127, 127, 127))        # ReadS answers
+        self.assertEqual((word(0x20), word(0x24), word(0x28)), (0x55, 0, 1))   # mode flag word
+        self.assertEqual((word(0x30), word(0x34), word(0x38)), (0x40, 0x20, 0))
+        self.assertEqual(ram[0x130:0x136], bytes([14, 27, 14, 27, 14, 27]))
+        self.assertEqual((word(0x140), word(0x148)), (2, 2))
+        self.assertEqual((uword(0x144), uword(0x14C)), (DATA + 0x110, DATA + 0x114))
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

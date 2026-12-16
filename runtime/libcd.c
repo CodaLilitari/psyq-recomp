@@ -1217,3 +1217,36 @@ void psx_libcd_dma_sync(psx_cpu *c, uint32_t pc, const psx_libcd_dma_layout *lay
 void psx_libcd_dma_async(psx_cpu *c, uint32_t pc, const psx_libcd_dma_layout *layout) {
     dma_transfer(c, pc, layout, 1);
 }
+
+/* ---- the streaming start over the guest CdControl send -------------------------------------- */
+
+void psx_libcd_stream_start(psx_cpu *c, uint32_t pc, const psx_libcd_stream_start_layout *l) {
+    uint32_t mode = c->r[4];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    c->cycles += 12;
+    c->r[29] = saved_sp - 32u;   /* the guest frame holds the Setmode byte below */
+    uint32_t mode_byte = c->r[29] + 16u;
+    psx_sb(c, mode_byte, mode, pc);
+    guest_call4(c, pc, l->control, 14, mode_byte, 0, 0);
+    c->cycles += 3;
+    if (mode & 0x100u) {
+        c->cycles += 2;
+        if (mode & 0x20u) {
+            c->cycles += 4;
+            psx_sw(c, l->mode_flag_word, 0, pc);
+        } else {
+            c->cycles += 3;
+            psx_sw(c, l->mode_flag_word, 1, pc);
+        }
+        c->cycles += 3;
+        guest_call(c, pc, l->extra_callback, l->stream_extra, 0);
+        c->cycles += 3;
+        guest_call(c, pc, l->data_callback, l->stream_data, 0);
+    }
+    c->cycles += 4;
+    uint32_t value = guest_call4(c, pc, l->control, 27, 0, 0, 0);
+    c->cycles += 12;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}

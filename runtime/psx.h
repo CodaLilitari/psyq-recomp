@@ -450,6 +450,22 @@ typedef struct psx_libcd_dma_layout {
 void psx_libcd_dma_sync(psx_cpu *c, uint32_t pc, const psx_libcd_dma_layout *layout);
 void psx_libcd_dma_async(psx_cpu *c, uint32_t pc, const psx_libcd_dma_layout *layout);
 
+/* The streaming start's mode-flag word, guest send and callbacks it installs. */
+typedef struct psx_libcd_stream_start_layout {
+    uint32_t mode_flag_word;  /* word set from the mode's streaming bits */
+    uint32_t control;         /* guest plain CdControl send */
+    uint32_t extra_callback;  /* guest third-callback registration */
+    uint32_t data_callback;   /* guest data-callback registration */
+    uint32_t stream_extra;    /* third callback installed for streaming */
+    uint32_t stream_data;     /* data callback installed for streaming */
+} psx_libcd_stream_start_layout;
+
+/* libcd's streaming start (mode): sends Setmode with the mode's low byte.
+ * When the mode has its 0x100 bit, it records whether its 0x20 bit was clear
+ * in the layout's flag word and installs the two streaming callbacks. It then
+ * sends ReadS and answers that send's result. */
+void psx_libcd_stream_start(psx_cpu *c, uint32_t pc, const psx_libcd_stream_start_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

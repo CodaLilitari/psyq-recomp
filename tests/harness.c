@@ -260,6 +260,13 @@ void harness_cd_dma_async(psx_cpu *c) {
     psx_libcd_dma_layout l = harness_dma_layout();
     psx_libcd_dma_async(c, 0, &l);
 }
+void harness_cd_stream_start(psx_cpu *c) {
+    psx_libcd_stream_start_layout l = {0x80100100u, 0, 0, 0, 0x80100110u, 0x80100114u};
+    l.control = psx_lw(c, 0x80100104u, 0);
+    l.extra_callback = psx_lw(c, 0x80100108u, 0);
+    l.data_callback = psx_lw(c, 0x8010010Cu, 0);
+    psx_libcd_stream_start(c, 0, &l);
+}
 void harness_cd_read_data(psx_cpu *c) {
     psx_libcd_read_data_layout l = {0x80100100u, 0x801001A4u, 0x801001A8u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                     0x801001F8u};
