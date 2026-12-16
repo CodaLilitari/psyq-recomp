@@ -186,6 +186,14 @@ void harness_cd_init_mode(psx_cpu *c) {
     l.volume_tail = psx_lw(c, 0x801001E0u, 0);
     psx_libcd_init_mode(c, 0, &l);
 }
+void harness_cd_search_file(psx_cpu *c) {
+    psx_libcd_search_layout l = {0x801001F0u, 0x801001C8u, 0x801001CCu, 0x80100100u, 0, 0, 0, 0};
+    l.load_root = psx_lw(c, 0x801001D8u, 0);
+    l.descend = psx_lw(c, 0x801001DCu, 0);
+    l.load_entries = psx_lw(c, 0x801001E0u, 0);
+    l.name_equal = psx_lw(c, 0x801001E4u, 0);
+    psx_libcd_search_file(c, 0, &l);
+}
 
 /* The CdControl test's layout: status byte in the window, flag table outside it,
  * CD_cw/CD_sync stub addresses in words the program fills. */

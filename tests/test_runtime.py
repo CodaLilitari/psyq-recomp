@@ -722,6 +722,78 @@ class Runtime(unittest.TestCase):
         self.assertEqual([word(o) for o in (0x14, 0x18, 0x1C, 0x20, 0x24)], [1, 1, 1, 0, 0])
         self.assertEqual((word(0x190), word(0x194), word(0x198)), (4, 1, 2))  # init/light/volume calls
 
+    def test_native_libcd_search_file(self):
+        """The native CdSearchFile (emitter override): refreshes the root on a disc
+        change, descends path components through a stub, scans synthetic records for
+        the final name and copies the record, and answers 0 for missing paths."""
+        a = Asm(BASE)
+        a.label("root_stub")
+        a.li(T0, DATA); a.lw(T1, 0x1A8, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1A8, T0)
+        a.lw(V0, 0x1B4, T0); a.jr(RA); a.nop()
+        a.label("descend_stub")                            # X is missing; anything else descends
+        a.li(T0, DATA); a.lw(T1, 0x1AC, T0); a.nop()
+        a.addiu(T2, T0, 0x180); a.addu(T2, T2, T1); a.lbu(T3, 0, A1); a.nop(); a.sb(T3, 0, T2)
+        a.addiu(T1, T1, 1); a.sw(T1, 0x1AC, T0)
+        a.addiu(T2, ZERO, 0x58); a.beq(T3, T2, "descend_fail"); a.nop()
+        a.addiu(V0, A0, 10); a.jr(RA); a.nop()
+        a.label("descend_fail"); a.addiu(V0, ZERO, -1); a.jr(RA); a.nop()
+        a.label("entries_stub")
+        a.li(T0, DATA); a.lw(T1, 0x1B0, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1B0, T0)
+        a.lw(V0, 0x1B8, T0); a.jr(RA); a.nop()
+        a.label("equal_stub")                              # 12-character name equality
+        a.addu(T0, A0, ZERO); a.addu(T1, A1, ZERO); a.addu(T2, ZERO, ZERO)
+        a.label("equal_loop")
+        a.lbu(T3, 0, T0); a.lbu(T9, 0, T1); a.nop(); a.bne(T3, T9, "equal_no"); a.nop()
+        a.beq(T3, ZERO, "equal_yes"); a.nop()
+        a.addiu(T0, T0, 1); a.addiu(T1, T1, 1); a.addiu(T2, T2, 1); a.slti(T3, T2, 12)
+        a.bne(T3, ZERO, "equal_loop"); a.nop()
+        a.label("equal_yes"); a.addiu(V0, ZERO, 1); a.jr(RA); a.nop()
+        a.label("equal_no"); a.addu(V0, ZERO, ZERO); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, stub in ((0x1D8, "root_stub"), (0x1DC, "descend_stub"),
+                           (0x1E0, "entries_stub"), (0x1E4, "equal_stub")):
+            a.li(T1, a.labels[stub]); a.sw(T1, slot, S0)
+
+        def put_bytes(offset, data):
+            for i in range(0, len(data), 4):
+                chunk = data[i:i + 4].ljust(4, b"\0")
+                a.li(T1, int.from_bytes(chunk, "little")); a.sw(T1, offset + i, S0)
+
+        put_bytes(0x100, b"OTHER.TXT;1\0")
+        put_bytes(0x118, b"TARGET.BIN;1\0")
+        put_bytes(0x40, b"\\DIR\\TARGET.BIN;1\0")
+        put_bytes(0x60, b"\\X\\FILE\0")
+        put_bytes(0x70, b"BAD\0")
+        a.li(T1, 0x11223344); a.sw(T1, 0x110, S0)          # target record's first words
+        a.li(T1, 0x55667788); a.sw(T1, 0x114, S0)
+        a.addiu(T1, ZERO, 111); a.sw(T1, 0x1C8, S0)        # cached disc id
+        a.addiu(T1, ZERO, 222); a.sw(T1, 0x1CC, S0)        # current disc id
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x1B4, S0)          # root load succeeds
+        a.sw(T1, 0x1B8, S0)                                # entries load succeeds
+        a.li(A0, DATA + 0x190); a.li(A1, DATA + 0x40); a.jal("search"); a.nop(); a.sw(V0, 0, S0)
+        a.lw(T1, 0x1AC, S0); a.nop(); a.sw(T1, 4, S0)      # descents used
+        a.li(A0, DATA + 0x190); a.li(A1, DATA + 0x60); a.jal("search"); a.nop(); a.sw(V0, 8, S0)
+        a.li(A0, DATA + 0x190); a.li(A1, DATA + 0x70); a.jal("search"); a.nop(); a.sw(V0, 0xC, S0)
+        a.addiu(T1, ZERO, 333); a.sw(T1, 0x1CC, S0)        # disc changed, root load fails
+        a.sw(ZERO, 0x1B4, S0)
+        a.li(A0, DATA + 0x190); a.li(A1, DATA + 0x40); a.jal("search"); a.nop(); a.sw(V0, 0x10, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("search"); a.jr(RA); a.nop()               # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdsearch", overrides={"search": "harness_cd_search_file"},
+            roots=["root_stub", "descend_stub", "entries_stub", "equal_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(uword(0), DATA + 0x110)           # the target record
+        self.assertEqual(ram[0x190:0x1A8], ram[0x110:0x128])                  # copied to info
+        self.assertEqual((word(4), word(8), word(0xC), word(0x10)), (2, 0, 0, 0))
+        self.assertEqual(ram[0x180:0x184], bytes([0, 0x44, 0, 0x58]))          # "", DIR, "", X
+        self.assertEqual((word(0x1A8), word(0x1AC), word(0x1B0)), (2, 4, 1))  # root/descend/entries
+        self.assertEqual(word(0x1C8), 222)                 # failed refresh keeps the old key
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

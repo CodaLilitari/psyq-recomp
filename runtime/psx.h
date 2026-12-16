@@ -272,6 +272,27 @@ typedef struct psx_libcd_init_mode_layout {
  * failing step. */
 void psx_libcd_init_mode(psx_cpu *c, uint32_t pc, const psx_libcd_init_mode_layout *layout);
 
+/* CdSearchFile's state and guest helpers: the disc-change cache pair, the parsed
+ * 24-byte directory records (records names their name field; a record starts 8
+ * bytes before it), and the root/directory/entry loaders plus the name compare. */
+typedef struct psx_libcd_search_layout {
+    uint32_t debug_word;   /* word holding the library's debug level */
+    uint32_t cache_key;    /* word: the disc id the cached root belongs to */
+    uint32_t disc_id;      /* word: the current disc id */
+    uint32_t records;      /* name field of the first parsed directory record */
+    uint32_t load_root;    /* guest root-directory loader, nonzero on success */
+    uint32_t descend;      /* guest directory descent (context, name), -1 when missing */
+    uint32_t load_entries; /* guest entry loader (context), nonzero on success */
+    uint32_t name_equal;   /* guest 12-character name equality (record name, name) */
+} psx_libcd_search_layout;
+
+/* libcd CdSearchFile(info, name): refreshes the cached root when the disc id has
+ * changed, walks the backslash path (up to eight directories) through the guest
+ * helpers, then scans up to 64 parsed records for the final component. On a match
+ * it copies the 24-byte record to info and answers the record's address, else 0.
+ * Its debug and error prints are skipped. */
+void psx_libcd_search_file(psx_cpu *c, uint32_t pc, const psx_libcd_search_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

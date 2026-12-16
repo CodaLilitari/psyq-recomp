@@ -588,3 +588,128 @@ void psx_libcd_init_mode(psx_cpu *c, uint32_t pc, const psx_libcd_init_mode_layo
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- CdSearchFile over the guest directory loaders ----------------------------------------- */
+
+void psx_libcd_search_file(psx_cpu *c, uint32_t pc, const psx_libcd_search_layout *l) {
+    uint32_t info = c->r[4], name = c->r[5];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t value = 0;
+    c->cycles += 32;
+    c->r[29] = saved_sp - 80u;   /* the guest frame protects the component buffer below */
+    uint32_t buffer = c->r[29] + 16u;
+    uint32_t dst = buffer;
+    if (psx_lw(c, l->cache_key, pc) != psx_lw(c, l->disc_id, pc)) {
+        c->cycles += 2;
+        if (guest_call(c, pc, l->load_root, info, name) == 0) {
+            c->cycles += 2;
+            goto done;
+        }
+        c->cycles += 11;
+        psx_sw(c, l->cache_key, psx_lw(c, l->disc_id, pc), pc);
+    }
+    c->cycles += 8;
+    if (psx_lbu(c, name, pc) != '\\') {
+        c->cycles += 2;
+        goto done;
+    }
+    c->cycles += 7;
+    psx_sb(c, buffer, 0, pc);
+    uint32_t context = 1, cursor = name;
+    int32_t depth = 0;
+    for (;;) {
+        c->cycles += 13;
+        dst = buffer;
+        uint32_t ch = psx_lbu(c, cursor, pc);
+        if (ch != '\\') {
+            for (;;) {
+                c->cycles += 2;
+                if (ch == 0) goto final_check;
+                c->cycles += 15;
+                cursor++;
+                psx_sb(c, dst, ch, pc);
+                uint32_t next = psx_lbu(c, cursor, pc);
+                c->cycles += 6;
+                dst++;
+                if (next == '\\') break;
+                ch = next;
+                loop_check(c, pc);
+            }
+        }
+        c->cycles += 7;
+        cursor++;   /* the delimiter */
+        psx_sb(c, dst, 0, pc);
+        context = guest_call(c, pc, l->descend, context, buffer);
+        c->cycles += 3;
+        if (context == 0xFFFFFFFFu) {
+            c->cycles += 4;
+            psx_sb(c, buffer, 0, pc);
+            goto final_check;
+        }
+        depth++;
+        c->cycles += 4;
+        if (depth >= 8) {
+            c->cycles += 1;
+            goto final_check;
+        }
+        loop_check(c, pc);
+    }
+final_check:
+    c->cycles += 2;
+    if (depth >= 8) {
+        c->cycles += 9;
+        c->cycles += (int32_t)psx_lw(c, l->debug_word, pc) > 0 ? 6 : 1;   /* the error print */
+        goto done;
+    }
+    c->cycles += 8;
+    if (psx_lbu(c, buffer, pc) == 0) {
+        c->cycles += 9;
+        c->cycles += (int32_t)psx_lw(c, l->debug_word, pc) > 0 ? 5 : 1;   /* the error print */
+        goto done;
+    }
+    c->cycles += 3;
+    psx_sb(c, dst, 0, pc);
+    if (guest_call(c, pc, l->load_entries, context, buffer) == 0) {
+        c->cycles += 11;
+        if ((int32_t)psx_lw(c, l->debug_word, pc) > 0) c->cycles += 5;   /* the error print */
+        goto done;
+    }
+    c->cycles += 2;
+    c->cycles += 10;
+    if ((int32_t)psx_lw(c, l->debug_word, pc) >= 2) c->cycles += 4;   /* the debug print */
+    c->cycles += 6;
+    for (uint32_t index = 0;; index++) {
+        uint32_t record_name = l->records + index * 24u;
+        c->cycles += 10;
+        if (psx_lbu(c, record_name, pc) == 0) {
+            c->cycles += 9;
+            c->cycles += (int32_t)psx_lw(c, l->debug_word, pc) > 0 ? 4 : 1;   /* the error print */
+            goto done;
+        }
+        c->cycles += 2;
+        uint32_t matched = guest_call(c, pc, l->name_equal, record_name, buffer);
+        c->cycles += 2;
+        if (matched) {
+            uint32_t record = record_name - 8u;
+            c->cycles += 10;
+            if ((int32_t)psx_lw(c, l->debug_word, pc) >= 2) c->cycles += 4;   /* the debug print */
+            c->cycles += 44;
+            for (uint32_t i = 0; i < 6; i++)
+                psx_sw(c, info + 4u * i, psx_lw(c, record + 4u * i, pc), pc);
+            value = record;
+            goto done;
+        }
+        c->cycles += 6;
+        if (index + 1u >= 64u) {
+            c->cycles += 9;
+            c->cycles += (int32_t)psx_lw(c, l->debug_word, pc) > 0 ? 4 : 1;   /* the error print */
+            goto done;
+        }
+        loop_check(c, pc);
+    }
+done:
+    c->cycles += 42;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}
