@@ -3,8 +3,9 @@
  * A transfer runs to the end as soon as it starts, then clears CHCR's busy bits and raises the
  * channel's DICR flag and the DMA interrupt if they are enabled. GPU transfers go word by word to
  * the GP0 parser (linked lists walked to their end marker); OTC writes ordering tables into RAM;
- * CD-ROM transfers take the CD controller's data FIFO; SPU transfers go to sound RAM. The MDEC
- * channels complete without moving data: there is no MDEC model yet, and the trace says so.
+ * CD-ROM transfers take the CD controller's data FIFO; SPU transfers go to sound RAM; the MDEC
+ * channels feed the decoder and take its decoded words. A channel with no model behind it (PIO)
+ * completes without moving data, and the trace says so.
  */
 #include <string.h>
 
@@ -72,6 +73,15 @@ static void transfer(psx_cpu *c, int n) {
             uint8_t bytes[4] = {0};
             psx_cdrom_dma_read(bytes, 4);
             memcpy(psx_ram + (address & 0x1FFFFC), bytes, 4);
+        }
+        moved = words;
+    } else if (n == 0 && from_ram) {                    /* MDEC in */
+        for (uint32_t i = 0; i < words; i++, address += (uint32_t)step) psx_mdec_word_in(ram_word(address));
+        moved = words;
+    } else if (n == 1 && !from_ram) {                   /* MDEC out */
+        for (uint32_t i = 0; i < words; i++, address += (uint32_t)step) {
+            uint32_t v = psx_mdec_word_out();
+            memcpy(psx_ram + (address & 0x1FFFFC), &v, 4);
         }
         moved = words;
     } else if (n == 4) {

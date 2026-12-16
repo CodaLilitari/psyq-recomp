@@ -230,6 +230,95 @@ class Runtime(unittest.TestCase):
             self.assertEqual(word(4 * i), (DATA + 4 * (i - 1)) & 0x1FFFFF)
         self.assertEqual(word(0x40) & (1 << 24), 0)                   # busy cleared when it finished
 
+    def test_mdec_mono_block_by_register(self):
+        """MDEC(3) and MDEC(2) set the tables, MDEC(1) decodes one DC-only mono block at 8 bit."""
+        scale = [0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82,
+                 0x7D8A, 0x6A6D, 0x471C, 0x18F8, 0xE707, 0xB8E3, 0x9592, 0x8275,
+                 0x7641, 0x30FB, 0xCF04, 0x89BE, 0x89BE, 0xCF04, 0x30FB, 0x7641,
+                 0x6A6D, 0xE707, 0x8275, 0xB8E3, 0x471C, 0x7D8A, 0x18F8, 0x9592,
+                 0x5A82, 0xA57D, 0xA57D, 0x5A82, 0x5A82, 0xA57D, 0xA57D, 0x5A82,
+                 0x471C, 0x8275, 0x18F8, 0x6A6D, 0x9592, 0xE707, 0x7D8A, 0xB8E3,
+                 0x30FB, 0x89BE, 0x7641, 0xCF04, 0xCF04, 0x7641, 0x89BE, 0x30FB,
+                 0x18F8, 0xB8E3, 0x6A6D, 0x8275, 0x7D8A, 0x9592, 0x471C, 0xE707]
+        a = Asm(BASE)
+        a.label("main")
+        a.lui(T0, 0x1F80)
+        a.li(S0, DATA)
+        a.li(T1, 3 << 29); a.sw(T1, 0x1820, T0)                       # set scale table
+        for i in range(0, 64, 2):
+            a.li(T1, scale[i] | (scale[i + 1] << 16)); a.sw(T1, 0x1820, T0)
+        a.li(T1, 2 << 29); a.sw(T1, 0x1820, T0)                       # set quant table, luminance only
+        for _ in range(16):
+            a.li(T1, 0x01010101); a.sw(T1, 0x1820, T0)                # every quantizer 1
+        a.li(T1, (1 << 29) | (1 << 27) | 1); a.sw(T1, 0x1820, T0)     # decode, 8 bit, one parameter word
+        a.li(T1, 0xFE000410); a.sw(T1, 0x1820, T0)                    # Q=1 DC=16, then end of block
+        a.lw(T1, 0x1824, T0); a.nop(); a.sw(T1, 0, S0)                # status with data waiting
+        for i in range(16):
+            a.lw(T1, 0x1820, T0); a.nop(); a.sw(T1, 64 + 4 * i, S0)
+        a.lw(T1, 0x1824, T0); a.nop(); a.sw(T1, 4, S0)                # status drained
+        a.jr(RA); a.nop()
+        stop, _, ram = self.run_program(a, "main", "mdecmono")
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")       # noqa: E731
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        self.assertEqual(ram[64:128], bytes([0x82]) * 64)             # DC 16 through the IDCT, unsigned
+        self.assertEqual(word(0) & (1 << 31), 0)                      # data out waiting
+        self.assertEqual(word(0) & (1 << 29), 0)                      # not busy
+        self.assertEqual(word(0) & 0xFFFF, 0xFFFF)                    # no parameters remain
+        self.assertNotEqual(word(4) & (1 << 31), 0)                   # empty after the reads
+
+    def test_mdec_colored_block_by_dma(self):
+        """One DC-only colored macroblock in by DMA0 and out by DMA1, at 15 bit with bit15 set."""
+        scale = [0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82,
+                 0x7D8A, 0x6A6D, 0x471C, 0x18F8, 0xE707, 0xB8E3, 0x9592, 0x8275,
+                 0x7641, 0x30FB, 0xCF04, 0x89BE, 0x89BE, 0xCF04, 0x30FB, 0x7641,
+                 0x6A6D, 0xE707, 0x8275, 0xB8E3, 0x471C, 0x7D8A, 0x18F8, 0x9592,
+                 0x5A82, 0xA57D, 0xA57D, 0x5A82, 0x5A82, 0xA57D, 0xA57D, 0x5A82,
+                 0x471C, 0x8275, 0x18F8, 0x6A6D, 0x9592, 0xE707, 0x7D8A, 0xB8E3,
+                 0x30FB, 0x89BE, 0x7641, 0xCF04, 0xCF04, 0x7641, 0x89BE, 0x30FB,
+                 0x18F8, 0xB8E3, 0x6A6D, 0x8275, 0x7D8A, 0x9592, 0x471C, 0xE707]
+
+        def tdiv(a, b):
+            return abs(a) // b if a >= 0 else -(abs(a) // b)
+
+        def idct_dc(v):                                               # the book's two passes, DC only
+            p1 = tdiv(v * (0x5A82 >> 3) + 0xFFF, 0x2000)
+            return tdiv(p1 * (0x5A82 >> 3) + 0xFFF, 0x2000)
+
+        def sat8(v):
+            return max(-128, min(127, v))
+
+        y, cr, cb = idct_dc(80), idct_dc(40), idct_dc(-24)
+        r = (sat8(y + ((359 * cr) >> 8)) & 0xFF) ^ 0x80
+        g = (sat8(y - ((88 * cb) >> 8) - ((183 * cr) >> 8)) & 0xFF) ^ 0x80
+        b = (sat8(y + ((454 * cb) >> 8)) & 0xFF) ^ 0x80
+        pixel = 0x8000 | ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3)
+
+        a = Asm(BASE)
+        a.label("main")
+        a.lui(T0, 0x1F80)
+        a.li(S0, DATA)
+        a.li(T1, 3 << 29); a.sw(T1, 0x1820, T0)
+        for i in range(0, 64, 2):
+            a.li(T1, scale[i] | (scale[i + 1] << 16)); a.sw(T1, 0x1820, T0)
+        a.li(T1, (2 << 29) | 1); a.sw(T1, 0x1820, T0)                 # both quant tables
+        for _ in range(32):
+            a.li(T1, 0x01010101); a.sw(T1, 0x1820, T0)
+        for i, w in enumerate([0xFE000428, 0xFE0007E8, 0xFE000450, 0xFE000450, 0xFE000450, 0xFE000450]):
+            a.li(T1, w); a.sw(T1, 0x400 + 4 * i, S0)                  # Cr, Cb, Y1..Y4: DCT then FE00h
+        a.li(T1, (1 << 30) | (1 << 29)); a.sw(T1, 0x1824, T0)         # MDEC1: both DMA requests on
+        a.li(T1, (1 << 29) | (3 << 27) | (1 << 25) | 6); a.sw(T1, 0x1820, T0)   # decode, 15 bit, bit15
+        a.li(T1, -1); a.sw(T1, 0x10F0, T0)                            # DPCR: everything enabled
+        a.li(T1, DATA + 0x400); a.sw(T1, 0x1080, T0)                  # DMA0 from the RLE words
+        a.addiu(T1, ZERO, 6); a.sw(T1, 0x1084, T0)
+        a.li(T1, 0x11000001); a.sw(T1, 0x1088, T0)
+        a.li(T1, DATA); a.sw(T1, 0x1090, T0)                          # DMA1 to the window
+        a.addiu(T1, ZERO, 128); a.sw(T1, 0x1094, T0)
+        a.li(T1, 0x11000000); a.sw(T1, 0x1098, T0)
+        a.jr(RA); a.nop()
+        stop, _, ram = self.run_program(a, "main", "mdeccolor")
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        self.assertEqual(ram, pixel.to_bytes(2, "little") * 256)
+
     def test_pad_read_on_the_controller_port(self):
         """The pad read in its digital mode, as the libraries do it: 01 42 00 00 00, /ACK after all but the last."""
         a = Asm(BASE)

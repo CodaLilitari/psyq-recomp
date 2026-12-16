@@ -81,6 +81,12 @@ void psx_spu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_spu_reset(void);
 void psx_spu_dma_write(const uint8_t *data, uint32_t bytes);  /* DMA4 into sound RAM */
 void psx_spu_dma_read(uint8_t *out, uint32_t bytes);
+uint32_t psx_mdec_read(psx_cpu *c, uint32_t physical, int size);
+void psx_mdec_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
+void psx_mdec_reset(void);
+void psx_mdec_word_in(uint32_t word);                  /* a word for MDEC0, from the CPU or DMA0 */
+uint32_t psx_mdec_word_out(void);                      /* a decoded word, for DMA1 */
+void psx_mdec_report(FILE *out);
 
 /* ---- the controller and memory card port (psx-spx, "Controllers and Memory Cards") ------------- */
 enum {   /* a standard pad's buttons, in the order it sends them (psx-spx); bits 1 and 2 only in analog mode */

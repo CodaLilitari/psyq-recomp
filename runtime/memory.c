@@ -119,6 +119,7 @@ static const psx_device devices[] = {
     {0x1F801100, 0x1F801130, "timers", psx_timers_read, psx_timers_write},
     {0x1F801800, 0x1F801804, "cdrom", psx_cdrom_read, psx_cdrom_write},
     {0x1F801810, 0x1F801818, "gpu", psx_gpu_read, psx_gpu_write},
+    {0x1F801820, 0x1F801828, "mdec", psx_mdec_read, psx_mdec_write},
     {0x1F801C00, 0x1F802000, "spu", psx_spu_read, psx_spu_write},
 };
 
@@ -135,6 +136,7 @@ void psx_devices_reset(void) {
     psx_gpu_reset();
     psx_dma_reset();
     psx_cdrom_reset();
+    psx_mdec_reset();
     psx_spu_reset();
     psx_sio0_reset();
 }

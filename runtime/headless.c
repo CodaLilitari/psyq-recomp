@@ -191,6 +191,7 @@ int main(int argc, char **argv) {
     psx_bios_report(out);
     psx_gpu_report(out);
     psx_cdrom_report(out);
+    psx_mdec_report(out);
     psx_sio0_report(out);
     psx_memory_report(out);
     if (out != stdout) {
