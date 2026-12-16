@@ -176,6 +176,26 @@ void psx_libgte_rot_trans_pers(psx_cpu *c, uint32_t pc) {
     c->r[2] = (uint32_t)((int32_t)depth >> 2);
 }
 
+/* The depth-queue coefficient setters: the argument straight into the GTE
+ * control register (27 for DQA, 28 for DQB), three cycles each. */
+void psx_libgte_set_depth_a(psx_cpu *c, uint32_t pc) {
+    (void)pc;
+    c->cycles += 3;
+    gte_write_ctrl(c, 27, c->r[4]);
+}
+
+void psx_libgte_set_depth_b(psx_cpu *c, uint32_t pc) {
+    (void)pc;
+    c->cycles += 3;
+    gte_write_ctrl(c, 28, c->r[4]);
+}
+
+/* The depth FIFO reader: SZ0..SZ3 stored to the four argument pointers. */
+void psx_libgte_store_depths(psx_cpu *c, uint32_t pc) {
+    c->cycles += 10;
+    for (int i = 0; i < 4; i++) psx_sw(c, c->r[4 + i], gte_read_data(c, 16 + i), pc);
+}
+
 /* The apply-matrix entry, long form: the packed short vector at a0 goes into
  * V0 and is multiplied by the rotation matrix with the translation vector
  * added (MVMVA with the 12-bit fraction shift). The three MAC results land

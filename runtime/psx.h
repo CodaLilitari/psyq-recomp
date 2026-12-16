@@ -619,6 +619,15 @@ void psx_libgte_normalize_long_to_short(psx_cpu *c, uint32_t pc,
  * projected depth shifted down 2 is the answer. */
 void psx_libgte_rot_trans_pers(psx_cpu *c, uint32_t pc);
 
+/* libgte's depth-queue coefficient setters (value): the argument into GTE
+ * control register 27 (DQA) or 28 (DQB). */
+void psx_libgte_set_depth_a(psx_cpu *c, uint32_t pc);
+void psx_libgte_set_depth_b(psx_cpu *c, uint32_t pc);
+
+/* libgte's depth FIFO reader (sz0, sz1, sz2, sz3): the four SZ registers
+ * stored to the four pointers. */
+void psx_libgte_store_depths(psx_cpu *c, uint32_t pc);
+
 /* libgte's apply-matrix entry, long form (vector, out, flag): the packed
  * short vector is multiplied by the rotation matrix with the translation
  * added (MVMVA, 12-bit fraction shift); the three MAC results land as words

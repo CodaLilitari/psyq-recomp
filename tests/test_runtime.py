@@ -1869,7 +1869,9 @@ class Runtime(unittest.TestCase):
         the matrix to (10, 20, 30) stores the long results (110, 220, 330)
         and clean flags; with no translation and H = 256, the perspective
         entry on (32, 64, 256) stores the same SXY2, IR0 and flags the GTE
-        reads back, and answers the depth 256 >> 2."""
+        reads back, and answers the depth 256 >> 2. The depth FIFO reader
+        then stores (0, 0, 0, 256), and the two depth-queue setters land
+        in control registers 27 and 28."""
         a = Asm(BASE)
         a.label("main")
         a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
@@ -1900,8 +1902,17 @@ class Runtime(unittest.TestCase):
         a.mfc2(T1, 19); a.nop(); a.sw(T1, 0x24, S0)           # SZ3 read back
         for i, off in enumerate((0xE0, 0xE4, 0xE8)):
             a.lw(T1, off, S0); a.nop(); a.sw(T1, 0x28 + 4 * i, S0)
+        a.li(A0, DATA + 0xF0); a.li(A1, DATA + 0xF4); a.li(A2, DATA + 0xF8); a.li(A3, DATA + 0xFC)
+        a.jal("depths"); a.nop()                              # the SZ FIFO after one RTPS
+        for i in range(4):
+            a.lw(T1, 0xF0 + 4 * i, S0); a.nop(); a.sw(T1, 0x34 + 4 * i, S0)
+        a.addiu(A0, ZERO, -8); a.jal("deptha"); a.nop()
+        a.li(A0, 0x1000); a.jal("depthb"); a.nop()
+        a.cfc2(T1, 27); a.nop(); a.sw(T1, 0x44, S0)
+        a.cfc2(T1, 28); a.nop(); a.sw(T1, 0x48, S0)
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
-        for name in ("setrot", "settrans", "geomoff", "geomscr", "applyrot", "rtpers"):
+        for name in ("setrot", "settrans", "geomoff", "geomscr", "applyrot", "rtpers",
+                     "depths", "deptha", "depthb"):
             a.label(name); a.jr(RA); a.nop()                  # native (tests/harness.c)
         stop, _, ram = self.run_program(
             a, "main", "gteapply", overrides={"setrot": "harness_gte_set_rot",
@@ -1909,7 +1920,10 @@ class Runtime(unittest.TestCase):
                                               "geomoff": "harness_gte_geom_offset",
                                               "geomscr": "harness_gte_geom_screen",
                                               "applyrot": "harness_gte_apply_rot_trans",
-                                              "rtpers": "harness_gte_rot_trans_pers"})
+                                              "rtpers": "harness_gte_rot_trans_pers",
+                                              "depths": "harness_gte_store_depths",
+                                              "deptha": "harness_gte_set_depth_a",
+                                              "depthb": "harness_gte_set_depth_b"})
         self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
         word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
         uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
@@ -1918,6 +1932,8 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x14), word(0x24)), (64, 256))
         self.assertEqual((uword(0x28), uword(0x2C), uword(0x30)),
                          (uword(0x18), uword(0x1C), uword(0x20)))
+        self.assertEqual(tuple(word(0x34 + 4 * i) for i in range(4)), (0, 0, 0, 256))
+        self.assertEqual((word(0x44), word(0x48)), (-8, 0x1000))
 
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
