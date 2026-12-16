@@ -13,6 +13,7 @@ Each phase is checked against a game before the next starts. The first game is *
 - `recomp/mips/isa.py` and `recomp/mips/analysis.py` (15 December): the full decoder with a test per opcode; discovery as a module that `psxscan.py` uses; switch tables bounded by their `sltiu`, also with the base in a saved register; callbacks without a frame, from data and from the addresses code builds; the second return of `setjmp`; per-function bodies, tail calls, load delay hazards.
 - Done, 15 December: overlay entry points from the main program's calls, each taken only where it fits the overlay's code.
 - Next: library identification, by behaviour first (registers touched, BIOS calls made, strings printed), then signature sets once two or three PSY-Q games have been surveyed.
+- Done, 16 December: behaviour identification (`psxscan.py --identify`, with `--lib-start`): each library function is labelled from the registers it touches, its GTE use, the BIOS calls it makes and the strings it prints, then by the labelled functions it calls (a caller of libspu that touches no SPU register is labelled libsnd), then by locality, because libraries link contiguously. Every label carries its evidence in the TSV and stays a hypothesis. For *Special Forces*: 355 of 622 library functions labelled; all five hand-named library functions in the game's config match, except `VSync`, which the tool puts in libgpu because it polls GPUSTAT (OpenMKSF's `data/libraries-us.tsv`). Signature sets still wait for a second surveyed game.
 
 ## Phase 2: the recompiler (first version, 15 December 2026)
 
@@ -33,7 +34,7 @@ Each phase is checked against a game before the next starts. The first game is *
 - Done, 16 December: the SPU's voices and mixer — ADPCM, envelopes, sweeps, noise, capture buffers and the IRQ address, with the mix out through `psx_spu_sink`. Reverb is still to do.
 - Done, 16 December: XA audio — the CD controller decodes XA-ADPCM sectors to the SPU's CD input.
 - Done, 16 December: SPU reverb — the book's formula at 22050 Hz over the ESA work area, with its 39-tap resampling FIR in and out.
-- Next: library identification for the first game, and a second PSY-Q game to start the signature sets.
+- Done, 16 December: library identification for the first game (Phase 1's `--identify`); signature sets wait for a second surveyed PSY-Q game, and none is on hand yet.
 - Device models from psx-spx, as deep as the first game needs: interrupt controller, timers, DMA, CD controller (reads from the image; XA audio), GPU (commands into a CPU renderer for checks and a GPU renderer for play), controller port, SPU, MDEC. RecompOne's runtime is the design reference ([prior-art.md](prior-art.md#recompone-file-by-file)).
 - Done, 16 December: the play front end, after katana-recomp's (`runtime/play.c`, SDL3): window, keyboard and gamepad into `psx_pad_buttons`/`psx_pad_sticks`, the SPU mix out, frame pacing at the model's frame length; the guest runs on its own thread, so a `--frames` run through it is frame-identical to headless.
 - Done, 16 December: memory cards (`runtime/card.c`): 128 KB images in psx-spx's data format behind the BIOS card calls and the `bu00:`/`bu10:` file functions, so games can save; no card remains the default.

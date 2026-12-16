@@ -94,6 +94,14 @@ class PsxScanTest(unittest.TestCase):
         self.assertEqual(self.result["gte_commands"][0x01], 1)
         self.assertEqual(self.result["gte_commands"][0x30], 1)
 
+    def test_bios_calls_and_identify(self) -> None:
+        self.assertEqual(self.result["bios_calls"][self.labels["entry"]]["printf"], 1)
+        labels = psxscan.identify(self.result, self.labels["func"])
+        self.assertEqual(labels[self.labels["entry"]][0], "game")
+        self.assertIn(labels[self.labels["func"]][0], ("libcd", "libgpu"))
+        self.assertEqual(labels[self.labels["printf"]][0], "bios")
+        self.assertEqual(labels[self.labels["gte"]][0], "libgte")
+
     def test_raw_overlay_needs_base(self) -> None:
         raw = os.path.join(self.tmp.name, "raw.ovr")
         with open(raw, "wb") as handle:

@@ -207,18 +207,149 @@ def scan(binary: analysis.Image, extra_roots: set[int] | None = None) -> dict:
                 gte_commands[word & 0x3F] += 1
 
     callers: dict[int, set[int]] = collections.defaultdict(set)
+    callees: dict[int, set[int]] = collections.defaultdict(set)
+    bios_calls: dict[int, collections.Counter[str]] = collections.defaultdict(collections.Counter)
     for pc in code:
         word = binary.word(pc)
         if word >> 26 == 0x03:
             target = ((pc + 4) & 0xF0000000) | ((word & 0x03FFFFFF) << 2)
             if binary.contains(target):
                 callers[target].add(owner(pc))
+                if owner(pc) is not None:
+                    callees[owner(pc)].add(target)
+                stub = stubs.get(target)
+                if stub is not None and owner(pc) is not None:
+                    bios_calls[owner(pc)][BIOS_NAMES.get(stub, f"{stub[0]}({stub[1]:02X})")] += 1
+
+    def string_at(address: int) -> str | None:
+        if not binary.contains(address) or address in code:
+            return None
+        out = []
+        for at in range(address, min(address + 64, binary.end)):
+            byte = binary.code[at - base]
+            if byte == 0:
+                return "".join(out) if len(out) >= 4 else None
+            if byte not in (9, 10, 13) and not 0x20 <= byte < 0x7F:
+                return None
+            out.append(chr(byte))
+        return None
+
+    strings: dict[int, list[str]] = collections.defaultdict(list)
+    for i, word in enumerate(words):
+        pc = base + 4 * i
+        if pc not in code or word >> 26 != 0x0F:
+            continue
+        register = (word >> 16) & 31
+        value = (word & 0xFFFF) << 16
+        for j in range(i + 1, min(i + 9, len(words))):
+            w = words[j]
+            op = w >> 26
+            rs, rt = (w >> 21) & 31, (w >> 16) & 31
+            if op in (0x09, 0x0D) and rs == register and rt == register:
+                value = (value + simm16(w)) & 0xFFFFFFFF if op == 0x09 else value | (w & 0xFFFF)
+                text = string_at(value)
+                if text is not None and owner(pc) is not None and text not in strings[owner(pc)]:
+                    strings[owner(pc)].append(text)
+                break
 
     return {
-        "code": code, "functions": ordered, "callers": callers, "jal": jal_counts, "external": external, "bios": stubs,
+        "code": code, "functions": ordered, "callers": callers, "callees": callees, "jal": jal_counts,
+        "external": external, "bios": stubs, "bios_calls": bios_calls, "strings": strings,
         "hardware": hardware, "sites": sites, "io_variables": io_variables, "gte": gte,
         "gte_commands": gte_commands, "pointer_roots": pointer_roots,
     }
+
+
+# Behaviour hints from strings a function prints or formats. Library error
+# messages carry the library's own names; these are the PSY-Q conventions seen
+# across games ("CdRewind:", "MDEC", "Spu", ...). Weak evidence: a direct
+# hardware touch outranks it, locality is weaker still.
+STRING_HINTS = [
+    ("libcd", ("Cd", "CD", "cdrom", "Cdl")),
+    ("libgpu", ("GPU", "gpu", "DrawSync", "VSync")),
+    ("libgte", ("GTE", "gte")),
+    ("libsnd", ("Spu", "SPU", "Ss", "snd", "VAB", "SEQ")),
+    ("libpress", ("MDEC", "DecDCT", "STR")),
+    ("libpad", ("Pad", "pad")),
+    ("libcard", ("Card", "bu00", "bu10", "MemCard")),
+]
+
+
+def identify(result: dict, lib_start: int) -> dict[int, tuple[str, str]]:
+    """Guess a library per function from behaviour: registers touched, GTE use,
+    BIOS calls made, strings printed, then locality (libraries link
+    contiguously, so an unknown between two functions of one library inherits
+    it). Returns {function: (library, evidence)}. Every label is a hypothesis
+    to confirm, exactly like the rest of this tool."""
+    functions = result["functions"]
+    hardware, gte, bios = result["hardware"], result["gte"], result["bios"]
+    labels: dict[int, tuple[str, str]] = {}
+    for function in functions:
+        if function < lib_start:
+            labels[function] = ("game", "below library start")
+            continue
+        groups = hardware.get(function, {})
+        if function in bios:
+            stub = bios[function]
+            labels[function] = ("bios", f"BIOS stub {BIOS_NAMES.get(stub, stub)}")
+        elif groups.get("cdrom"):
+            labels[function] = ("libcd", "touches CD registers")
+        elif groups.get("spu"):
+            labels[function] = ("libspu", "touches SPU registers")
+        elif groups.get("gpu"):
+            labels[function] = ("libgpu", "touches GPU registers")
+        elif groups.get("sio0-pad-card"):
+            labels[function] = ("libpad", "touches SIO0 (pad/card) registers")
+        elif gte.get(function, 0):
+            labels[function] = ("libgte", f"{gte[function]} GTE instructions")
+        elif groups.get("mdec"):
+            labels[function] = ("libpress", "touches MDEC registers")
+        else:
+            for library, hints in STRING_HINTS:
+                hit = next((s for s in result["strings"].get(function, ()) if any(h in s for h in hints)), None)
+                if hit is not None:
+                    labels[function] = (library, f"prints \"{hit[:40]}\"")
+                    break
+            else:
+                labels[function] = ("unknown", "")
+    # Callee propagation, one round from direct labels: a wrapper belongs to
+    # the library whose labelled functions it calls. Calling libspu without
+    # touching SPU registers is libsnd's shape, so it gets its own label.
+    direct = dict(labels)
+    for function in functions:
+        if direct[function][0] != "unknown":
+            continue
+        votes = collections.Counter(
+            direct[target][0] for target in result["callees"].get(function, ())
+            if target in direct and direct[target][0] not in ("unknown", "game", "bios"))
+        if votes:
+            library, n = votes.most_common(1)[0]
+            if library == "libspu":
+                labels[function] = ("libsnd", f"calls {n} libspu functions, touches no SPU register")
+            else:
+                labels[function] = (library, f"calls {n} {library} functions")
+            continue
+        calls = result["bios_calls"].get(function, {})
+        if sum(calls.values()) >= 2:
+            top = ", ".join(name for name, _ in calls.most_common(3))
+            labels[function] = ("libapi", f"BIOS calls: {top}")
+    # Locality: an unknown run between two functions of the same library
+    # inherits it. Separate passes so a freshly filled run does not stretch
+    # across a different library in the same pass.
+    changed = True
+    while changed:
+        changed = False
+        for index, function in enumerate(functions):
+            if labels[function][0] != "unknown":
+                continue
+            left = next((labels[functions[k]][0] for k in range(index - 1, -1, -1)
+                         if labels[functions[k]][0] != "unknown"), None)
+            right = next((labels[functions[k]][0] for k in range(index + 1, len(functions))
+                          if labels[functions[k]][0] != "unknown"), None)
+            if left is not None and left == right and left not in ("game", "bios"):
+                labels[function] = (left, f"between {left} functions")
+                changed = True
+    return labels
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -232,6 +363,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lib-start", type=lambda s: int(s, 0),
                         help="first address of the linked libraries; adds a boundary summary and "
                              "library/called_from_game columns to --tsv")
+    parser.add_argument("--identify", action="store_true",
+                        help="with --lib-start, guess each function's library by behaviour and add "
+                             "library_guess/evidence columns to --tsv")
     args = parser.parse_args(argv)
 
     binary = Binary(args.binary, args.base)
@@ -279,11 +413,30 @@ def main(argv: list[str] | None = None) -> int:
         print(f"    GTE in game code: {sum(n for f, n in gte.items() if f is not None and f < lib_start)} instructions "
               f"in {sum(1 for f in gte if f is not None and f < lib_start)} functions")
 
+    labels: dict[int, tuple[str, str]] = {}
+    if args.identify and lib_start is not None:
+        labels = identify(r, lib_start)
+        ranges: list[tuple[str, int, int]] = []
+        for function in functions:
+            library = labels[function][0]
+            if ranges and ranges[-1][0] == library:
+                ranges[-1] = (library, ranges[-1][1], function)
+            else:
+                ranges.append((library, function, function))
+        print("library identification (by behaviour; every label a hypothesis):")
+        counts = collections.Counter(labels[f][0] for f in functions)
+        print("    " + "  ".join(f"{name}: {n}" for name, n in counts.most_common()))
+        for library, first, last in ranges:
+            if library not in ("game", "bios") and last != first:
+                print(f"    {library:<10} {first:#010x}..{last:#010x}")
+
     if args.tsv:
         with open(args.tsv, "w", encoding="utf-8", newline="\n") as out:
             columns = "address\tbytes\tjal_callers\tbios\thardware\tgte_ops"
             if lib_start is not None:
                 columns += "\tlibrary\tcalled_from_game"
+            if labels:
+                columns += "\tlibrary_guess\tevidence"
             out.write(columns + "\n")
             for index, start in enumerate(functions):
                 end = functions[index + 1] if index + 1 < len(functions) else binary.end
@@ -297,6 +450,9 @@ def main(argv: list[str] | None = None) -> int:
                 row = f"{start:#010x}\t{end - start}\t{r['jal'].get(start, 0)}\t{stub_text}\t{hw}\t{gte.get(start, 0)}"
                 if lib_start is not None:
                     row += f"\t{'yes' if start >= lib_start else ''}\t{'yes' if start in boundary else ''}"
+                if labels:
+                    evidence = labels[start][1].replace("\t", " ").replace("\r", "").replace("\n", "\\n")
+                    row += f"\t{labels[start][0]}\t{evidence}"
                 out.write(row + "\n")
         print(f"wrote {len(functions)} functions to {args.tsv}")
     if args.sites:
