@@ -644,6 +644,13 @@ void psx_libgte_mul_matrix_into_second(psx_cpu *c, uint32_t pc);
  * is also the answer; both inputs keep their values. */
 void psx_libgte_mul_matrix_into_third(psx_cpu *c, uint32_t pc);
 
+/* libgte's apply-matrix entry for a long vector (matrix, vector, out):
+ * installs the matrix, splits each long component into high and low
+ * 15-bit parts, multiplies both (MVMVA over the IR vector, no translation;
+ * the highs unshifted, the lows with the 12-bit fraction shift), and
+ * stores the recombined long results at out, which is also the answer. */
+void psx_libgte_apply_matrix_long(psx_cpu *c, uint32_t pc);
+
 /* libgte's one-vertex rotate, translate and perspective (vector, sxy, ir0,
  * flag): the packed short vector runs through RTPS; the new screen point,
  * interpolation factor and GTE flags land at the three outputs, and the

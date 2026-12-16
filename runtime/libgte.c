@@ -236,6 +236,63 @@ void psx_libgte_mul_matrix_into_second(psx_cpu *c, uint32_t pc) { mul_matrix(c, 
  * which is also the answer; both inputs keep their values. */
 void psx_libgte_mul_matrix_into_third(psx_cpu *c, uint32_t pc) { mul_matrix(c, pc, 2); }
 
+/* One long component split for the GTE's short vector registers: the high
+ * part (the value shifted down 15) and the signed remainder under 8000h,
+ * each negated around the shift the way the guest does (wrapping). */
+static void split_long(psx_cpu *c, uint32_t value, uint32_t *high, uint32_t *low) {
+    if ((int32_t)value >= 0) {
+        c->cycles += 2;
+        *high = (uint32_t)((int32_t)value >> 15);
+        *low = value & 0x7FFFu;
+    } else {
+        c->cycles += 6;
+        uint32_t w = 0u - value;
+        *high = 0u - (uint32_t)((int32_t)w >> 15);
+        *low = 0u - (w & 0x7FFFu);
+    }
+}
+
+/* The high part's product scaled back up: shifted up 3 around a negation
+ * for negative values, as the guest does (the two agree bit for bit). */
+static uint32_t scale_high(psx_cpu *c, uint32_t value) {
+    if ((int32_t)value >= 0) {
+        c->cycles += 1;
+        return value << 3;
+    }
+    c->cycles += 4;
+    return 0u - ((0u - value) << 3);
+}
+
+/* The apply-matrix entry for a long vector: installs a0's rotation matrix,
+ * splits the three long components at a1 into high and low 15-bit parts,
+ * multiplies the highs with no fraction shift and the lows with the 12-bit
+ * shift (both MVMVA over the IR vector, no translation), and stores the
+ * recombined long results at a2, which is also the answer. */
+void psx_libgte_apply_matrix_long(psx_cpu *c, uint32_t pc) {
+    uint32_t mat = c->r[4], in = c->r[5], out = c->r[6];
+    uint32_t high[3], low[3], top[3];
+    c->cycles += 47;
+    for (int i = 0; i < 5; i++) gte_write_ctrl(c, i, psx_lw(c, mat + (uint32_t)i * 4u, pc));
+    for (int i = 0; i < 3; i++) {
+        if (i) c->cycles += 2;
+        split_long(c, psx_lw(c, in + (uint32_t)i * 4u, pc), &high[i], &low[i]);
+    }
+    c->cycles += 29;
+    for (int i = 0; i < 3; i++) gte_write_data(c, 9 + i, high[i]);
+    gte_command(c, 0x041E012u, pc);   /* MVMVA: rotation matrix, IR vector, no translation, no shift */
+    for (int i = 0; i < 3; i++) top[i] = gte_read_data(c, 25 + i);
+    for (int i = 0; i < 3; i++) gte_write_data(c, 9 + i, low[i]);
+    gte_command(c, 0x049E012u, pc);   /* MVMVA: same, with the 12-bit fraction shift */
+    for (int i = 0; i < 3; i++) {
+        if (i) c->cycles += 2;
+        top[i] = scale_high(c, top[i]);
+    }
+    c->cycles += 14;
+    for (int i = 0; i < 3; i++)
+        psx_sw(c, out + (uint32_t)i * 4u, gte_read_data(c, 25 + i) + top[i], pc);
+    c->r[2] = out;
+}
+
 /* The geometry init: parks the return address in the layout's word, runs the
  * guest helper (the library's own set-up, still guest code), enables COP2 in
  * the COP0 status register, and loads the default geometry state: ZSF3 341,

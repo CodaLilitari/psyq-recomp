@@ -319,6 +319,7 @@ void harness_gte_sqrt_scaled(psx_cpu *c) { psx_libgte_square_root_scaled(c, 0, &
 void harness_gte_mul_matrix(psx_cpu *c) { psx_libgte_mul_matrix(c, 0); }
 void harness_gte_mul_matrix2(psx_cpu *c) { psx_libgte_mul_matrix_into_second(c, 0); }
 void harness_gte_mul_matrix3(psx_cpu *c) { psx_libgte_mul_matrix_into_third(c, 0); }
+void harness_gte_apply_matrix_long(psx_cpu *c) { psx_libgte_apply_matrix_long(c, 0); }
 void harness_gte_init_geom(psx_cpu *c) {
     psx_libgte_init_layout l = {0x801001A4u, 0};
     l.helper = psx_lw(c, 0x801001A0u, 0);

@@ -1886,7 +1886,8 @@ class Runtime(unittest.TestCase):
         composing the identity with a matrix of elements 100..900
         reproduces that matrix in place, translation words untouched,
         and the into-second form doubles it the same way in place;
-        the into-third form copies it on to fresh ground.
+        the into-third form copies it on to fresh ground; the long-vector
+        apply round-trips (70000, -40000, 123456) through the identity.
         First,
         the geometry init runs its guest helper stub, sets the COP2 bit
         in the status register it answers, and loads the defaults."""
@@ -1942,6 +1943,12 @@ class Runtime(unittest.TestCase):
         a.jal("mulmat3"); a.nop(); a.sw(V0, 0x198, S0)
         for i in range(5):
             a.lw(T1, 0x1F0 + 4 * i, S0); a.nop(); a.sw(T1, 0x184 + 4 * i, S0)
+        for i, v in enumerate((70000, (-40000) % (1 << 32), 123456)):
+            a.li(T1, v); a.sw(T1, 0x210 + 4 * i, S0)          # a long vector past 16 bits
+        a.li(A0, DATA + 0x1B0); a.li(A1, DATA + 0x210); a.li(A2, DATA + 0x220)
+        a.jal("applylong"); a.nop(); a.sw(V0, 0x1AC, S0)
+        for i in range(3):
+            a.lw(T1, 0x220 + 4 * i, S0); a.nop(); a.sw(T1, 0x1E4 + 4 * i, S0)
         for i in range(3):                                    # clear the translation
             a.sw(ZERO, 0x94 + 4 * i, S0)
         a.li(A0, DATA + 0x80); a.jal("setrot"); a.nop()
@@ -1969,7 +1976,7 @@ class Runtime(unittest.TestCase):
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
         for name in ("setrot", "settrans", "geomoff", "geomscr", "applyrot", "rtpers",
                      "depths", "deptha", "depthb", "getmat", "applyshort", "initgeom", "mulmat",
-                     "mulmat2", "mulmat3"):
+                     "mulmat2", "mulmat3", "applylong"):
             a.label(name); a.jr(RA); a.nop()                  # native (tests/harness.c)
         stop, _, ram = self.run_program(
             a, "main", "gteapply", overrides={"setrot": "harness_gte_set_rot",
@@ -1986,7 +1993,8 @@ class Runtime(unittest.TestCase):
                                               "initgeom": "harness_gte_init_geom",
                                               "mulmat": "harness_gte_mul_matrix",
                                               "mulmat2": "harness_gte_mul_matrix2",
-                                              "mulmat3": "harness_gte_mul_matrix3"},
+                                              "mulmat3": "harness_gte_mul_matrix3",
+                                              "applylong": "harness_gte_apply_matrix_long"},
             roots=["inithelper"])
         self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
         word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
@@ -2020,6 +2028,8 @@ class Runtime(unittest.TestCase):
                          (200 | (400 << 16), 600 | (800 << 16), 1000 | (1200 << 16),
                           1400 | (1600 << 16), 1800))
         self.assertEqual(uword(0x198), DATA + 0x1F0)
+        self.assertEqual((tuple(word(0x1E4 + 4 * i) for i in range(3)), uword(0x1AC)),
+                         ((70000, -40000, 123456), DATA + 0x220))
 
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
