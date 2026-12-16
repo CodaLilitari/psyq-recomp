@@ -667,6 +667,19 @@ void psx_libgte_get_matrix(psx_cpu *c, uint32_t pc);
  * the saturated results as halfwords at out, and answers out. */
 void psx_libgte_apply_matrix_short(psx_cpu *c, uint32_t pc);
 
+/* The two coefficient setters libgte's depth-range setup installs through. */
+typedef struct psx_libgte_depth_range_layout {
+    uint32_t set_depth_a;  /* DQA setter */
+    uint32_t set_depth_b;  /* DQB setter */
+} psx_libgte_depth_range_layout;
+
+/* libgte's depth-range setup (first, second, third): when second - first is
+ * at least 100 (signed) it derives the depth-queue coefficients from the
+ * three scalars by guarded truncating divisions and installs them through
+ * the layout's setters (DQA clamped to -32768..32767); under 100 it does
+ * nothing. */
+void psx_libgte_set_depth_range(psx_cpu *c, uint32_t pc, const psx_libgte_depth_range_layout *layout);
+
 /* libgte's depth-queue coefficient setters (value): the argument into GTE
  * control register 27 (DQA) or 28 (DQB). */
 void psx_libgte_set_depth_a(psx_cpu *c, uint32_t pc);

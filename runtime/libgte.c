@@ -360,6 +360,74 @@ void psx_libgte_apply_matrix_short(psx_cpu *c, uint32_t pc) {
     c->r[2] = out;
 }
 
+/* One guarded division of the depth-range setup: the divide runs, then the
+ * compiler's two break checks (a zero divisor, then INT_MIN / -1). */
+static void div_checked(psx_cpu *c, uint32_t num, uint32_t den, uint32_t zero_pc, uint32_t ovf_pc) {
+    psx_div(c, num, den);
+    if (den == 0) {
+        c->cycles += 1;
+        psx_break(c, zero_pc, 0x1C00u);
+    }
+    c->cycles += 3;
+    if (den == 0xFFFFFFFFu) {
+        c->cycles += 2;
+        if (num == 0x80000000u) {
+            c->cycles += 1;
+            psx_break(c, ovf_pc, 0x1800u);
+        }
+    }
+}
+
+/* The depth-range setup: from three scalars (a0, a1, a2) it derives the two
+ * depth-queue coefficients and installs them through the DQA and DQB
+ * setters. When a1 - a0 is under 100 (signed) it does nothing. Otherwise,
+ * with d = a1 - a0: DQB takes ((a1 << 12) / d) << 12 and DQA takes
+ * (((-a0 * a1) / d << 8) / a2) clamped to -32768..32767, the divisions
+ * truncating and guarded the way the guest's compiler guards them. */
+void psx_libgte_set_depth_range(psx_cpu *c, uint32_t pc, const psx_libgte_depth_range_layout *l) {
+    uint32_t first = c->r[4], second = c->r[5], third = c->r[6];
+    c->cycles += 8;
+    c->r[29] -= 24u;
+    uint32_t diff = second - first;
+    c->r[2] = (int32_t)diff < 100 ? 1u : 0u;
+    psx_sw(c, c->r[29] + 20u, c->r[31], pc);
+    psx_sw(c, c->r[29] + 16u, c->r[16], pc);
+    if ((int32_t)diff >= 100) {
+        c->cycles += 51;
+        uint32_t prod = (uint32_t)((int64_t)(int32_t)(0u - first) * (int32_t)second);
+        div_checked(c, prod, diff, pc + 0x38u, pc + 0x50u);
+        c->cycles += 41;
+        uint32_t q1 = c->lo;
+        div_checked(c, second << 12, diff, pc + 0x6Cu, pc + 0x84u);
+        c->cycles += 41;
+        uint32_t q2 = c->lo;
+        div_checked(c, q1 << 8, third, pc + 0xA0u, pc + 0xB8u);
+        c->cycles += 4;
+        uint32_t q3 = c->lo;
+        c->r[16] = q2 << 12;
+        if ((int32_t)q3 < -32768) {
+            c->cycles += 1;
+            q3 = 0xFFFF8000u;
+        }
+        c->cycles += 4;
+        c->r[2] = 32767 < (int32_t)q3 ? 1u : 0u;
+        if (c->r[2]) {
+            c->cycles += 1;
+            q3 = 32767u;
+        }
+        c->cycles += 2;
+        c->r[4] = q3;
+        psx_call(c, l->set_depth_a, pc);
+        c->cycles += 2;
+        c->r[4] = c->r[16];
+        psx_call(c, l->set_depth_b, pc);
+    }
+    c->cycles += 12;
+    c->r[31] = psx_lw(c, c->r[29] + 20u, pc);
+    c->r[16] = psx_lw(c, c->r[29] + 16u, pc);
+    c->r[29] += 24u;
+}
+
 /* The depth-queue coefficient setters: the argument straight into the GTE
  * control register (27 for DQA, 28 for DQB), three cycles each. */
 void psx_libgte_set_depth_a(psx_cpu *c, uint32_t pc) {

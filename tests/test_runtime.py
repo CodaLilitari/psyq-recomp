@@ -1888,12 +1888,20 @@ class Runtime(unittest.TestCase):
         and the into-second form doubles it the same way in place;
         the into-third form copies it on to fresh ground; the long-vector
         apply round-trips (70000, -40000, 123456) through the identity.
+        The depth-range setup on (100, 1100, 1000) installs DQA -28 and
+        DQB 4505<<12 through its setters, and stays quiet 50 apart.
         First,
         the geometry init runs its guest helper stub, sets the COP2 bit
         in the status register it answers, and loads the defaults."""
         a = Asm(BASE)
         a.label("inithelper")
         a.li(T0, DATA); a.addiu(T1, ZERO, 0x5A5A); a.sw(T1, 0x1A8, T0); a.jr(RA); a.nop()
+        a.label("dqa_stub")
+        a.li(T0, DATA); a.sw(A0, 0xD8, T0); a.lw(T1, 0x128, T0); a.nop()
+        a.addiu(T1, T1, 1); a.sw(T1, 0x128, T0); a.jr(RA); a.nop()
+        a.label("dqb_stub")
+        a.li(T0, DATA); a.sw(A0, 0xDC, T0); a.lw(T1, 0x12C, T0); a.nop()
+        a.addiu(T1, T1, 1); a.sw(T1, 0x12C, T0); a.jr(RA); a.nop()
         a.label("main")
         a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
         a.li(S0, DATA)
@@ -1973,10 +1981,16 @@ class Runtime(unittest.TestCase):
         a.li(A0, 0x1000); a.jal("depthb"); a.nop()
         a.cfc2(T1, 27); a.nop(); a.sw(T1, 0x44, S0)
         a.cfc2(T1, 28); a.nop(); a.sw(T1, 0x48, S0)
+        a.li(T1, a.labels["dqa_stub"]); a.sw(T1, 0x230, S0)
+        a.li(T1, a.labels["dqb_stub"]); a.sw(T1, 0x234, S0)
+        a.addiu(A0, ZERO, 100); a.addiu(A1, ZERO, 1100); a.addiu(A2, ZERO, 1000)
+        a.jal("depthrange"); a.nop()
+        a.addiu(A0, ZERO, 100); a.addiu(A1, ZERO, 150); a.addiu(A2, ZERO, 1000)
+        a.jal("depthrange"); a.nop()                          # under 100 apart: no calls
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
         for name in ("setrot", "settrans", "geomoff", "geomscr", "applyrot", "rtpers",
                      "depths", "deptha", "depthb", "getmat", "applyshort", "initgeom", "mulmat",
-                     "mulmat2", "mulmat3", "applylong"):
+                     "mulmat2", "mulmat3", "applylong", "depthrange"):
             a.label(name); a.jr(RA); a.nop()                  # native (tests/harness.c)
         stop, _, ram = self.run_program(
             a, "main", "gteapply", overrides={"setrot": "harness_gte_set_rot",
@@ -1994,8 +2008,9 @@ class Runtime(unittest.TestCase):
                                               "mulmat": "harness_gte_mul_matrix",
                                               "mulmat2": "harness_gte_mul_matrix2",
                                               "mulmat3": "harness_gte_mul_matrix3",
-                                              "applylong": "harness_gte_apply_matrix_long"},
-            roots=["inithelper"])
+                                              "applylong": "harness_gte_apply_matrix_long",
+                                              "depthrange": "harness_gte_set_depth_range"},
+            roots=["inithelper", "dqa_stub", "dqb_stub"])
         self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
         word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
         uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
@@ -2030,6 +2045,8 @@ class Runtime(unittest.TestCase):
         self.assertEqual(uword(0x198), DATA + 0x1F0)
         self.assertEqual((tuple(word(0x1E4 + 4 * i) for i in range(3)), uword(0x1AC)),
                          ((70000, -40000, 123456), DATA + 0x220))
+        self.assertEqual((word(0xD8), word(0xDC), word(0x128), word(0x12C)),
+                         (-28, 4505 << 12, 1, 1))
 
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
