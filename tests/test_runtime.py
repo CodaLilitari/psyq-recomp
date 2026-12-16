@@ -421,6 +421,69 @@ class Runtime(unittest.TestCase):
         self.assertNotEqual(pairs[20][0], 0)                           # it sounded before the end
         self.assertTrue(all(left == 0 and right == 0 for left, right in pairs[200:]))
 
+    @staticmethod
+    def xa_disc(sectors: int = 8) -> bytes:
+        """Raw form-2 XA audio sectors: stereo 37.8 kHz 4-bit, every sample decoding to 0x7000."""
+        group = bytearray(128)
+        group[16:] = bytes([0x77]) * 112              # headers 0 (shift 0, filter 0), nibbles 7
+        out = bytearray()
+        for n in range(sectors):
+            s = bytearray(2352)
+            s[1:11] = b"\xff" * 10
+            s[12:16] = bytes([0, 2, n, 2])             # header; the model does not check it
+            s[16:24] = bytes([1, 0, 0x64, 0x01]) * 2   # file 1, channel 0; realtime+form2+audio; stereo
+            for g in range(18):
+                s[24 + 128 * g:24 + 128 * (g + 1)] = group
+            out += s
+        return bytes(out)
+
+    def test_xa_audio_reaches_the_spu(self):
+        """Setmode asks for XA to the SPU, ReadN streams the disc, and the mix carries the decoded level."""
+        (self.tmp / "xa.bin").write_bytes(self.xa_disc())
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.lui(T0, 0x1F80)
+        a.li(S0, DATA)
+        a.li(T1, 0x7FFF); a.sh(T1, 0x1DB0, T0); a.sh(T1, 0x1DB2, T0)   # CD volume, full
+        a.li(T1, 0xC001); a.sh(T1, 0x1DAA, T0)                         # SPU on, unmuted, CD enabled
+        a.sb(ZERO, 0x1800, T0)                                         # Setmode: XA-ADPCM to the SPU
+        a.addiu(T1, ZERO, 0x40); a.sb(T1, 0x1802, T0)
+        a.addiu(T1, ZERO, 0x0E); a.sb(T1, 0x1801, T0)
+        a.jal("cdwait"); a.nop(); a.sw(V0, 0, S0)
+        a.sb(ZERO, 0x1800, T0)                                         # Setloc 00:02:00 (LBA 0)
+        a.sb(ZERO, 0x1802, T0)
+        a.addiu(T1, ZERO, 2); a.sb(T1, 0x1802, T0)
+        a.sb(ZERO, 0x1802, T0)
+        a.addiu(T1, ZERO, 0x02); a.sb(T1, 0x1801, T0)
+        a.jal("cdwait"); a.nop()
+        a.sb(ZERO, 0x1800, T0)                                         # ReadN
+        a.addiu(T1, ZERO, 0x06); a.sb(T1, 0x1801, T0)
+        a.jal("cdwait"); a.nop(); a.sw(V0, 4, S0)
+        a.li(T3, 1000000)
+        a.label("spin"); a.addiu(T3, T3, -1); a.bne(T3, ZERO, "spin"); a.nop()
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("cdwait")                                              # one INT, answered: stat in v0
+        a.lui(T0, 0x1F80)
+        a.addiu(T1, ZERO, 1); a.sb(T1, 0x1800, T0)
+        a.label("cdwait_poll"); a.lbu(T1, 0x1803, T0); a.nop()
+        a.andi(T1, T1, 0x1F); a.beq(T1, ZERO, "cdwait_poll"); a.nop()
+        a.lbu(V0, 0x1801, T0)
+        a.addiu(T1, ZERO, 0x1F); a.sb(T1, 0x1803, T0)                  # acknowledge
+        a.jr(RA); a.nop()
+        sound = str(self.tmp / "cdxa" / "sound.raw")
+        stop, _, ram = self.run_program(a, "main", "cdxa",
+                                        env={"HARNESS_SOUND": sound, "HARNESS_DISC": str(self.tmp / "xa.bin")})
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")        # noqa: E731
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        self.assertEqual(word(0), 0x2)                                 # Setmode answered: motor on
+        self.assertEqual(word(4) & 0x20, 0x20)                         # ReadN answered: reading
+        pairs = self.sound_pairs("cdxa")
+        self.assertGreater(len(pairs), 3000)
+        for left, right in pairs[1200:]:
+            self.assertEqual(left, right)                              # the same level on both sides
+            self.assertTrue(28600 <= left <= 28740)                    # 0x7000 through the CD volume
+
     def test_pad_read_on_the_controller_port(self):
         """The pad read in its digital mode, as the libraries do it: 01 42 00 00 00, /ACK after all but the last."""
         a = Asm(BASE)

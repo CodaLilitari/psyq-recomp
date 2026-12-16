@@ -4,8 +4,9 @@
  * interrupts out, a data FIFO for sector data (read by the CPU or by DMA 3). Commands answer
  * with INT3 and, for the slow ones, INT2 later; reads deliver one sector per INT1 at 75 sectors a
  * second (150 at double speed). Sectors come from the user's raw .bin (2352-byte sectors, the
- * layout redump uses). Timings are approximate and deterministic. CD audio and XA-ADPCM are not
- * played: XA audio sectors the game has asked to hear are counted and skipped.
+ * layout redump uses). Timings are approximate and deterministic. XA-ADPCM audio sectors the
+ * game has asked to hear are decoded (psx-spx, "CDROM XA Audio ADPCM Compression") and handed to
+ * the SPU as CD input; CD-DA (the Play command) is not played.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +38,8 @@ static unsigned fifo_length, fifo_pos;
 static pending queue[8];
 static unsigned queued;
 static uint64_t next_sector_at = UINT64_MAX;
-static uint64_t commands_seen[32], sectors_read, xa_skipped;
+static uint64_t commands_seen[32], sectors_read, xa_played;
+static int32_t xa_old[2], xa_older[2];   /* the XA predictor, per channel; mono uses channel 0 */
 
 static const char *const command_names[0x20] = {
     "Sync", "Getstat", "Setloc", "Play", "Forward", "Backward", "ReadN", "MotorOn", "Stop", "Pause", "Init",
@@ -78,7 +80,8 @@ void psx_cdrom_reset(void) {
     queued = 0;
     next_sector_at = UINT64_MAX;
     memset(commands_seen, 0, sizeof commands_seen);
-    sectors_read = xa_skipped = 0;
+    sectors_read = xa_played = 0;
+    xa_old[0] = xa_old[1] = xa_older[0] = xa_older[1] = 0;
     psx_schedule(PSX_EVENT_CDROM, UINT64_MAX);
 }
 
@@ -114,6 +117,55 @@ static void read_sector(uint32_t lba) {
         if (fread(sector, 1, sizeof sector, disc) != sizeof sector) memset(sector, 0, sizeof sector);
     }
     have_sector = 1;
+}
+
+/* One XA audio sector to the SPU: 18 sound groups of 128 bytes after the subheader, each a 16-byte
+ * header (the blocks' shift/filter bytes at +4..+11) and 28 data words packing the blocks' samples
+ * side by side. The predictor is the SPU's with four filters, its state kept per channel across
+ * sectors. The emphasis bit is ignored, and the SPU resamples to 44.1 kHz. */
+static void decode_xa_sector(void) {
+    static int16_t out[4032 * 2];                              /* mono 4-bit is the largest sector */
+    static const int f0[4] = {0, 60, 115, 98}, f1[4] = {0, 0, -52, -55};
+    const uint8_t *src = sector + 24;
+    uint8_t coding = sector[19];
+    int stereo = coding & 1, eight_bit = (coding >> 4) & 1;
+    unsigned rate = (coding >> 2) & 1 ? 18900 : 37800;
+    int units = eight_bit ? 4 : 8;
+    unsigned pairs = 0;
+    for (int group = 0; group < 18; group++, src += 128) {
+        int16_t chan[2][224];
+        unsigned length[2] = {0, 0};
+        for (int u = 0; u < units; u++) {
+            uint8_t header = src[4 + u];
+            unsigned shift = header & 0xF;
+            if (shift > 12) shift = 9;
+            unsigned filter = (header >> 4) & 3;
+            int ch = stereo ? (u & 1) : 0;
+            for (int j = 0; j < 28; j++) {
+                int v;
+                if (eight_bit) {
+                    v = (int8_t)src[16 + u + j * 4];
+                    v = (v << 8) >> (int)shift;
+                } else {
+                    v = (src[16 + (u >> 1) + j * 4] >> (4 * (u & 1))) & 0xF;
+                    if (v & 8) v -= 16;
+                    v = (v << 12) >> (int)shift;
+                }
+                int s = v + ((xa_old[ch] * f0[filter] + xa_older[ch] * f1[filter] + 32) >> 6);
+                s = s < -32768 ? -32768 : s > 32767 ? 32767 : s;
+                chan[ch][length[ch]++] = (int16_t)s;
+                xa_older[ch] = xa_old[ch];
+                xa_old[ch] = s;
+            }
+        }
+        for (unsigned k = 0; k < length[0]; k++) {
+            out[2 * pairs] = chan[0][k];
+            out[2 * pairs + 1] = stereo ? chan[1][k] : chan[0][k];
+            pairs++;
+        }
+    }
+    psx_spu_cd_samples(out, pairs, rate);
+    xa_played++;
 }
 
 static void command(psx_cpu *c, uint8_t cmd) {
@@ -262,7 +314,7 @@ void psx_cdrom_event(psx_cpu *c, uint64_t now) {
         int xa_audio = (mode & 0x40) && (submode & 0x04) && (submode & 0x20) &&
                        (!(mode & 0x08) || (sector[16] == filter_file && sector[17] == filter_channel));
         if (xa_audio) {
-            xa_skipped++;
+            decode_xa_sector();
         } else {
             sector_ready = 1;
             push_stat(now, 1, ACT_NONE);
@@ -342,8 +394,8 @@ void psx_cdrom_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {
 }
 
 void psx_cdrom_report(FILE *out) {
-    fprintf(out, "CD-ROM: %llu sectors read, %llu XA audio sectors skipped; commands:", (unsigned long long)sectors_read,
-            (unsigned long long)xa_skipped);
+    fprintf(out, "CD-ROM: %llu sectors read, %llu XA audio sectors played; commands:", (unsigned long long)sectors_read,
+            (unsigned long long)xa_played);
     for (int i = 0; i < 32; i++)
         if (commands_seen[i]) fprintf(out, " %s %llu", command_names[i], (unsigned long long)commands_seen[i]);
     fprintf(out, "\n");
