@@ -499,3 +499,31 @@ done:
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+void psx_libcd_cdinit(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *w,
+                      const psx_libcd_cdinit_layout *l) {
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t value = 0;
+    c->cycles += 6;
+    for (int32_t tries = 4;;) {
+        c->cycles += 2;
+        uint32_t ok = guest_call(c, pc, l->init_once, c->r[4], c->r[5]);
+        c->cycles += 3;
+        if (ok == 1u) {
+            c->cycles += 19;
+            psx_sw(c, w->sync_callback, l->sync_fn, pc);
+            psx_sw(c, w->data_callback, l->data_fn, pc);
+            psx_sw(c, l->third_callback, l->third_fn, pc);
+            psx_sw(c, l->third_clear, 0, pc);
+            value = 1;
+            break;
+        }
+        c->cycles += 4;
+        if (--tries == -1) { c->cycles += 4; break; }   /* the failure print */
+        loop_check(c, pc);
+    }
+    c->cycles += 12;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}

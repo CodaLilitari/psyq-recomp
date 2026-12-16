@@ -234,6 +234,23 @@ typedef struct psx_libcd_init_layout {
 void psx_libcd_cd_init(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait,
                        const psx_libcd_cw_layout *cw, const psx_libcd_init_layout *layout);
 
+/* CdInit's own pieces: the guest combiner it retries, and the internal callbacks it
+ * installs on success. */
+typedef struct psx_libcd_cdinit_layout {
+    uint32_t init_once;     /* guest combiner (CD_init plus its tail), 1 on success */
+    uint32_t third_callback; /* word the third internal callback goes into */
+    uint32_t third_clear;   /* word cleared beside it */
+    uint32_t sync_fn;       /* internal command-completion callback */
+    uint32_t data_fn;       /* internal data callback */
+    uint32_t third_fn;      /* internal third callback */
+} psx_libcd_cdinit_layout;
+
+/* libcd CdInit: tries the guest combiner up to five times; on the first success it
+ * installs the three internal callbacks (the third word's neighbour cleared) and
+ * answers 1, else answers 0. The failure print is skipped. */
+void psx_libcd_cdinit(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait,
+                      const psx_libcd_cdinit_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

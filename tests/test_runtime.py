@@ -631,6 +631,42 @@ class Runtime(unittest.TestCase):
         self.assertEqual(ram[0x100:0x103], bytes([2, 0, 0]))                   # result codes primed
         self.assertEqual(word(0x1BC), 1)                   # CD_sync only on the good run
 
+    def test_native_libcd_cdinit(self):
+        """The native CdInit (emitter override): retries the guest combiner, installs
+        the three internal callbacks and clears the neighbouring word on the first
+        success (answers 1), and answers 0 after five failures with nothing installed."""
+        a = Asm(BASE)
+        a.label("once_stub")                               # fails while asked to, then answers 1
+        a.li(T0, DATA); a.lw(T1, 0x190, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x190, T0)
+        a.lw(T1, 0x194, T0); a.nop(); a.beq(T1, ZERO, "once_ok"); a.nop()
+        a.addiu(T1, T1, -1); a.sw(T1, 0x194, T0); a.addu(V0, ZERO, ZERO); a.jr(RA); a.nop()
+        a.label("once_ok"); a.addiu(V0, ZERO, 1); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["once_stub"]); a.sw(T1, 0x198, S0)
+        a.li(T1, 0xFFFFFFFF); a.sw(T1, 0x1A0, S0)          # word to be cleared
+        a.addiu(T1, ZERO, 2); a.sw(T1, 0x194, S0)          # two failures first
+        a.jal("cdinit"); a.nop(); a.sw(V0, 0, S0)
+        a.lw(T1, 0x190, S0); a.nop(); a.sw(T1, 8, S0)      # tries used
+        a.li(T1, 0xDEAD); a.sw(T1, 0x134, S0)              # poison the installs
+        a.sw(T1, 0x19C, S0)
+        a.addiu(T1, ZERO, 9); a.sw(T1, 0x194, S0)          # now it always fails
+        a.jal("cdinit"); a.nop(); a.sw(V0, 4, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("cdinit"); a.jr(RA); a.nop()               # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdinit2", overrides={"cdinit": "harness_cdinit"}, roots=["once_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0), word(8)), (1, 3))       # third try succeeds
+        self.assertEqual(word(4), 0)                       # five failures answer 0
+        self.assertEqual(word(0x190), 8)                   # 3 + 5 combiner calls
+        self.assertEqual(uword(0x130), DATA + 0xC04)       # data callback installed (not poisoned)
+        self.assertEqual((uword(0x134), uword(0x19C)), (0xDEAD, 0xDEAD))  # poison stayed: no reinstall
+        self.assertEqual(uword(0x1A0), 0)                  # neighbouring word cleared
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)
