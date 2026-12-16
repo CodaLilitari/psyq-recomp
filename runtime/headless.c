@@ -123,13 +123,14 @@ static void sound_finish(void) {                 /* RIFF header, filled in once 
 
 static int usage(void) {
     fprintf(stderr, "usage: headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] "
-                    "[--report FILE] [--frame FILE.ppm] [--sound FILE.wav] [--card FILE.mcd] [--card2 FILE.mcd] "
+                    "[--report FILE] [--frame FILE.ppm] [--sound FILE.wav] [--ram FILE.bin] [--card FILE.mcd] [--card2 FILE.mcd] "
                     "[--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
     return 2;
 }
 
 int main(int argc, char **argv) {
     const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL, *frame = NULL, *sound = NULL;
+    const char *ram_dump = NULL;
     const char *cards[2] = {NULL, NULL};
     uint32_t stack = 0;
     for (int i = 1; i < argc; i++) {
@@ -143,6 +144,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input = argv[++i];
         else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
         else if (!strcmp(argv[i], "--sound") && i + 1 < argc) sound = argv[++i];
+        else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_dump = argv[++i];
         else if (!strcmp(argv[i], "--card") && i + 1 < argc) cards[0] = argv[++i];
         else if (!strcmp(argv[i], "--card2") && i + 1 < argc) cards[1] = argv[++i];
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
@@ -213,6 +215,13 @@ int main(int argc, char **argv) {
         if (!ppm) { perror(frame); return 1; }
         psx_gpu_write_frame(ppm);
         fclose(ppm);
+    }
+    if (ram_dump) {
+        /* The 2 MB of RAM as the run left it: diff two runs to find what a game keeps where. */
+        FILE *bin = fopen(ram_dump, "wb");
+        if (!bin) { perror(ram_dump); return 1; }
+        fwrite(psx_ram, 1, PSX_RAM_SIZE, bin);
+        fclose(bin);
     }
 
     FILE *out = report ? fopen(report, "w") : stdout;
