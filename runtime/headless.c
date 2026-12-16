@@ -101,6 +101,27 @@ static void apply_input(uint64_t frame) {
     psx_pad_buttons[0] = buttons;
 }
 
+/* ---- --watch FILE:ADDR[,ADDR...]: RAM words logged per frame ------------------------------------
+ * For finding what a game keeps where (a player position above all): one line per frame,
+ * the frame number then each word in hex. RAM addresses only. */
+static FILE *watch_file;
+static uint32_t watch_addr[8];
+static unsigned watch_count;
+static int watch_input;
+
+static void on_frame(uint64_t frame) {
+    if (watch_input) apply_input(frame);
+    if (watch_file) {
+        fprintf(watch_file, "%llu", (unsigned long long)frame);
+        for (unsigned i = 0; i < watch_count; i++) {
+            uint32_t word;
+            memcpy(&word, psx_ram + ((watch_addr[i] & 0x1FFFFFFFu) & (PSX_RAM_SIZE - 1)), 4);
+            fprintf(watch_file, " %08x", word);
+        }
+        fputc('\n', watch_file);
+    }
+}
+
 /* ---- --sound: the SPU mix as a WAV, written while the run goes ---------------------------------- */
 static FILE *sound_file;
 static uint64_t sound_pairs;
@@ -123,14 +144,14 @@ static void sound_finish(void) {                 /* RIFF header, filled in once 
 
 static int usage(void) {
     fprintf(stderr, "usage: headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] "
-                    "[--report FILE] [--frame FILE.ppm] [--sound FILE.wav] [--ram FILE.bin] [--card FILE.mcd] [--card2 FILE.mcd] "
+                    "[--report FILE] [--frame FILE.ppm] [--sound FILE.wav] [--ram FILE.bin] [--watch FILE:ADDR[,ADDR...]] [--card FILE.mcd] [--card2 FILE.mcd] "
                     "[--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
     return 2;
 }
 
 int main(int argc, char **argv) {
     const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL, *frame = NULL, *sound = NULL;
-    const char *ram_dump = NULL;
+    const char *ram_dump = NULL, *watch = NULL;
     const char *cards[2] = {NULL, NULL};
     uint32_t stack = 0;
     for (int i = 1; i < argc; i++) {
@@ -145,6 +166,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
         else if (!strcmp(argv[i], "--sound") && i + 1 < argc) sound = argv[++i];
         else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_dump = argv[++i];
+        else if (!strcmp(argv[i], "--watch") && i + 1 < argc) watch = argv[++i];
         else if (!strcmp(argv[i], "--card") && i + 1 < argc) cards[0] = argv[++i];
         else if (!strcmp(argv[i], "--card2") && i + 1 < argc) cards[1] = argv[++i];
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
@@ -179,8 +201,25 @@ int main(int argc, char **argv) {
         if (cards[slot] && psx_card_open(slot, cards[slot])) { perror(cards[slot]); return 1; }
     if (input) {
         if (load_input(input)) return 1;
-        psx_frame_hook = apply_input;
+        watch_input = 1;
     }
+    if (watch) {
+        const char *colon = strrchr(watch, ':');   /* last: a Windows path has its own */
+        if (!colon) { fprintf(stderr, "--watch needs FILE:ADDR[,ADDR...]\n"); return 1; }
+        char path[1024];
+        size_t length = (size_t)(colon - watch);
+        if (length >= sizeof path) { fprintf(stderr, "--watch path too long\n"); return 1; }
+        memcpy(path, watch, length);
+        path[length] = 0;
+        for (const char *p = colon + 1; *p && watch_count < 8;) {
+            char *end;
+            watch_addr[watch_count++] = (uint32_t)strtoul(p, &end, 0);
+            p = *end == ',' ? end + 1 : end;
+        }
+        watch_file = fopen(path, "w");
+        if (!watch_file) { perror(path); return 1; }
+    }
+    if (watch_input || watch_file) psx_frame_hook = on_frame;
 
     if (trace) {
         psx_trace = fopen(trace, "w");
@@ -210,6 +249,7 @@ int main(int argc, char **argv) {
     }
     psx_stop_kind stop = psx_run_from(c, pc0);
     sound_finish();
+    if (watch_file) fclose(watch_file);
     if (frame) {
         FILE *ppm = fopen(frame, "wb");
         if (!ppm) { perror(frame); return 1; }
