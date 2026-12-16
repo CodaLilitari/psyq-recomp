@@ -1453,6 +1453,78 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x190), uword(0x194)), (DATA + 0x94, 0x55555555))
         self.assertEqual(word(0x1A4), 2)
 
+    def test_native_libcd_stream_ring(self):
+        """The native streaming ring entries (emitter overrides): release
+        clears a counted run of state-4 entries and leaves the read index
+        after them; read wraps on state 1 and hands out a state-2 entry."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA); a.li(T1, DATA + 0x100); a.sw(T1, 0xC0, S0)
+
+        def set_word(offset, value):
+            a.li(T1, value); a.sw(T1, offset, S0)
+
+        def set_entry(index, state, count=None):
+            a.li(T2, DATA + 0x100); a.addiu(T1, ZERO, state); a.sh(T1, index * 32, T2)
+            if count is not None:
+                a.addiu(T1, ZERO, count); a.sh(T1, index * 32 + 6, T2)
+
+        def snap_word(out, offset):
+            a.lw(T1, offset, S0); a.nop(); a.sw(T1, out, S0)
+
+        def snap_entry(out, index):
+            a.li(T2, DATA + 0x100); a.lhu(T1, index * 32, T2); a.nop(); a.sw(T1, out, S0)
+
+        set_word(0xC4, 2); set_word(0xAC, 99)
+        set_entry(2, 4, 3); set_entry(3, 0x7777); set_entry(4, 0x7777); set_entry(5, 0x7777)
+        a.li(A0, DATA + 0x100 + 2 * 32 + 2 * 2016); a.jal("release"); a.nop(); a.sw(V0, 0, S0)
+        snap_word(0x20, 0xAC)
+        for out, index in ((0x24, 2), (0x28, 3), (0x2C, 4), (0x30, 5)):
+            snap_entry(out, index)
+        set_word(0xC4, 0); set_word(0xAC, 99); set_entry(1, 2, 3)
+        a.li(A0, DATA + 0x100 + 2016); a.jal("release"); a.nop(); a.sw(V0, 4, S0)
+        snap_word(0x34, 0xAC)
+        set_entry(3, 4, 0)
+        a.li(A0, DATA + 0x100 + 3 * 2016); a.jal("release"); a.nop(); a.sw(V0, 8, S0)
+        snap_word(0x38, 0xAC); snap_entry(0x3C, 3)
+
+        def call_read(out):
+            set_word(0xC8, 0x55555555); set_word(0xCC, 0x55555555)
+            a.li(A0, DATA + 0xC8); a.li(A1, DATA + 0xCC); a.jal("read"); a.nop(); a.sw(V0, out, S0)
+
+        set_word(0xAC, 1); set_word(0xB4, 0); set_word(0xC4, 2); set_entry(1, 2)
+        call_read(0x40); snap_word(0x50, 0xC8); snap_word(0x54, 0xCC); snap_entry(0x58, 1)
+        set_word(0xAC, 2); set_entry(2, 3)
+        call_read(0x44); snap_word(0x5C, 0xC8); snap_word(0x60, 0xCC); snap_entry(0x64, 2)
+        set_word(0xAC, 3); set_word(0xB4, 1); set_entry(3, 1); set_entry(0, 2)
+        call_read(0x48); snap_word(0x68, 0xC8); snap_word(0x6C, 0xCC)
+        snap_entry(0x70, 3); snap_entry(0x74, 0); snap_word(0x78, 0xAC)
+        set_word(0xAC, 4); set_word(0xB4, 0); set_entry(4, 1); set_entry(0, 3)
+        call_read(0x4C)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("release"); a.jr(RA); a.nop()              # native (tests/harness.c)
+        a.label("read"); a.jr(RA); a.nop()                 # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdstreamring", overrides={"release": "harness_cd_stream_release",
+                                                  "read": "harness_cd_stream_read"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        half = lambda o: int.from_bytes(ram[o:o + 2], "little")  # noqa: E731
+        self.assertEqual((word(0), word(4), word(8)), (0, 1, 0))
+        self.assertEqual((word(0x20), word(0x24), word(0x28), word(0x2C), word(0x30)),
+                         (5, 0, 0, 0, 0x7777))
+        self.assertEqual((word(0x34), word(0x38), word(0x3C)), (99, 3, 4))
+        self.assertEqual((word(0x40), word(0x44), word(0x48), word(0x4C)), (0, 1, 0, 1))
+        self.assertEqual((uword(0x50), uword(0x54), word(0x58)),
+                         (DATA + 0x100 + 2 * 32 + 2016, DATA + 0x100 + 32, 4))
+        self.assertEqual((uword(0x5C), uword(0x60), word(0x64)), (0x55555555, 0x55555555, 3))
+        self.assertEqual((uword(0x68), uword(0x6C), word(0x70), word(0x74), word(0x78)),
+                         (DATA + 0x100 + 2 * 32, DATA + 0x100, 0, 4, 0))
+        self.assertEqual((word(0xAC), uword(0xC8), uword(0xCC)), (0, 0x55555555, 0x55555555))
+        self.assertEqual((half(0x100), half(0x100 + 4 * 32)), (3, 1))
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

@@ -479,6 +479,26 @@ typedef struct psx_libcd_stream_setup_layout {
  * and records the mode's low bit, the callback and the fifth argument. */
 void psx_libcd_stream_setup(psx_cpu *c, uint32_t pc, const psx_libcd_stream_setup_layout *layout);
 
+/* The streaming ring entries' state block. Its words include the read index,
+ * a flag word, the ring base pointer and the base index. */
+typedef struct psx_libcd_stream_ring_layout {
+    uint32_t state;  /* the streaming state words */
+} psx_libcd_stream_ring_layout;
+
+/* libcd's streaming ring release (pointer): turns the pointer back into a
+ * ring index by its 2016-byte stride from the base entry. When that entry is
+ * not in state 4 it answers 1; otherwise it clears the state halfwords of
+ * the entry and the next count-1 entries (the signed halfword at entry+6),
+ * leaves the read index after them, and answers 0. */
+void psx_libcd_stream_release(psx_cpu *c, uint32_t pc, const psx_libcd_stream_ring_layout *layout);
+
+/* libcd's streaming ring read (data_out, header_out): when the read entry is
+ * in state 1 it wraps the read index to 0, clearing that entry first when
+ * the state's flag word is set. When the resulting entry is in state 2 it
+ * marks it 4, stores its computed data pointer and entry pointer, and
+ * answers 0; otherwise it answers 1. */
+void psx_libcd_stream_read(psx_cpu *c, uint32_t pc, const psx_libcd_stream_ring_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

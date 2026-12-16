@@ -1272,3 +1272,76 @@ void psx_libcd_stream_setup(psx_cpu *c, uint32_t pc, const psx_libcd_stream_setu
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- the streaming ring release and read over the streaming state --------------------------- */
+
+void psx_libcd_stream_release(psx_cpu *c, uint32_t pc, const psx_libcd_stream_ring_layout *l) {
+    uint32_t pointer = c->r[4];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t state = l->state;
+    uint32_t value = 1;
+    c->cycles += 47;
+    uint32_t ring = psx_lw(c, state + 64u, pc);
+    uint32_t base_entry = ring + (psx_lw(c, state + 68u, pc) << 5);
+    int32_t index = (int32_t)(pointer - base_entry) / 2016;
+    uint32_t entry = ring + ((uint32_t)index << 5);
+    if ((int32_t)psx_lh(c, entry, pc) == 4) {
+        c->cycles += 4;
+        int32_t count = (int32_t)psx_lh(c, entry + 6u, pc);
+        int32_t i = 0;
+        if (count > 0) {
+            c->cycles += 1;
+            for (;;) {
+                c->cycles += 14;
+                uint32_t clear_entry = ring + ((uint32_t)(i + index) << 5);
+                i++;
+                psx_sh(c, clear_entry, 0, pc);
+                if (i >= count) break;
+                loop_check(c, pc);
+            }
+        }
+        c->cycles += 5;
+        psx_sw(c, state + 44u, (uint32_t)(i + index), pc);
+        value = 0;
+    }
+    c->cycles += 2;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}
+
+void psx_libcd_stream_read(psx_cpu *c, uint32_t pc, const psx_libcd_stream_ring_layout *l) {
+    uint32_t data_out = c->r[4], header_out = c->r[5];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t state = l->state;
+    uint32_t value = 1;
+    c->cycles += 23;
+    uint32_t ring = psx_lw(c, state + 64u, pc);
+    uint32_t entry = ring + (psx_lw(c, state + 44u, pc) << 5);
+    if (psx_lhu(c, entry, pc) == 1u) {
+        c->cycles += 10;
+        uint32_t flag = psx_lw(c, state + 52u, pc);
+        psx_sw(c, state + 44u, 0, pc);
+        if (flag != 0) {
+            c->cycles += 2;
+            psx_sh(c, entry, 0, pc);
+        }
+        c->cycles += 14;
+        ring = psx_lw(c, state + 64u, pc);
+        entry = ring + (psx_lw(c, state + 44u, pc) << 5);
+    }
+    c->cycles += 8;
+    if (psx_lhu(c, entry, pc) == 2u) {
+        c->cycles += 32;
+        psx_sh(c, entry, 4, pc);
+        uint32_t data = psx_lw(c, state + 64u, pc) + (psx_lw(c, state + 68u, pc) << 5) +
+                        psx_lw(c, state + 44u, pc) * 2016u;
+        psx_sw(c, data_out, data, pc);
+        psx_sw(c, header_out, entry, pc);
+        value = 0;
+    }
+    c->cycles += 2;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}
