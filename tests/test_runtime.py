@@ -878,6 +878,74 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x1A0), word(0x1AC), word(0x1B4)), (2, 2, 2))  # search/send/read calls
         self.assertEqual(word(0x1E0), 2)                   # Setloc through the send
 
+    def test_native_libcd_read_start(self):
+        """The native sector-read start (emitter override): fills the read state,
+        picks the sector word count from the mode bits, saves and clears the
+        callbacks, pauses on a busy status, and answers the set-up's sign."""
+        a = Asm(BASE)
+
+        def stub(label, count, answer, save=None):
+            a.label(label)
+            a.li(T0, DATA); a.lw(T1, count, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, count, T0)
+            if save is not None:
+                a.sw(A0, save, T0)
+            a.lw(V0, answer, T0); a.jr(RA); a.nop()
+
+        stub("sync_stub", 0x198, 0x180)
+        stub("data_stub", 0x19C, 0x184)
+        stub("extra_stub", 0x1A0, 0x188)
+        stub("vsync_stub", 0x1A4, 0x18C)
+        stub("status_stub", 0x1A8, 0x190)
+        stub("pause_stub", 0x1AC, 0x1B8, save=0x1B4)
+        stub("setup_stub", 0x1B0, 0x194)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, name in ((0x1C0, "sync_stub"), (0x1C4, "data_stub"), (0x1C8, "extra_stub"),
+                           (0x1CC, "vsync_stub"), (0x1D0, "status_stub"), (0x1D4, "pause_stub"),
+                           (0x1D8, "setup_stub")):
+            a.li(T1, a.labels[name]); a.sw(T1, slot, S0)
+        for offset, value in ((0x180, 0x11111111), (0x184, 0x22222222), (0x188, 0x33333333),
+                              (0x18C, 777), (0x190, 0x20), (0x194, 7), (0x1B8, 1), (0x1F0, 1)):
+            a.li(T1, value); a.sw(T1, offset, S0)
+
+        def snap(out, state):
+            a.lw(T1, state, S0); a.nop(); a.sw(T1, out, S0)
+
+        a.addiu(A0, ZERO, 12); a.li(A1, DATA + 0x80); a.li(A2, 0x80)
+        a.jal("readstart"); a.nop(); a.sw(V0, 0, S0)
+        for out, state in ((0x20, 0x100), (0x24, 0x104), (0x28, 0x10C), (0x2C, 0x110),
+                           (0x30, 0x11C), (0x34, 0x124), (0x38, 0x128), (0x3C, 0x12C)):
+            snap(out, state)
+        a.sw(ZERO, 0x190, S0); a.sw(ZERO, 0x194, S0); a.sw(ZERO, 0x1F0, S0)
+        a.li(T1, 0x44444444); a.sw(T1, 0x12C, S0)          # untouched when the third callback is off
+        a.addiu(A0, ZERO, 3); a.li(A1, DATA + 0x90); a.li(A2, 0xA0)
+        a.jal("readstart"); a.nop(); a.sw(V0, 4, S0)
+        snap(0x40, 0x10C); snap(0x44, 0x110); snap(0x48, 0x12C)
+        a.li(T1, 0x80); a.sw(T1, 0x190, S0); a.addiu(T1, ZERO, -1); a.sw(T1, 0x194, S0)
+        a.addiu(A0, ZERO, 1); a.li(A1, DATA + 0x90); a.li(A2, 0x90)
+        a.jal("readstart"); a.nop(); a.sw(V0, 8, S0)
+        snap(0x50, 0x10C); snap(0x54, 0x110)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("readstart"); a.jr(RA); a.nop()            # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdreadstart", overrides={"readstart": "harness_cd_read_start"},
+            roots=["sync_stub", "data_stub", "extra_stub", "vsync_stub", "status_stub",
+                   "pause_stub", "setup_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0), word(4), word(8)), (1, 0, 0))
+        self.assertEqual((word(0x20), uword(0x24), word(0x28), word(0x2C), word(0x30)),
+                         (12, DATA + 0x80, 0xA0, 512, 777))
+        self.assertEqual((word(0x34), word(0x38), word(0x3C)),
+                         (0x11111111, 0x22222222, 0x33333333))                 # saved callbacks
+        self.assertEqual((word(0x40), word(0x44), word(0x48)), (0xA0, 585, 0x44444444))
+        self.assertEqual((word(0x50), word(0x54)), (0xB0, 582))
+        self.assertEqual((word(0x198), word(0x19C), word(0x1A0), word(0x1A4),
+                          word(0x1A8), word(0x1AC), word(0x1B0)), (3, 3, 1, 3, 3, 2, 3))
+        self.assertEqual(word(0x1B4), 9)                   # Pause through the blocking send
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

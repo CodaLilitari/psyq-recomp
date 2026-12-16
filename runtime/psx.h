@@ -315,6 +315,30 @@ typedef struct psx_libcd_read_layout {
  * answers the size read, else 0. */
 void psx_libcd_read_file(psx_cpu *c, uint32_t pc, const psx_libcd_read_layout *layout);
 
+/* The sector-read start's state and guest helpers. Its state words hold, in order,
+ * the sector count, the destination, the current destination, the mode, the
+ * sector word count, the remaining count, two vblank stamps, the start sector,
+ * and the three callbacks it saved while clearing them. */
+typedef struct psx_libcd_read_start_layout {
+    uint32_t read_state;       /* the read-state words */
+    uint32_t extra_word;       /* word whose low bit enables the third callback */
+    uint32_t sync_callback;    /* guest sync-callback registration */
+    uint32_t data_callback;    /* guest data-callback registration */
+    uint32_t extra_callback;   /* guest third-callback registration */
+    uint32_t vsync;            /* guest VSync entry */
+    uint32_t get_status;       /* guest status getter */
+    uint32_t control_blocking; /* guest blocking CdControl send */
+    uint32_t read_setup;       /* guest read set-up (0), remaining sectors or -1 */
+} psx_libcd_read_start_layout;
+
+/* libcd's sector-read start (sectors, dest, mode): records the request, chooses
+ * the sector word count (512, 585 or 582 words) from the mode's 0x30 bits and
+ * sets its 0x20 bit, clears the callbacks (saving the old ones in the state),
+ * stamps the vblank count, pauses through the blocking send when the status
+ * byte has any 0xe0 bit, then runs the guest read set-up and answers whether
+ * its result was positive. */
+void psx_libcd_read_start(psx_cpu *c, uint32_t pc, const psx_libcd_read_start_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

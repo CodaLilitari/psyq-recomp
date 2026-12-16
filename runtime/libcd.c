@@ -790,3 +790,62 @@ done:
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- the sector-read start over the guest read set-up --------------------------------------- */
+
+void psx_libcd_read_start(psx_cpu *c, uint32_t pc, const psx_libcd_read_start_layout *l) {
+    uint32_t sectors = c->r[4], dest = c->r[5], mode = c->r[6];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t state = l->read_state;
+    c->cycles += 19;
+    psx_sw(c, state + 12u, mode, pc);
+    uint32_t bits = psx_lw(c, state + 12u, pc) & 0x30u;
+    uint32_t words;
+    if (bits == 0) {
+        c->cycles += 4;
+        words = 512;
+    } else {
+        c->cycles += 2;
+        if (bits == 0x20u) {
+            c->cycles += 4;
+            words = 585;
+        } else {
+            c->cycles += 2;
+            c->cycles += 4;
+            words = 582;
+        }
+    }
+    psx_sw(c, state + 16u, words, pc);
+    c->cycles += 16;
+    psx_sw(c, state + 12u, psx_lw(c, state + 12u, pc) | 0x20u, pc);
+    psx_sw(c, state + 4u, dest, pc);
+    psx_sw(c, state, sectors, pc);
+    uint32_t previous_sync = guest_call(c, pc, l->sync_callback, 0, 0);
+    c->cycles += 4;
+    psx_sw(c, state + 36u, previous_sync, pc);
+    uint32_t previous_data = guest_call(c, pc, l->data_callback, 0, 0);
+    c->cycles += 11;
+    psx_sw(c, state + 40u, previous_data, pc);
+    if (psx_lw(c, l->extra_word, pc) & 1u) {
+        c->cycles += 2;
+        uint32_t previous_extra = guest_call(c, pc, l->extra_callback, 0, 0);
+        c->cycles += 2;
+        psx_sw(c, state + 44u, previous_extra, pc);
+    }
+    c->cycles += 2;
+    uint32_t now = guest_call(c, pc, l->vsync, 0xFFFFFFFFu, 0);
+    c->cycles += 4;
+    psx_sw(c, state + 28u, now, pc);
+    uint32_t status = guest_call(c, pc, l->get_status, 0, 0);
+    c->cycles += 3;
+    if (status & 0xE0u) {
+        c->cycles += 3;
+        guest_call4(c, pc, l->control_blocking, 9, 0, 0, 0);   /* Pause; the answer is dropped */
+    }
+    c->cycles += 2;
+    uint32_t setup = guest_call(c, pc, l->read_setup, 0, 0);
+    c->cycles += 13;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = (int32_t)setup > 0 ? 1u : 0u;
+}
