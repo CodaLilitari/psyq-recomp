@@ -191,12 +191,13 @@ void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables
 
 /* The matrix composition: the matrix at a0 is installed as the rotation
  * matrix, each column of the matrix at a1 is multiplied by it (MVMVA with
- * no translation), and the packed product replaces the rotation part at a0,
- * which is also the answer. The translation words at a0+20 keep their
- * values. The packed layout is the setters': consecutive pairs of elements
- * share a word, low half first, running down the columns. */
-void psx_libgte_mul_matrix(psx_cpu *c, uint32_t pc) {
+ * no translation), and the packed product replaces one matrix's rotation
+ * part (its translation words keep their values) and is the answer. The
+ * packed layout is the setters': consecutive pairs of elements share a
+ * word, low half first, running down the columns. */
+static void mul_matrix(psx_cpu *c, uint32_t pc, int into_second) {
     uint32_t a = c->r[4], b = c->r[5];
+    uint32_t out = into_second ? b : a;
     c->cycles += 149;
     for (int i = 0; i < 5; i++) gte_write_ctrl(c, i, psx_lw(c, a + (uint32_t)i * 4u, pc));
     gte_write_data(c, 0, psx_lhu(c, b, pc) | (psx_lw(c, b + 4u, pc) & 0xFFFF0000u));
@@ -216,14 +217,20 @@ void psx_libgte_mul_matrix(psx_cpu *c, uint32_t pc) {
     gte_write_data(c, 0, t0);
     gte_write_data(c, 1, t2);
     gte_command(c, 0x0486012u, pc);
-    psx_sw(c, a, (c20 << 16) | (c10 & 0xFFFFu), pc);
-    psx_sw(c, a + 12u, (c22 << 16) | (c12 & 0xFFFFu), pc);
+    psx_sw(c, out, (c20 << 16) | (c10 & 0xFFFFu), pc);
+    psx_sw(c, out + 12u, (c22 << 16) | (c12 & 0xFFFFu), pc);
     uint32_t c30 = gte_read_data(c, 9), c31 = gte_read_data(c, 10);
-    psx_sw(c, a + 4u, (c30 & 0xFFFFu) | (c11 << 16), pc);
-    psx_sw(c, a + 8u, (c31 << 16) | (c21 & 0xFFFFu), pc);
-    psx_sw(c, a + 16u, gte_read_data(c, 11), pc);
-    c->r[2] = a;
+    psx_sw(c, out + 4u, (c30 & 0xFFFFu) | (c11 << 16), pc);
+    psx_sw(c, out + 8u, (c31 << 16) | (c21 & 0xFFFFu), pc);
+    psx_sw(c, out + 16u, gte_read_data(c, 11), pc);
+    c->r[2] = out;
 }
+
+void psx_libgte_mul_matrix(psx_cpu *c, uint32_t pc) { mul_matrix(c, pc, 0); }
+
+/* The same composition with the product written over the second matrix
+ * instead, which is also the answer; the first matrix keeps its values. */
+void psx_libgte_mul_matrix_into_second(psx_cpu *c, uint32_t pc) { mul_matrix(c, pc, 1); }
 
 /* The geometry init: parks the return address in the layout's word, runs the
  * guest helper (the library's own set-up, still guest code), enables COP2 in
