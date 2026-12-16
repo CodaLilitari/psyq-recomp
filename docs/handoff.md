@@ -1,5 +1,16 @@
 # Handoff, December 2026
 
+## Pick up here (end of 15 December 2026)
+
+Andrei paused the work at about 22:00 Eastern. Everything is committed and pushed. The code is as of `0f5b522`; the commits after it add only these notes. *Special Forces* (OpenMKSF) runs 14,033 frames and stops at its own process scheduler, which needs host fibers. That is the next piece of work here:
+
+1. **`runtime/fiber.c`**: create, switch to and destroy a fiber, and find the main one. It uses `ucontext` on Linux and macOS (with the feature macros it needs) and Windows fibers (`ConvertThreadToFiber`, `CreateFiber`, `SwitchToFiber`), with a few hundred KB of stack each.
+2. **`psx_stop` inside a fiber.** It must not `longjmp` across stacks. Record the stop, switch to the main fiber, and leave the run from there; every switch back to the main fiber checks for a pending stop. Interrupts are fine as they are: the BIOS's `setjmp` and `longjmp` stay inside one fiber.
+3. **A test in `tests/test_runtime.py`**: two guest "processes" that call a sleep function and take turns, through native overrides that switch fibers, checked by what they leave in RAM.
+4. **The game's side** belongs in OpenMKSF (its `docs/third-run.md` and handoff have the scheduler, the process structure and the plan).
+
+The other open threads below follow. Also waiting: a Windows check of the device models, the controller port and the overlays. Its note is on Andrei's PC at `E:\OpenMKSF-work\HANDOFF-for-Vespera-2.md`, for Vespera, whenever Andrei says go.
+
 ## Why this repository exists
 
 On 15 December 2026 Andrei asked whether recomps existed of *Mortal Kombat Mythologies*, *Shaolin Monks* or *Special Forces*. *Mythologies* has one (MythologyKombat, on PSXRecomp), *Shaolin Monks* has two (OpenShao from the Xbox version, MKSM from the PlayStation 2 version), and *Special Forces* had none. He chose *Special Forces*, and asked for the same path as OpenDemolition: the same Git and project setup, "not a glorified emulation", and, if nobody has built a true replacement of the PlayStation libraries the way katana-recomp replaces the Dreamcast's, to start that too. Nobody has as an end state (see [prior-art.md](prior-art.md)), so this is it.
