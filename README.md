@@ -4,7 +4,7 @@ A clean-room toolkit for native PC ports of PlayStation games built with Sony's 
 
 **Status, 15 December 2026.** The disc reader, the survey tool, the recompiler and the runtime core are written and tested. The first game's executable recompiles to C and runs headless from its entry point through PSY-Q's start-up to its first wait on a device (the CD controller, in `CdInit`). No device models, interrupts or library replacements yet. [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
 
-**First project** · OpenMKSF, a native PC port of *Mortal Kombat: Special Forces* (PlayStation, USA). It uses this toolkit as a submodule.
+**First project** · [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF), a native PC port of *Mortal Kombat: Special Forces* (PlayStation, USA). It uses this toolkit as a submodule.
 
 ## Why
 
