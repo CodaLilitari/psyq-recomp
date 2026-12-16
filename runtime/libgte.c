@@ -870,6 +870,81 @@ void psx_libgte_subdiv_quad(psx_cpu *c, uint32_t pc) {
     subdiv_level(c, pc, c->r[7], c->r[6], c->r[31]);
 }
 
+/* The transform-and-subdivide entry: the four vectors at a0..a3 are
+ * copied (unaligned) into the work structure the fourth stack argument
+ * names, transformed by the layout's four-vertex entry with the screen
+ * points landing in the structures, and for a front face the depths
+ * follow through the layout's FIFO reader, the third stack argument and
+ * the word the first stack argument points to become the context's head
+ * pointer and context word, and the layout's subdivision emits from the
+ * packet cursor the second stack argument names. It answers the cursor,
+ * advanced past whatever was emitted (or as given, for a back face). */
+void psx_libgte_subdiv_transform(psx_cpu *c, uint32_t pc, const psx_libgte_subdiv_layout *l) {
+    uint32_t in[4] = {c->r[4], c->r[5], c->r[6], c->r[7]};
+    c->cycles += 170;
+    c->r[29] -= 80u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 64u, c->r[16], pc);
+    uint32_t work = psx_lw(c, sp + 108u, pc);
+    psx_sw(c, sp + 68u, c->r[17], pc);
+    uint32_t cursor = psx_lw(c, sp + 100u, pc);
+    psx_sw(c, sp + 76u, c->r[31], pc);
+    psx_sw(c, sp + 72u, c->r[18], pc);
+    int i;
+    for (i = 0; i < 4; i++)
+        psx_sw(c, work + 240u + 4u * (uint32_t)i, work + 24u + 24u * (uint32_t)i, pc);
+    for (i = 0; i < 4; i++) {
+        uint32_t dst = work + 24u + 24u * (uint32_t)i;
+        uint32_t w0 = psx_lwr(c, in[i], psx_lwl(c, in[i] + 3u, 0, pc), pc);
+        uint32_t w1 = psx_lwr(c, in[i] + 4u, psx_lwl(c, in[i] + 7u, 0, pc), pc);
+        psx_swl(c, dst + 3u, w0, pc);
+        psx_swr(c, dst, w0, pc);
+        psx_swl(c, dst + 7u, w1, pc);
+        psx_swr(c, dst + 4u, w1, pc);
+    }
+    c->r[4] = work + 24u;
+    c->r[5] = work + 48u;
+    c->r[6] = work + 72u;
+    c->r[7] = work + 96u;
+    psx_sw(c, sp + 16u, work + 40u, pc);
+    psx_sw(c, sp + 20u, work + 64u, pc);
+    psx_sw(c, sp + 24u, work + 88u, pc);
+    psx_sw(c, sp + 28u, work + 112u, pc);
+    psx_sw(c, sp + 32u, sp + 48u, pc);
+    psx_sw(c, sp + 36u, sp + 52u, pc);
+    psx_sw(c, sp + 40u, sp + 56u, pc);
+    psx_call(c, l->transform4, pc);
+    c->cycles += 2;
+    if ((int32_t)c->r[2] > 0) {
+        c->cycles += 4;
+        c->r[4] = work + 44u;
+        c->r[5] = work + 68u;
+        c->r[6] = work + 92u;
+        c->r[7] = work + 116u;
+        psx_call(c, l->store_depths, pc);
+        c->cycles += 33;
+        psx_sw(c, work + 20u, psx_lw(c, sp + 104u, pc), pc);
+        uint32_t src = psx_lw(c, sp + 96u, pc);
+        uint32_t w = psx_lwr(c, src, psx_lwl(c, src + 3u, 0, pc), pc);
+        psx_swl(c, work + 19u, w, pc);
+        psx_swr(c, work + 16u, w, pc);
+        c->r[4] = cursor;
+        c->r[5] = work;
+        c->r[6] = 0;
+        c->r[7] = work + 120u;
+        psx_call(c, l->subdiv, pc);
+        c->cycles += 1;
+        cursor = c->r[2];
+    }
+    c->cycles += 23;
+    c->r[2] = cursor;
+    c->r[31] = psx_lw(c, sp + 76u, pc);
+    c->r[18] = psx_lw(c, sp + 72u, pc);
+    c->r[17] = psx_lw(c, sp + 68u, pc);
+    c->r[16] = psx_lw(c, sp + 64u, pc);
+    c->r[29] += 80u;
+}
+
 /* The geometry init: parks the return address in the layout's word, runs the
  * guest helper (the library's own set-up, still guest code), enables COP2 in
  * the COP0 status register, and loads the default geometry state: ZSF3 341,

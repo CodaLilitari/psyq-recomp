@@ -718,6 +718,21 @@ void psx_libgte_subdiv_packet(psx_cpu *c, uint32_t pc);
  * frame. Answers the advanced packet cursor. */
 void psx_libgte_subdiv_quad(psx_cpu *c, uint32_t pc);
 
+/* The three entries the transform-and-subdivide wrapper runs, at their
+ * addresses in the game's library copy. */
+typedef struct psx_libgte_subdiv_layout {
+    uint32_t transform4;    /* the four-vertex transform entry */
+    uint32_t store_depths;  /* the depth FIFO reader */
+    uint32_t subdiv;        /* the quad subdivision */
+} psx_libgte_subdiv_layout;
+
+/* The wrapper: copies a0..a3's vectors into the work structure the
+ * fourth stack argument names, transforms them, and for a front face
+ * stores the depths, installs the third stack argument and the word the
+ * first points to in the context, and subdivides from the packet cursor
+ * the second names. Answers the advanced cursor. */
+void psx_libgte_subdiv_transform(psx_cpu *c, uint32_t pc, const psx_libgte_subdiv_layout *layout);
+
 /* libgte's matrix getter (matrix): GTE control registers 0..7 copied to
  * the structure (the rotation matrix's packed words, then the translation). */
 void psx_libgte_get_matrix(psx_cpu *c, uint32_t pc);

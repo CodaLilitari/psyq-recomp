@@ -2357,6 +2357,74 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x1F0), uword(0x60)), (DATA + 0x60, 0xDEADBEEF))
         self.assertEqual((uword(0x1F4), uword(0x64)), (DATA + 0x64, 0xDEADBEEF))
 
+    def test_native_libgte_subdiv_transform(self):
+        """The wrapper: four unaligned vectors are copied into the work
+        structure, transformed (screen points and depths into the
+        structures), and subdivided from the stack-given cursor at depth
+        1, answering it 96 bytes on with the same four packets as the
+        subdivision test; a back-facing order answers the cursor as
+        given and stores nothing."""
+        CTXW = 0x00C0FFEE
+        a = Asm(BASE)
+        a.label("pers4"); a.jr(RA); a.nop()                   # native (tests/harness.c)
+        a.label("depths"); a.jr(RA); a.nop()
+        a.label("subdiv"); a.jr(RA); a.nop()
+        a.label("wrap"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -48); a.sw(RA, 44, SP)
+        a.li(S0, DATA)
+        gte_set(a, {}, {0: 0x1000, 1: 0, 2: 0x1000, 3: 0, 4: 0x1000,
+                        5: 0, 6: 0, 7: 0, 24: 0, 25: 0, 26: 256, 27: 0, 28: 0, 30: 0})
+        a.li(T1, a.labels["pers4"]); a.sw(T1, 0x240, S0)
+        a.li(T1, a.labels["depths"]); a.sw(T1, 0x244, S0)
+        a.li(T1, a.labels["subdiv"]); a.sw(T1, 0x248, S0)
+        for i, (x, y) in enumerate(((0, 0), (16, 0), (0, 16), (16, 16))):
+            v = 0x301 + 12 * i                                # deliberately unaligned
+            for k, byte in enumerate((x, 0, y, 0, 0, 1)):    # x, y, z=256 as halfwords
+                a.li(T1, byte); a.sb(T1, v + k, S0)
+        a.li(T1, 1); a.sw(T1, 0x400, S0)
+        a.li(T1, 200); a.sw(T1, 0x404, S0); a.sw(T1, 0x408, S0)
+        a.li(T1, CTXW); a.sw(T1, 0x530, S0)
+        a.li(T1, DATA + 0x530); a.sw(T1, 16, SP)
+        a.li(T1, DATA + 0x520); a.sw(T1, 24, SP)
+        a.li(T1, DATA + 0x400); a.sw(T1, 28, SP)
+        a.li(T1, 0x00ABCDEF); a.sw(T1, 0x520, S0)
+        a.li(T1, DATA); a.sw(T1, 20, SP)
+        a.li(A0, DATA + 0x301); a.li(A1, DATA + 0x30D)
+        a.li(A2, DATA + 0x319); a.li(A3, DATA + 0x325)
+        a.jal("wrap"); a.nop(); a.sw(V0, 0x100, S0)
+        for j, off in enumerate((0x428, 0x42C, 0x470, 0x410, 0x414, 0x520)):
+            a.lw(T1, off, S0); a.nop(); a.sw(T1, 0x104 + 4 * j, S0)
+        a.li(T1, 0xDEADBEEF); a.sw(T1, 0x60, S0); a.sw(T1, 0x428, S0)
+        a.li(T1, DATA + 0x60); a.sw(T1, 20, SP)
+        a.li(A0, DATA + 0x301); a.li(A1, DATA + 0x319)   # middle vectors swapped
+        a.li(A2, DATA + 0x30D); a.li(A3, DATA + 0x325)
+        a.jal("wrap"); a.nop(); a.sw(V0, 0x11C, S0)
+        a.lw(T1, 0x428, S0); a.nop(); a.sw(T1, 0x120, S0)
+        a.lw(RA, 44, SP); a.jr(RA); a.addiu(SP, SP, 48)
+        stop, _, ram = self.run_program(
+            a, "main", "gtesubdivwrap",
+            overrides={"pers4": "harness_gte_rot_trans_pers4",
+                       "depths": "harness_gte_store_depths",
+                       "subdiv": "harness_gte_subdiv_quad",
+                       "wrap": "harness_gte_subdiv_transform"},
+            roots=["pers4", "depths", "subdiv"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        masked = lambda o: (DATA + o) & 0xFFFFFF  # noqa: E731
+        pkt = lambda old, w2, w3, w4, w5: (0x05000000 | old, CTXW, w2, w3, w4, w5)  # noqa: E731
+        leaf = (pkt(0x00ABCDEF, 0, 8, 0x80000, 0x80008)
+                + pkt(masked(0), 0x10, 0x80010, 8, 0x80008)
+                + pkt(masked(24), 0x100000, 0x80000, 0x100008, 0x80008)
+                + pkt(masked(48), 0x100010, 0x100008, 0x80010, 0x80008))
+        self.assertEqual(tuple(uword(4 * i) for i in range(24)), leaf)
+        self.assertEqual(uword(0x100), DATA + 96)
+        self.assertEqual((uword(0x104), uword(0x108), uword(0x10C)), (0, 256, 0x100010))
+        self.assertEqual((uword(0x110), uword(0x114), uword(0x118)),
+                         (CTXW, DATA + 0x520, masked(72)))
+        self.assertEqual((uword(0x11C), uword(0x60), uword(0x120)),
+                         (DATA + 0x60, 0xDEADBEEF, 0xDEADBEEF))
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0
