@@ -1,15 +1,15 @@
 /* psyq-recomp runtime: memory outside RAM's fast path, the I/O registers, and waits on them.
  *
- * No device is modelled here. An I/O register either holds what was written to it ("storage":
- * control and configuration registers, which read back on hardware too) or is a device's status
- * or data port, which reads 0 until the baseline's model for that device exists. Every access is
- * traced, and reading the same registers with the same values over and over is a wait.
- * Register names and addresses: psx-spx, "I/O Map".
+ * Registers of a modelled device go to its model (the `devices` table below). Any other I/O
+ * register either holds what was written to it ("storage": control and configuration registers,
+ * which read back on hardware too) or is a device's status or data port, which reads 0 until the
+ * baseline's model for that device exists. Every access is traced, and reading the same registers
+ * with the same values over and over is a wait. Register names and addresses: psx-spx, "I/O Map".
  */
 #include <stdlib.h>
 #include <string.h>
 
-#include "runtime.h"
+#include "devices.h"
 
 uint8_t psx_ram[PSX_RAM_SIZE];
 static uint8_t scratchpad[PSX_SCRATCH_SIZE];
@@ -111,6 +111,32 @@ static const io_register registers[] = {
     {0x1F802000, 0x1F803000, STORE, "expansion 2", "exp2"},
 };
 
+/* The baseline's device models (devices.h). Registers outside them keep the inert behaviour above. */
+static const psx_device devices[] = {
+    {0x1F801070, 0x1F801078, "irq", psx_irq_read, psx_irq_write},
+    {0x1F801080, 0x1F801100, "dma", psx_dma_read, psx_dma_write},
+    {0x1F801100, 0x1F801130, "timers", psx_timers_read, psx_timers_write},
+    {0x1F801800, 0x1F801804, "cdrom", psx_cdrom_read, psx_cdrom_write},
+    {0x1F801810, 0x1F801818, "gpu", psx_gpu_read, psx_gpu_write},
+    {0x1F801C00, 0x1F802000, "spu", psx_spu_read, psx_spu_write},
+};
+
+const psx_device *psx_device_at(uint32_t physical) {
+    for (size_t i = 0; i < sizeof devices / sizeof devices[0]; i++)
+        if (physical >= devices[i].start && physical < devices[i].end) return &devices[i];
+    return NULL;
+}
+
+void psx_devices_reset(void) {
+    psx_events_reset();
+    psx_i_stat = psx_i_mask = 0;
+    psx_timers_reset();
+    psx_gpu_reset();
+    psx_dma_reset();
+    psx_cdrom_reset();
+    psx_spu_reset();
+}
+
 static const io_register *find_register(uint32_t physical) {
     for (size_t i = 0; i < sizeof registers / sizeof registers[0]; i++)
         if (physical >= registers[i].start && physical < registers[i].end) return &registers[i];
@@ -182,7 +208,7 @@ static void write_bytes(uint8_t *p, uint32_t value, int size) { memcpy(p, &value
 
 /* ---- waits on registers ------------------------------------------------------------------------ */
 unsigned psx_waits_allowed;
-uint64_t psx_poll_threshold = 200000;
+uint64_t psx_poll_threshold = 2000000;
 static struct { uint32_t pc, physical, value; } poll_set[8];
 static unsigned poll_used;
 static uint64_t poll_reads, poll_generation_seen;
@@ -228,25 +254,30 @@ static const char *size_name(int size) { return size == 4 ? "32" : size == 2 ? "
 
 uint32_t psx_read_slow(psx_cpu *c, uint32_t address, int size, uint32_t pc) {
     c->pc = pc;
+    if (c->cycles >= psx_next_event) psx_events(c, pc);
     uint32_t physical = address & 0x1FFFFFFFu;
     if (address & (uint32_t)(size - 1))
         psx_stop(PSX_STOP_ERROR, pc, "misaligned %s-bit read at %08x", size_name(size), address);
     if (physical < 0x00800000u) {
         uint32_t offset = physical & (PSX_RAM_SIZE - 1);
         uint32_t value = read_bytes(psx_ram + offset, size);
-        psx_trace_event(pc, "kernel read%s [%08x] -> %08x", size_name(size), address, value);
+        if (offset < 0xE000u || offset >= 0xF000u)
+            psx_trace_event(pc, "kernel read%s [%08x] -> %08x", size_name(size), address, value);
         return value;
     }
     if (physical >= 0x1F800000u && physical < 0x1F800400u && address < 0xA0000000u)
         return read_bytes(scratchpad + (physical & 0x3FF), size);
     if (physical >= 0x1F801000u && physical < 0x1F803000u) {
         const io_register *r = find_register(physical);
-        uint32_t value = (r && r->kind == STORE) || !r ? read_bytes(io_bytes + (physical - 0x1F801000u), size) : 0;
-        if (r && r->kind == STATUS && physical == 0x1F801800u) value = io_bytes[0x800] & 3;   /* CD index bits */
+        const psx_device *d = psx_device_at(physical);
+        uint32_t value;
+        c->cycles += 2;
+        if (d) value = d->read(c, physical, size) & (size == 4 ? 0xFFFFFFFFu : size == 2 ? 0xFFFFu : 0xFFu);
+        else value = (r && r->kind == STORE) || !r ? read_bytes(io_bytes + (physical - 0x1F801000u), size) : 0;
         io_count *n = count_for(physical, pc);
         if (n) { n->reads++; n->last_read = value; }
-        psx_trace_event(pc, "read%s  %-8s %-26s [%08x] -> %08x", size_name(size), r ? r->group : "io",
-                        r ? r->name : "?", physical, value);
+        psx_trace_read_event(pc, "read%s  %-8s %-26s [%08x] -> %08x", size_name(size), r ? r->group : "io",
+                             r ? r->name : "?", physical, value);
         psx_io_read_seen(physical, value, size, pc);
         return value;
     }
@@ -265,6 +296,7 @@ uint32_t psx_read_slow(psx_cpu *c, uint32_t address, int size, uint32_t pc) {
 
 void psx_write_slow(psx_cpu *c, uint32_t address, uint32_t value, int size, uint32_t pc) {
     c->pc = pc;
+    if (c->cycles >= psx_next_event) psx_events(c, pc);
     uint32_t physical = address & 0x1FFFFFFFu;
     if (address & (uint32_t)(size - 1))
         psx_stop(PSX_STOP_ERROR, pc, "misaligned %s-bit write at %08x", size_name(size), address);
@@ -281,7 +313,7 @@ void psx_write_slow(psx_cpu *c, uint32_t address, uint32_t value, int size, uint
     if (physical < 0x00800000u) {
         uint32_t offset = physical & (PSX_RAM_SIZE - 1);
         write_bytes(psx_ram + offset, value, size);
-        if (offset < PSX_KERNEL_END)
+        if (offset < PSX_KERNEL_END && (offset < 0xE000u || offset >= 0xF000u))
             psx_trace_event(pc, "kernel write%s [%08x] <- %08x", size_name(size), address, value);
         return;
     }
@@ -291,12 +323,15 @@ void psx_write_slow(psx_cpu *c, uint32_t address, uint32_t value, int size, uint
     }
     if (physical >= 0x1F801000u && physical < 0x1F803000u) {
         const io_register *r = find_register(physical);
+        const psx_device *d = psx_device_at(physical);
+        c->cycles += 2;
         write_bytes(io_bytes + (physical - 0x1F801000u), value, size);
         io_count *n = count_for(physical, pc);
         if (n) { n->writes++; n->last_written = value; }
         psx_trace_event(pc, "write%s %-8s %-26s [%08x] <- %08x", size_name(size), r ? r->group : "io",
                         r ? r->name : "?", physical, value);
         io_progress++;
+        if (d) d->write(c, physical, value, size);
         return;
     }
     if (physical >= 0x1F000000u && physical < 0x1F800000u) {

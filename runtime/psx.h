@@ -16,9 +16,12 @@
 extern "C" {
 #endif
 
-#if defined(__GNUC__)
+#if defined(__GNUC__) || defined(__clang__)       /* clang for the MSVC target defines only __clang__ */
 #define PSX_NORETURN __attribute__((noreturn))
 #define PSX_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#elif defined(_MSC_VER)
+#define PSX_NORETURN __declspec(noreturn)
+#define PSX_UNLIKELY(x) (x)
 #else
 #define PSX_NORETURN
 #define PSX_UNLIKELY(x) (x)
@@ -37,7 +40,7 @@ typedef struct psx_cpu {
     uint32_t gte_data[32];
     uint32_t gte_ctrl[32];
     uint32_t pc;              /* the guest instruction that last entered the runtime, for logs */
-    uint64_t loops;           /* backward branches taken; the runtime checks for waits every so often */
+    uint64_t cycles;          /* virtual time in CPU cycles, estimated per basic block (recomp/mips/emit.py) */
 } psx_cpu;
 
 typedef void (*psx_func)(psx_cpu *c);
@@ -49,7 +52,7 @@ typedef struct psx_function {
 
 extern uint8_t psx_ram[PSX_RAM_SIZE];
 extern int psx_cache_isolated;      /* SR.IsC: stores go to the cache, not to memory */
-extern uint64_t psx_loop_check_at;  /* value of c->loops at which psx_loop_check runs next */
+extern uint64_t psx_next_event;     /* virtual time of the next device event or runtime check */
 
 /* Slow paths and services (runtime). */
 uint32_t psx_read_slow(psx_cpu *c, uint32_t address, int size, uint32_t pc);
@@ -60,7 +63,7 @@ PSX_NORETURN void psx_break(psx_cpu *c, uint32_t pc, uint32_t code);
 PSX_NORETURN void psx_overflow(psx_cpu *c, uint32_t pc);
 PSX_NORETURN void psx_invalid(psx_cpu *c, uint32_t pc, const char *why);
 PSX_NORETURN void psx_bad_jump(psx_cpu *c, uint32_t pc, uint32_t target);
-void psx_loop_check(psx_cpu *c, uint32_t pc);
+void psx_events(psx_cpu *c, uint32_t pc);     /* device events, interrupts, wait detection */
 uint32_t psx_mfc0(psx_cpu *c, int reg, uint32_t pc);
 void psx_mtc0(psx_cpu *c, int reg, uint32_t value, uint32_t pc);
 void psx_rfe(psx_cpu *c, uint32_t pc);
@@ -150,7 +153,8 @@ static inline void psx_divu(psx_cpu *c, uint32_t n, uint32_t d) {
     c->lo = n / d; c->hi = n % d;
 }
 
-#define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY(++(c)->loops >= psx_loop_check_at)) psx_loop_check((c), (pc)); } while (0)
+/* At every backward branch: run what is due (device events, interrupts, the wait detectors). */
+#define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY((c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
 
 #ifdef __cplusplus
 }

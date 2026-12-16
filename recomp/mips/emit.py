@@ -43,6 +43,24 @@ def reg(n: int, override: dict[int, str] | None = None) -> str:
     return f"c->r[{n}]"
 
 
+# Virtual time, in CPU cycles (psx-spx, "CPU Specifications" and "Memory Map"): instructions come from
+# the instruction cache at one a cycle; a load from main RAM costs about five, a store goes through the
+# write queue; MULT is 6 to 13 cycles, DIV 36; GTE commands 8 to 39 (psx-spx, "GTE Command Summary").
+# Scratchpad accesses are counted as RAM ones: the base register is not known when the code is emitted.
+def insn_cycles(insn: isa.Insn) -> int:
+    if insn.kind in (isa.LOAD, isa.GTE_MEM) and insn.op != "swc2":
+        return 5
+    if insn.kind == isa.STORE or insn.op == "swc2":
+        return 2
+    if insn.kind == isa.MULDIV:
+        return 9 if insn.op in ("mult", "multu") else 36
+    if insn.kind == isa.GTE_CMD:
+        return {0x01: 15, 0x30: 23, 0x12: 8, 0x06: 8, 0x2D: 5, 0x2E: 6, 0x13: 19, 0x16: 44, 0x1B: 17, 0x3F: 39,
+                0x1E: 14, 0x20: 30, 0x28: 5, 0x0C: 6, 0x3D: 5, 0x3E: 5, 0x10: 8, 0x2A: 17, 0x11: 8, 0x14: 13,
+                0x1C: 11, 0x29: 8}.get(insn.imm & 0x3F, 10)
+    return 1
+
+
 def imm32(value: int) -> str:
     return f"0x{value & 0xFFFFFFFF:08X}u"
 
@@ -306,9 +324,9 @@ class FunctionEmitter:
         branch_at = {a for a in body if image.insn(a).has_delay_slot}
         slot_of = {a + 4: a for a in branch_at}
         need: set[int] = set(self.labels)
-        # Units: (address, C lines, successor or None). Delay slots go with their branch; a delay slot that
-        # is also a branch target gets a unit of its own as well.
-        units: list[tuple[int, list[str], int | None]] = []
+        # Units: (address, C lines, successor or None, cycles, ends a block). Delay slots go with their
+        # branch; a delay slot that is also a branch target gets a unit of its own as well.
+        units: list[tuple[int, list[str], int | None, int, bool]] = []
         consumed: set[int] = set()
         i = 0
         while i < len(body):
@@ -317,7 +335,7 @@ class FunctionEmitter:
             if a in slot_of:
                 if a in self.labels:
                     lines = ([self.comment(insn) + " /* delay slot, entered directly */"] if self.options.comments else [])
-                    units.append((a, lines + self.simple(insn), a + 4))
+                    units.append((a, lines + self.simple(insn), a + 4, insn_cycles(insn), False))
                 else:
                     consumed.add(a)
                 i += 1
@@ -329,7 +347,7 @@ class FunctionEmitter:
                     lines += [self.comment(insn), self.comment(slot) + " /* delay slot */"]
                 lines += self.control(insn, slot)
                 falls = not (insn.ends_block or insn.kind == isa.JR)
-                units.append((a, lines, a + 8 if falls else None))
+                units.append((a, lines, a + 8 if falls else None, insn_cycles(insn) + insn_cycles(slot), True))
                 i += 1
                 continue
             hazard = func.load_hazards.get(a)
@@ -349,7 +367,8 @@ class FunctionEmitter:
                     lines += self.control(nxt, slot, (register, temp))
                     falls = not (nxt.ends_block or nxt.kind == isa.JR)
                     consumed.add(a + 4)
-                    units.append((a, lines, a + 12 if falls else None))
+                    units.append((a, lines, a + 12 if falls else None,
+                                  insn_cycles(insn) + insn_cycles(nxt) + insn_cycles(slot), True))
                     i += 2
                     continue
                 if self.options.comments:
@@ -358,16 +377,17 @@ class FunctionEmitter:
                 if register not in nxt.writes:
                     lines.append(f"c->r[{register}] = {temp};")
                 consumed.add(a + 4)
-                units.append((a, lines, a + 8))
+                units.append((a, lines, a + 8, insn_cycles(insn) + insn_cycles(nxt), False))
                 i += 2
                 continue
             if hazard:
                 self.notes.append(f"{a:#010x}: load delay slot across a branch ({hazard}); emitted in program order")
             lines += self.simple(insn)
-            units.append((a, lines, None if insn.kind == isa.BREAK else a + 4))
+            stops = insn.kind == isa.BREAK
+            units.append((a, lines, None if stops else a + 4, insn_cycles(insn), stops))
             i += 1
         # Successors that are not the next unit need an explicit jump; work them out, then print.
-        for n, (a, lines, succ) in enumerate(units):
+        for n, (a, lines, succ, _, _) in enumerate(units):
             following = units[n + 1][0] if n + 1 < len(units) else None
             if succ is not None and succ != following:
                 if succ in consumed:
@@ -375,15 +395,26 @@ class FunctionEmitter:
                 lines.append(self.continuation(succ, need))
         if units and units[0][0] != entry:
             need.add(entry)
-        unit_starts = {a for a, _, _ in units}
+        unit_starts = {a for a, *_ in units}
         for target in need:
             if target not in unit_starts:
                 raise ValueError(f"{entry:#010x}: label {target:#010x} has no unit")
+        # Virtual time: each basic block adds its cycles as it starts.
+        block_start = [n == 0 or units[n][0] in need or units[n - 1][4] for n in range(len(units))]
+        for n in range(len(units)):
+            if not block_start[n]:
+                continue
+            count = units[n][3]
+            m = n + 1
+            while m < len(units) and not block_start[m]:
+                count += units[m][3]
+                m += 1
+            units[n][1].insert(0, f"c->cycles += {count};")
         out = io.StringIO()
         out.write(header)
         if units and units[0][0] != entry:
             out.write(f"    goto {label(entry)};\n")
-        for a, lines, _ in units:
+        for a, lines, *_ in units:
             if a in need:
                 out.write(f"{label(a)}:;\n")
             for text in lines:

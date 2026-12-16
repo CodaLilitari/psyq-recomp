@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "runtime.h"
+#include "devices.h"
 
 extern const psx_function recomp_functions[];
 extern const unsigned recomp_function_count;
@@ -33,17 +33,22 @@ int main(int argc, char **argv) {
 
     psx_register_functions(recomp_functions, recomp_function_count);
     psx_poll_threshold = UINT64_MAX;
+    if (getenv("HARNESS_TRACE")) psx_trace = fopen(getenv("HARNESS_TRACE"), "w");
     for (int e = 6; e < argc; e++) {
         uint32_t entry = (uint32_t)strtoul(argv[e], NULL, 0);
         static psx_cpu cpu;
         psx_cpu *c = &cpu;
         psx_memory_reset();
         memcpy(psx_ram + (base & (PSX_RAM_SIZE - 1)), image, size);
+        psx_devices_reset();
         memset(c, 0, sizeof *c);
         memcpy(c->r, regs, sizeof regs);
         psx_bios_init(c);
         psx_stop_kind stop = psx_run_from(c, entry);
         printf("%08x %d %08x\n", entry, (int)stop, stop == PSX_STOP_EXIT ? 0 : psx_last_run.stop_pc);
+        if (getenv("HARNESS_VERBOSE")) fprintf(stderr, "%08x: %s (%llu cycles, %llu frames)\n", entry,
+                                               psx_last_run.message, (unsigned long long)c->cycles,
+                                               (unsigned long long)psx_frames);
         for (int i = 0; i < 32; i++) printf("%08x ", c->r[i]);
         printf("%08x %08x\n", c->hi, c->lo);
         for (uint32_t i = 0; i < length; i++) printf("%02x", psx_ram[(window + i) & (PSX_RAM_SIZE - 1)]);

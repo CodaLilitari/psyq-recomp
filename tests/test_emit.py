@@ -1,6 +1,6 @@
 """The generated C, compiled and run, against tests/mips_ref.py: directed cases and random code.
 
-Needs gcc; skipped without it. Each case runs from the same registers and RAM in both, and the
+Needs a C11 compiler (gcc, clang, or $CC; see tests/cc.py); skipped without one. Each case runs from the same registers and RAM in both, and the
 registers, HI/LO, a window of RAM and how the run ended must match.
 """
 import random
@@ -19,12 +19,13 @@ sys.path.insert(0, str(HERE))
 from asm import (A0, A1, A2, A3, AT, GP, K0, K1, RA, S0, S1, S2, S3, S4, S5, S6, S7, SP, T0, T1, T2,  # noqa: E402
                  T3, T4, T5, T6, T7, T8, T9, V0, V1, ZERO, Asm)
 import mips_ref  # noqa: E402
+from cc import CC, EXE, EXTRA_FLAGS  # noqa: E402
 from recomp.mips import analysis, emit  # noqa: E402
 
 BASE = 0x80010000
 DATA = 0x80100000          # RAM window compared after each run; k1 points into it
 WINDOW = 0x200
-RUNTIME = ["cpu.c", "memory.c", "bios.c", "gte.c"]
+RUNTIME = ["cpu.c", "memory.c", "bios.c", "gte.c", "time.c", "irq.c", "timers.c", "gpu.c", "dma.c", "cdrom.c", "spu.c"]
 STOP_EXIT, STOP_ERROR = 5, 4
 
 START_REGS = [0] * 32
@@ -46,22 +47,19 @@ def data_words(seed: int) -> bytes:
     return bytes(rng.randrange(256) for _ in range(WINDOW))
 
 
-@unittest.skipUnless(shutil.which("gcc"), "needs gcc")
+@unittest.skipUnless(CC, "needs a C11 compiler: gcc, clang, or $CC")
 class Emitted(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="psyq-recomp-test-"))
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
         cls.objects = []
         for name in RUNTIME + ["harness"]:
             source = ROOT / "runtime" / name if name != "harness" else HERE / "harness.c"
             obj = cls.tmp / (Path(name).stem + ".o")
-            subprocess.run(["gcc", "-std=c11", "-O1", "-fwrapv", "-fno-strict-aliasing", "-I", str(ROOT / "runtime"),
-                            "-c", str(source), "-o", str(obj)], check=True)
+            subprocess.run([CC, "-std=c11", "-O1", "-fwrapv", "-fno-strict-aliasing", *EXTRA_FLAGS,
+                            "-I", str(ROOT / "runtime"), "-c", str(source), "-o", str(obj)], check=True)
             cls.objects.append(obj)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def compare(self, a: Asm, entries: list[str], seed: int = 1, name: str = "case"):
         """Recompile `a`, run each entry in C and in the reference, and compare."""
@@ -78,9 +76,10 @@ class Emitted(unittest.TestCase):
             (work / file_name).write_text(text)
             if file_name.endswith(".c"):
                 sources.append(str(work / file_name))
-        binary = work / "run"
-        subprocess.run(["gcc", "-std=c11", "-O1", "-fwrapv", "-fno-strict-aliasing", "-w", "-I", str(ROOT / "runtime"),
-                        "-I", str(work), *sources, *map(str, self.objects), "-o", str(binary)], check=True)
+        binary = work / ("run" + EXE)
+        subprocess.run([CC, "-std=c11", "-O1", "-fwrapv", "-fno-strict-aliasing", "-w", *EXTRA_FLAGS,
+                        "-I", str(ROOT / "runtime"), "-I", str(work), *sources, *map(str, self.objects),
+                        "-o", str(binary)], check=True)
         (work / "image.bin").write_bytes(image_bytes)
         (work / "regs.txt").write_text(" ".join(f"{v:08x}" for v in START_REGS))
         out = subprocess.run([str(binary), str(work / "image.bin"), hex(BASE), str(work / "regs.txt"), hex(DATA),

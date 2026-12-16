@@ -9,7 +9,6 @@
 #include <execinfo.h>
 #endif
 
-uint64_t psx_loop_check_at = 1u << 22;
 FILE *psx_trace;
 psx_run psx_last_run;
 
@@ -30,6 +29,7 @@ static unsigned recent_next;
 static uint64_t progress_generation;
 
 void psx_note_progress(void) { progress_generation++; }
+uint64_t psx_progress_generation(void) { return progress_generation; }
 
 static const char *back(unsigned k) { return ring[(ring_count - k) % RING]; }   /* k = 1: the latest */
 
@@ -62,13 +62,12 @@ static uint32_t line_hash(const char *s) {
     return h;
 }
 
-void psx_trace_event(uint32_t pc, const char *fmt, ...) {
+int psx_trace_reads;
+
+static void trace_line(int write, uint32_t pc, const char *fmt, va_list ap) {
     char line[LINE];
     int n = snprintf(line, sizeof line, "%08x ", pc);
-    va_list ap;
-    va_start(ap, fmt);
     vsnprintf(line + n, sizeof line - (size_t)n, fmt, ap);
-    va_end(ap);
     uint32_t h = line_hash(line);
     unsigned i;
     for (i = 0; i < sizeof recent / sizeof recent[0]; i++)
@@ -77,7 +76,7 @@ void psx_trace_event(uint32_t pc, const char *fmt, ...) {
         recent[recent_next++ % (sizeof recent / sizeof recent[0])] = h;
         progress_generation++;
     }
-    if (!psx_trace) return;
+    if (!psx_trace || !write) return;
     if (cycle_length) {
         if (strcmp(line, back(cycle_length)) == 0) { push(line); cycle_suppressed++; return; }
         end_cycle();
@@ -96,6 +95,20 @@ void psx_trace_event(uint32_t pc, const char *fmt, ...) {
     }
     fprintf(psx_trace, "%s\n", line);
     push(line);
+}
+
+void psx_trace_event(uint32_t pc, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    trace_line(1, pc, fmt, ap);
+    va_end(ap);
+}
+
+void psx_trace_read_event(uint32_t pc, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    trace_line(psx_trace_reads, pc, fmt, ap);
+    va_end(ap);
 }
 
 /* ---- stopping --------------------------------------------------------------------------------- */
@@ -279,7 +292,10 @@ void psx_mtc0(psx_cpu *c, int reg, uint32_t value, uint32_t pc) {
     }
     if (reg == COP0_PRID || reg == COP0_BADVADDR || reg == COP0_EPC) return;
     c->cop0[reg] = value;
-    if (reg == COP0_SR) psx_cache_isolated = (value >> 16) & 1;
+    if (reg == COP0_SR) {
+        psx_cache_isolated = (value >> 16) & 1;
+        psx_next_event = 0;            /* interrupts may have been enabled: look at once */
+    }
 }
 
 void psx_rfe(psx_cpu *c, uint32_t pc) {
@@ -297,40 +313,19 @@ void psx_syscall(psx_cpu *c, uint32_t pc) {
     case 0:
         psx_trace_event(pc, "syscall NoFunction()");
         return;
+    /* The BIOS clears or sets SR bits 2 and 10 inside the SYSCALL exception, where bit 2 holds the caller's
+     * IEc until RFE moves it back; from the caller's side that is IEc (bit 0) and IM2 (bit 10). */
     case 1:
-        c->r[2] = (sr & 0x404u) == 0x404u;
-        c->cop0[COP0_SR] = sr & ~0x404u;
+        c->r[2] = (sr & 0x401u) == 0x401u;
+        c->cop0[COP0_SR] = sr & ~0x401u;
         psx_trace_event(pc, "syscall EnterCriticalSection() -> %u", c->r[2]);
         return;
     case 2:
-        c->cop0[COP0_SR] = sr | 0x404u;
+        c->cop0[COP0_SR] = sr | 0x401u;
         psx_trace_event(pc, "syscall ExitCriticalSection()");
+        psx_next_event = 0;            /* a pending interrupt is taken at the next check */
         return;
     default:
         psx_stop(PSX_STOP_MISSING, pc, "syscall %u (a1=%08x) is not answered yet", function, c->r[5]);
-    }
-}
-
-/* ---- loops: wait detection without I/O -------------------------------------------------------- */
-uint64_t psx_loop_budget;
-static uint64_t checked_generation;
-static uint32_t spin_pc;
-static unsigned spin_checks;
-
-void psx_loop_check(psx_cpu *c, uint32_t pc) {
-    psx_loop_check_at = c->loops + (1u << 22);
-    if (psx_loop_budget && c->loops >= psx_loop_budget)
-        psx_stop(PSX_STOP_BUDGET, pc, "%llu backward branches", (unsigned long long)c->loops);
-    spin_pc = pc;
-    if (progress_generation != checked_generation) {
-        checked_generation = progress_generation;
-        spin_checks = 0;
-        return;
-    }
-    if (++spin_checks >= 8) {
-        spin_checks = 0;
-        psx_stop(PSX_STOP_SPIN, pc, "about %u million backward branches with nothing new: no new I/O access, BIOS "
-                 "call or COP0 change (last loop at %08x, function %08x; a long computation would look the same)",
-                 8u * 4u, spin_pc, psx_function_owner(spin_pc));
     }
 }

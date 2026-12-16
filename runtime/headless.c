@@ -1,16 +1,18 @@
-/* psyq-recomp runtime: run a recompiled PS-X EXE with no window, no sound and no devices.
+/* psyq-recomp runtime: run a recompiled PS-X EXE with no window and no sound.
  *
- *     headless GAME.EXE [--trace FILE] [--report FILE] [--stack ADDR] [--waits N] [--budget N]
+ *     headless GAME.EXE [--disc GAME.BIN] [--trace FILE] [--trace-reads] [--report FILE] [--stack ADDR]
+ *                       [--waits N] [--frames N] [--budget CYCLES]
  *
  * Loads the executable's text into RAM as the BIOS's Exec would (psx-spx, "Executable Files"),
- * sets the registers, and calls the entry point's recompiled function. The run stops at the first
- * wait on a device (or after --waits more), at a BIOS function or GTE command not written yet, at
- * an error, or when the program ends; the report says which, and where.
+ * sets the registers, and calls the entry point's recompiled function, over the baseline's device
+ * models (devices.h). The run stops at the first wait on something not modelled (or after --waits
+ * more), at a BIOS function or GTE command not written yet, at an error, after --frames frames, or
+ * when the program ends; the report says which, and where.
  */
 #include <stdlib.h>
 #include <string.h>
 
-#include "runtime.h"
+#include "devices.h"
 
 extern const psx_function recomp_functions[];
 extern const unsigned recomp_function_count;
@@ -18,12 +20,13 @@ extern const unsigned recomp_function_count;
 static uint32_t number(const char *text) { return (uint32_t)strtoul(text, NULL, 0); }
 
 static int usage(void) {
-    fprintf(stderr, "usage: headless GAME.EXE [--trace FILE] [--report FILE] [--stack ADDR] [--waits N] [--budget N]\n");
+    fprintf(stderr, "usage: headless GAME.EXE [--disc GAME.BIN] [--trace FILE] [--trace-reads] [--report FILE] "
+                    "[--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
     return 2;
 }
 
 int main(int argc, char **argv) {
-    const char *exe = NULL, *trace = NULL, *report = NULL;
+    const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL;
     uint32_t stack = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace = argv[++i];
@@ -31,6 +34,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--stack") && i + 1 < argc) stack = number(argv[++i]);
         else if (!strcmp(argv[i], "--waits") && i + 1 < argc) psx_waits_allowed = number(argv[++i]);
         else if (!strcmp(argv[i], "--budget") && i + 1 < argc) psx_loop_budget = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) psx_frame_budget = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--disc") && i + 1 < argc) disc = argv[++i];
+        else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
         else exe = argv[i];
     }
@@ -56,6 +62,8 @@ int main(int argc, char **argv) {
     }
     fclose(f);
     if (b_addr && b_size) memset(psx_ram + (b_addr & (PSX_RAM_SIZE - 1)), 0, b_size);
+    psx_devices_reset();
+    if (disc && psx_cdrom_open(disc)) { perror(disc); return 1; }
 
     if (trace) {
         psx_trace = fopen(trace, "w");
@@ -73,8 +81,8 @@ int main(int argc, char **argv) {
     psx_register_functions(recomp_functions, recomp_function_count);
     psx_bios_init(c);
     psx_game_init(c);
-    psx_trace_event(0, "start: %s entry %08x, text %08x+%x, gp %08x, sp %08x, SR %08x, %u functions", exe, pc0, t_addr,
-                    t_size, gp0, stack, c->cop0[COP0_SR], recomp_function_count);
+    psx_trace_event(0, "start: %s entry %08x, text %08x+%x, gp %08x, sp %08x, SR %08x, %u functions, disc %s", exe,
+                    pc0, t_addr, t_size, gp0, stack, c->cop0[COP0_SR], recomp_function_count, disc ? disc : "none");
 
     psx_stop_kind stop = psx_run_from(c, pc0);
 
@@ -83,11 +91,14 @@ int main(int argc, char **argv) {
     fprintf(out, "stop: %s at %08x (function %08x)\n  %s\n", psx_stop_name(stop), psx_last_run.stop_pc,
             psx_function_owner(psx_last_run.stop_pc), psx_last_run.message);
     if (psx_last_run.chain[0]) fprintf(out, "  called from: %s\n", psx_last_run.chain);
-    fprintf(out, "backward branches: %llu\n", (unsigned long long)c->loops);
+    fprintf(out, "virtual time: %llu cycles, %llu frames\n", (unsigned long long)c->cycles,
+            (unsigned long long)psx_frames);
     fprintf(out, "registers:");
     for (int i = 0; i < 32; i++) fprintf(out, "%s r%-2d=%08x", i % 8 ? "" : "\n ", i, c->r[i]);
     fprintf(out, "\n  hi=%08x lo=%08x SR=%08x\n", c->hi, c->lo, c->cop0[COP0_SR]);
     psx_bios_report(out);
+    psx_gpu_report(out);
+    psx_cdrom_report(out);
     psx_memory_report(out);
     if (out != stdout) {
         fclose(out);

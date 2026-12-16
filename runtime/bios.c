@@ -5,13 +5,18 @@
  * function a game uses is written from psx-spx's description, and every call is traced with its
  * arguments and result. A function not written yet stops the run and says which one it was.
  *
- * Kernel state (events, the heap, interrupt chains) is kept natively. Nothing is delivered from
- * devices yet: there are no device models, so no interrupts and no events from hardware.
+ * Kernel state (events, the heap, interrupt chains) is kept natively. Interrupts are handled the
+ * way psx-spx describes the BIOS's exception handler: the functions queued with SysEnqIntRP run,
+ * priority 0 first, then the custom exit set with SetCustomExitFromException is taken like a
+ * longjmp, and ReturnFromException goes back to the interrupted code. Of the BIOS's own interrupt
+ * handlers, the root counters' is here (it acknowledges timer and vblank interrupts and delivers
+ * their events); the pad and memory-card handlers are not.
  */
+#include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "runtime.h"
+#include "devices.h"
 
 /* ---- names, for the trace ------------------------------------------------------------------- */
 typedef struct bios_name { char table; uint8_t number; const char *name; } bios_name;
@@ -64,7 +69,10 @@ static const char *bios_function_name(char table, uint32_t number) {
 /* ---- call counts --------------------------------------------------------------------------- */
 static uint64_t call_counts[3][256];
 
+static uint64_t interrupts_taken;
+
 void psx_bios_report(FILE *out) {
+    fprintf(out, "interrupts taken: %llu\n", (unsigned long long)interrupts_taken);
     fprintf(out, "BIOS calls:\n");
     for (int t = 0; t < 3; t++)
         for (int n = 0; n < 256; n++)
@@ -81,6 +89,7 @@ static uint32_t arg(psx_cpu *c, int index) {
     return v;
 }
 
+static uint32_t read32(uint32_t address) { uint32_t v; psx_guest_read(address, &v, 4); return v; }
 static void write32(uint32_t address, uint32_t v) { psx_guest_write(address, &v, 4); }
 static uint8_t read8(uint32_t address) { uint8_t v; psx_guest_read(address, &v, 1); return v; }
 static void write8(uint32_t address, uint8_t v) { psx_guest_write(address, &v, 1); }
@@ -199,7 +208,7 @@ static int heap_free(uint32_t address) {
 
 /* ---- events (psx-spx, "BIOS Event Functions") ------------------------------------------------- */
 enum { EV_FREE = 0x0000, EV_DISABLED = 0x1000, EV_BUSY = 0x2000, EV_READY = 0x4000 };
-enum { EV_MODE_CALLBACK = 0x2000, EV_MODE_FLAG = 0x1000 };
+enum { EV_MODE_CALLBACK = 0x1000, EV_MODE_FLAG = 0x2000 };   /* EvMdINTR: call func; EvMdNOINTR: mark ready */
 typedef struct event { uint32_t cls, spec, mode, func, status; } event;
 static event events[64];
 
@@ -231,6 +240,113 @@ static uint32_t custom_exit;
 static uint32_t clear_pad = 1, clear_rcnt[4] = {1, 1, 1, 1};
 static uint32_t rand_state = 1;
 static uint32_t pad_buffers[4];
+
+/* ---- the function tables in kernel RAM ------------------------------------------------------- */
+/* The BIOS keeps its A, B and C tables in RAM (psx-spx: GetB0Table returns 874h, GetC0Table 674h; the
+ * A table is at 200h). Some library code reads them, to call an entry directly or to check the BIOS's
+ * code before patching it. Here each entry points at a trap address in kernel RAM (8000h + 400h * table
+ * + 4 * n): calling it calls the function natively, and reading it finds zeros, so patches that check
+ * the BIOS's code first leave it alone. */
+enum { A0_TABLE = 0x200, B0_TABLE = 0x874, C0_TABLE = 0x674, TRAPS = 0x8000 };
+static const unsigned table_sizes[3] = {0xC0, 0x60, 0x20};
+
+static void trap(psx_cpu *c, uint32_t address, uint32_t pc) {
+    uint32_t offset = (address & 0x1FFFFFFFu) - TRAPS;
+    psx_bios_call(c, (char)('A' + offset / 0x400), (offset % 0x400) / 4, pc);
+}
+
+static void install_tables(void) {
+    static const uint32_t bases[3] = {A0_TABLE, B0_TABLE, C0_TABLE};
+    for (unsigned t = 0; t < 3; t++)
+        for (unsigned n = 0; n < table_sizes[t]; n++) {
+            uint32_t entry = TRAPS + 0x400 * t + 4 * n;
+            psx_guest_write(bases[t] + 4 * n, &entry, 4);
+            psx_register_native(entry, trap);
+        }
+}
+
+/* ---- interrupts, as the BIOS's exception handler takes them ----------------------------------- */
+enum { EXCEPTION_STACK = 0x8000EFF0u };     /* the HLE kernel's own stack for chain functions */
+static int in_exception;
+static jmp_buf exception_jump;
+static psx_cpu interrupted;
+
+int psx_bios_in_exception(void) { return in_exception; }
+
+static void return_from_exception(psx_cpu *c, uint32_t pc) {
+    if (!in_exception) psx_stop(PSX_STOP_ERROR, pc, "ReturnFromException with no exception in progress");
+    (void)c;
+    longjmp(exception_jump, 1);
+}
+
+/* The BIOS's own handler for the root counters (C(00h) EnqueueTimerAndVblankIrqs, psx-spx): for
+ * timers 0-2 and the vblank (counter 3) it acknowledges the interrupt unless ChangeClearRCnt said not
+ * to, and delivers the counter's event (class F2000000h + n, spec 0002h, EvSpINT). */
+static void root_counters(psx_cpu *c, uint32_t pc) {
+    static const unsigned bits[4] = {IRQ_TIMER0, IRQ_TIMER1, IRQ_TIMER2, IRQ_VBLANK};
+    for (unsigned n = 0; n < 4; n++) {
+        uint32_t bit = 1u << bits[n];
+        if (!(psx_i_stat & psx_i_mask & bit)) continue;
+        if (clear_rcnt[n]) psx_i_stat &= ~bit;
+        c->r[29] = EXCEPTION_STACK;
+        deliver_event(c, 0xF2000000u + n, 0x0002u, pc);
+    }
+}
+
+void psx_bios_interrupt(psx_cpu *c, uint32_t pc) {
+    in_exception = 1;
+    interrupts_taken++;
+    interrupted = *c;
+    uint32_t sr = c->cop0[COP0_SR];
+    c->cop0[COP0_EPC] = pc;
+    c->cop0[COP0_CAUSE] = (c->cop0[COP0_CAUSE] & ~0x7Cu) | 0x400u;          /* ExcCode 0: interrupt */
+    c->cop0[COP0_SR] = (sr & ~0x3Fu) | ((sr << 2) & 0x3Cu);                 /* push KU/IE: interrupts off */
+    char names[64] = "";
+    uint32_t pending = psx_i_stat & psx_i_mask;
+    for (unsigned bit = 0; bit < 11; bit++)
+        if (pending & (1u << bit)) snprintf(names + strlen(names), sizeof names - strlen(names), "%s%s",
+                                            names[0] ? "+" : "", psx_irq_name(bit));
+    psx_trace_event(pc, "interrupt: %s (I_STAT %03x, I_MASK %03x)", names, psx_i_stat, psx_i_mask);
+    if (setjmp(exception_jump) == 0) {
+        root_counters(c, pc);
+        for (unsigned priority = 0; priority < 4; priority++) {
+            for (unsigned i = 0; i < chain_used[priority]; i++) {
+                uint32_t entry = chains[priority][i];
+                uint32_t second = read32(entry + 4), first = read32(entry + 8);
+                if (!first) continue;
+                c->r[29] = EXCEPTION_STACK;
+                psx_call(c, first, pc);
+                if (c->r[2] && second) {
+                    c->r[4] = c->r[2];
+                    c->r[29] = EXCEPTION_STACK;
+                    psx_call(c, second, pc);
+                }
+            }
+        }
+        if (custom_exit) {
+            /* Like longjmp to the SaveState buffer: ra, sp, fp, s0-s7, gp, and setjmp returns 1. */
+            c->r[31] = read32(custom_exit);
+            c->r[29] = read32(custom_exit + 4);
+            c->r[30] = read32(custom_exit + 8);
+            for (int i = 0; i < 8; i++) c->r[16 + i] = read32(custom_exit + 12 + 4u * (uint32_t)i);
+            c->r[28] = read32(custom_exit + 44);
+            c->r[2] = 1;
+            psx_call(c, c->r[31], pc);
+        }
+    }
+    /* ReturnFromException: the interrupted code's registers and SR back; virtual time and the GTE
+     * stay as they are now (the BIOS does not save the GTE either). */
+    uint64_t cycles = c->cycles;
+    uint32_t gte_data[32], gte_ctrl[32];
+    memcpy(gte_data, c->gte_data, sizeof gte_data);
+    memcpy(gte_ctrl, c->gte_ctrl, sizeof gte_ctrl);
+    *c = interrupted;
+    c->cycles = cycles;
+    memcpy(c->gte_data, gte_data, sizeof gte_data);
+    memcpy(c->gte_ctrl, gte_ctrl, sizeof gte_ctrl);
+    in_exception = 0;
+    if (psx_i_stat & psx_i_mask) psx_next_event = 0;    /* still pending: taken again at the next check */
+}
 
 /* ---- the call ------------------------------------------------------------------------------- */
 static void missing(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
@@ -375,8 +491,7 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             RET(2);
             break;
         case 0x13: case 0x14: RET(1); break;   /* StartPad, StopPad: the BIOS reads pads in its vblank handler */
-        case 0x17:
-            psx_stop(PSX_STOP_ERROR, pc, "ReturnFromException outside an exception: no interrupts are delivered yet");
+        case 0x17: return_from_exception(c, pc); break;
         case 0x18: custom_exit = 0; break;     /* SetDefaultExitFromException */
         case 0x19: custom_exit = a0; break;    /* SetCustomExitFromException(addr) */
         case 0x20: { /* UnDeliverEvent(class, spec) */
@@ -404,6 +519,8 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         case 0x45: RET(0); break;              /* FileDelete */
         case 0x4A: case 0x4B: case 0x4C: break;   /* InitCard, StartCard, StopCard */
         case 0x50: break;                      /* allow_new_card */
+        case 0x56: RET(C0_TABLE); break;       /* GetC0Table */
+        case 0x57: RET(B0_TABLE); break;       /* GetB0Table */
         case 0x5B: { uint32_t old = clear_pad; clear_pad = a0; RET(old); break; }   /* ChangeClearPad */
         default:
             missing(c, table, number, pc);
@@ -454,6 +571,8 @@ void psx_bios_init(psx_cpu *c) {
     memset(chains, 0, sizeof chains);
     memset(chain_used, 0, sizeof chain_used);
     memset(call_counts, 0, sizeof call_counts);
+    in_exception = 0;
+    interrupts_taken = 0;
     heap_blocks = 0;
     custom_exit = 0;
     rand_state = 1;
@@ -461,4 +580,5 @@ void psx_bios_init(psx_cpu *c) {
     psx_register_native(0xA0, vector);
     psx_register_native(0xB0, vector);
     psx_register_native(0xC0, vector);
+    install_tables();
 }

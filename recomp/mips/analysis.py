@@ -313,6 +313,33 @@ def pointer_roots(image: Image, code: set[int], skip: set[int] | None = None) ->
     return roots
 
 
+def address_roots(image: Image, code: set[int], known: set[int]) -> set[int]:
+    """Function addresses built in code with `lui` + `addiu`/`ori` (a callback being installed), where the
+    target starts like a function: a prologue, or right after a `jr ra` and its delay slot."""
+    roots = set()
+    for pc in sorted(code):
+        insn = image.insn(pc)
+        if insn is None or insn.op != "lui" or not insn.rt:
+            continue
+        for at in range(pc + 4, pc + 36, 4):
+            follow = image.insn(at)
+            if follow is None or at not in code or follow.kind in (isa.JR, isa.JUMP):
+                break
+            if follow.op in ("addiu", "ori") and follow.rs == insn.rt:
+                low = follow.imm if follow.op == "addiu" else follow.uimm
+                target = ((insn.uimm << 16) + low) & 0xFFFFFFFF
+                if target not in known and image.contains(target) and image.insn(target) is not None:
+                    word = image.word(target)
+                    prologue = (word >> 16) == 0x27BD and word & 0x8000
+                    after_return = image.contains(target - 8) and image.word(target - 8) == JR_RA
+                    if prologue or after_return:
+                        roots.add(target)
+                break
+            if insn.rt in follow.writes:
+                break
+    return roots
+
+
 @dataclass
 class Function:
     entry: int
@@ -470,6 +497,24 @@ def analyse(image: Image, extra_roots: set[int] | None = None, use_pointers: boo
             functions |= more_functions
             jal_counts.update(more_jal)
             external.update(more_external)
+    # Callbacks installed by code (`la reg, handler`), until no new ones turn up.
+    for _ in range(4):
+        more = address_roots(image, code, functions)
+        if not more:
+            break
+        more_code, more_functions, more_jal, more_external = discover_code(image, more, tables)
+        code |= more_code
+        functions |= more_functions | more
+        jal_counts.update(more_jal)
+        external.update(more_external)
+        from_pointers |= more
+    # Where setjmp returns a second time is a function start too: the BIOS's exception exit (A(13h)
+    # SaveState with B(19h) SetCustomExitFromException) and longjmp come back there with v0 = 1.
+    setjmp_stubs = {a for a, call in stubs.items() if call == ("A", 0x13)}
+    for pc in sorted(code):
+        insn = image.insn(pc)
+        if insn is not None and insn.kind == isa.CALL and insn.target in setjmp_stubs and image.insn(pc + 8):
+            functions.add(pc + 8)
     entries = sorted(functions)
     entry_set = set(entries)
     built = {entry: _walk_function(image, entry, entry_set) for entry in entries}

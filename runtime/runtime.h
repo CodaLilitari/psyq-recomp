@@ -27,7 +27,9 @@ const char *psx_stop_name(psx_stop_kind kind);
 
 /* ---- logging ------------------------------------------------------------------------------------ */
 extern FILE *psx_trace;              /* every BIOS call and register access, repeats folded; may be NULL */
+extern int psx_trace_reads;          /* also write register reads to the trace (they still count as progress) */
 void psx_trace_event(uint32_t pc, const char *fmt, ...);   /* one line, folded with identical neighbours */
+void psx_trace_read_event(uint32_t pc, const char *fmt, ...);   /* the same, written only with psx_trace_reads */
 void psx_trace_flush(void);
 void psx_note_progress(void);        /* I/O write, BIOS call: resets the wait detectors */
 
