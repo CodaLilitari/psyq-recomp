@@ -466,6 +466,19 @@ typedef struct psx_libcd_stream_start_layout {
  * sends ReadS and answers that send's result. */
 void psx_libcd_stream_start(psx_cpu *c, uint32_t pc, const psx_libcd_stream_start_layout *layout);
 
+/* The streaming set-up's two state blocks and its guest store helper. */
+typedef struct psx_libcd_stream_setup_layout {
+    uint32_t state;       /* the streaming state words */
+    uint32_t user_state;  /* words holding the caller's callback and fifth argument */
+    uint32_t store_args;  /* guest helper storing its three arguments in the state */
+} psx_libcd_stream_setup_layout;
+
+/* libcd's streaming set-up (mode, arg1, arg2, callback, arg4): stores the
+ * first three arguments through the guest helper (with 1 in place of the
+ * mode), clears the ring counters and pending words in the streaming state,
+ * and records the mode's low bit, the callback and the fifth argument. */
+void psx_libcd_stream_setup(psx_cpu *c, uint32_t pc, const psx_libcd_stream_setup_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

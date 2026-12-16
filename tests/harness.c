@@ -267,6 +267,11 @@ void harness_cd_stream_start(psx_cpu *c) {
     l.data_callback = psx_lw(c, 0x8010010Cu, 0);
     psx_libcd_stream_start(c, 0, &l);
 }
+void harness_cd_stream_setup(psx_cpu *c) {
+    psx_libcd_stream_setup_layout l = {0x80100100u, 0x80100180u, 0};
+    l.store_args = psx_lw(c, 0x801001A0u, 0);
+    psx_libcd_stream_setup(c, 0, &l);
+}
 void harness_cd_read_data(psx_cpu *c) {
     psx_libcd_read_data_layout l = {0x80100100u, 0x801001A4u, 0x801001A8u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                     0x801001F8u};

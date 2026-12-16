@@ -1250,3 +1250,25 @@ void psx_libcd_stream_start(psx_cpu *c, uint32_t pc, const psx_libcd_stream_star
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- the streaming set-up over its guest store helper --------------------------------------- */
+
+void psx_libcd_stream_setup(psx_cpu *c, uint32_t pc, const psx_libcd_stream_setup_layout *l) {
+    uint32_t mode = c->r[4] & 1u, callback = c->r[7];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t fifth = psx_lw(c, saved_sp + 16u, pc);
+    c->cycles += 18;
+    uint32_t value = guest_call(c, pc, l->store_args, 1, c->r[5]);
+    c->cycles += 47;
+    psx_sw(c, l->state + 48u, 0, pc);
+    psx_sw(c, l->user_state + 16u, callback, pc);
+    psx_sw(c, l->state + 8u, mode, pc);
+    psx_sw(c, l->state + 24u, 0, pc);
+    psx_sw(c, l->state + 16u, 0, pc);
+    psx_sh(c, l->state + 4u, 0, pc);
+    psx_sw(c, l->state, 0, pc);
+    psx_sw(c, l->user_state + 20u, fifth, pc);
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}

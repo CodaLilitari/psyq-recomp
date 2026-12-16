@@ -1404,6 +1404,55 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x140), word(0x148)), (2, 2))
         self.assertEqual((uword(0x144), uword(0x14C)), (DATA + 0x110, DATA + 0x114))
 
+    def test_native_libcd_stream_setup(self):
+        """The native streaming set-up (emitter override): stores its first
+        arguments through the guest helper, clears the ring state, and records
+        the mode bit, callback and stack fifth argument."""
+        a = Asm(BASE)
+        a.label("store_stub")                              # the guest helper's three stores
+        a.li(T0, DATA); a.lw(T1, 0x1A4, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1A4, T0)
+        a.sw(A0, 0x138, T0); a.sw(A1, 0x114, T0); a.sw(A2, 0x134, T0)
+        a.addiu(V0, ZERO, 0x777); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA); a.li(T1, a.labels["store_stub"]); a.sw(T1, 0x1A0, S0)
+
+        def fill():
+            for offset in (0x100, 0x108, 0x110, 0x118, 0x130, 0x190, 0x194):
+                a.li(T1, 0x55555555); a.sw(T1, offset, S0)
+            a.li(T1, 0xAAAABBBB); a.sw(T1, 0x104, S0)
+
+        def call_setup(mode, arg1, arg2, callback, fifth, out):
+            fill()
+            a.addiu(A0, ZERO, mode); a.li(A1, arg1); a.li(A2, arg2); a.li(A3, callback)
+            a.li(T1, fifth); a.sw(T1, 16, SP)
+            a.jal("setup"); a.nop(); a.sw(V0, out, S0)
+
+        def snap(out, offset):
+            a.lw(T1, offset, S0); a.nop(); a.sw(T1, out, S0)
+
+        call_setup(3, 0x11111111, 0x22222222, DATA + 0x90, 0x44444444, 0)
+        for out, offset in ((0x20, 0x100), (0x24, 0x104), (0x28, 0x108), (0x2C, 0x110),
+                            (0x30, 0x118), (0x34, 0x130), (0x38, 0x190), (0x3C, 0x194)):
+            snap(out, offset)
+        call_setup(2, 0x33333333, 0x44444444, DATA + 0x94, 0x55555555, 4)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("setup"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdstreamsetup", overrides={"setup": "harness_cd_stream_setup"},
+            roots=["store_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0), word(4)), (0x777, 0x777))
+        self.assertEqual((word(0x20), uword(0x24), word(0x28), word(0x2C), word(0x30), word(0x34)),
+                         (0, 0xAAAA0000, 1, 0, 0, 0))
+        self.assertEqual((uword(0x38), uword(0x3C)), (DATA + 0x90, 0x44444444))
+        self.assertEqual((word(0x100), uword(0x104), word(0x108), uword(0x114), uword(0x134),
+                          word(0x138)), (0, 0xAAAA0000, 0, 0x33333333, 0x44444444, 1))
+        self.assertEqual((uword(0x190), uword(0x194)), (DATA + 0x94, 0x55555555))
+        self.assertEqual(word(0x1A4), 2)
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)
