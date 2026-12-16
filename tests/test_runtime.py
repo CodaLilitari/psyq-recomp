@@ -1632,6 +1632,49 @@ class Runtime(unittest.TestCase):
                          (2, 0xAABBCCDD, 0x13579BDF, 9, 0))
         self.assertEqual(word(0x1A0), 1)
 
+    def test_native_libcd_stream_reset(self):
+        """The native streaming reset (emitter override): clears the indexes,
+        pending and remaining state words, and passes the saved ring count
+        to the guest entry-clear helper."""
+        a = Asm(BASE)
+        a.label("clear_stub")
+        a.li(T0, DATA); a.lw(T1, 0x1A4, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1A4, T0)
+        a.sw(A0, 0x1A8, T0); a.sw(A1, 0x1AC, T0); a.addiu(V0, ZERO, 0x777); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA); a.li(T1, a.labels["clear_stub"]); a.sw(T1, 0x1A0, S0)
+
+        def fill(count):
+            for offset in (0x80, 0x8C, 0x9C, 0xA4, 0xA8, 0xAC):
+                a.li(T1, 0x55555555); a.sw(T1, offset, S0)
+            a.li(T1, 0xAAAABBBB); a.sw(T1, 0x84, S0)
+            a.addiu(T1, ZERO, count); a.sw(T1, 0xC4, S0)
+
+        def snap(out, offset):
+            a.lw(T1, offset, S0); a.nop(); a.sw(T1, out, S0)
+
+        fill(5); a.jal("reset"); a.nop(); a.sw(V0, 0, S0)
+        for out, offset in ((0x20, 0x80), (0x24, 0x84), (0x28, 0x8C), (0x2C, 0x9C),
+                            (0x30, 0xA4), (0x34, 0xA8), (0x38, 0xAC), (0x3C, 0x1A8),
+                            (0x40, 0x1AC)):
+            snap(out, offset)
+        fill(0); a.jal("reset"); a.nop(); a.sw(V0, 4, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("reset"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdstreamreset", overrides={"reset": "harness_cd_stream_reset"},
+            roots=["clear_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0), word(4)), (0x777, 0x777))
+        self.assertEqual((word(0x20), uword(0x24), word(0x28), word(0x2C), word(0x30),
+                          word(0x34), word(0x38)), (0, 0xAAAA0000, 0, 0, 0, 0, 0))
+        self.assertEqual((word(0x3C), word(0x40)), (0, 5))  # helper got (0, saved count)
+        self.assertEqual((word(0x80), uword(0x84), word(0x8C), word(0x9C), word(0xA4),
+                          word(0xA8), word(0xAC), word(0xC4)), (0, 0xAAAA0000, 0, 0, 0, 0, 0, 0))
+        self.assertEqual((word(0x1A4), word(0x1A8), word(0x1AC)), (2, 0, 0))
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

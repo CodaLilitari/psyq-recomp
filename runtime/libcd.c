@@ -1402,3 +1402,22 @@ void psx_libcd_stream_sector_count(psx_cpu *c, uint32_t pc,
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+void psx_libcd_stream_reset(psx_cpu *c, uint32_t pc, const psx_libcd_stream_reset_layout *l) {
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t state = l->state;
+    uint32_t count = psx_lw(c, state + 68u, pc);
+    c->cycles += 23;
+    psx_sw(c, state + 44u, 0, pc);
+    psx_sw(c, state + 40u, 0, pc);
+    psx_sw(c, state + 36u, 0, pc);
+    psx_sw(c, state + 28u, 0, pc);
+    uint32_t value = guest_call(c, pc, l->clear_entries, 0, count);
+    c->cycles += 17;
+    psx_sw(c, state + 12u, 0, pc);
+    psx_sh(c, state + 4u, 0, pc);
+    psx_sw(c, state, 0, pc);
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}

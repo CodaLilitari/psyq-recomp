@@ -532,6 +532,18 @@ typedef struct psx_libcd_stream_sector_count_layout {
 void psx_libcd_stream_sector_count(psx_cpu *c, uint32_t pc,
                                    const psx_libcd_stream_sector_count_layout *layout);
 
+/* The streaming reset's state and guest ring-clear helper. */
+typedef struct psx_libcd_stream_reset_layout {
+    uint32_t state;         /* the streaming state words */
+    uint32_t clear_entries; /* guest helper clearing ring entries (first, count) */
+} psx_libcd_stream_reset_layout;
+
+/* libcd's streaming reset: clears the read, current and next indexes and
+ * the pending word, clears the ring entries through the guest helper with
+ * the count saved in the state, then clears the remaining state words and
+ * the halfword at state+4. */
+void psx_libcd_stream_reset(psx_cpu *c, uint32_t pc, const psx_libcd_stream_reset_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

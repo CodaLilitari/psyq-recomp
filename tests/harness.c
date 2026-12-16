@@ -294,6 +294,11 @@ void harness_cd_stream_sector_count(psx_cpu *c) {
     psx_libcd_stream_sector_count_layout l = {0x80100080u, 0x80100180u};
     psx_libcd_stream_sector_count(c, 0, &l);
 }
+void harness_cd_stream_reset(psx_cpu *c) {
+    psx_libcd_stream_reset_layout l = {0x80100080u, 0};
+    l.clear_entries = psx_lw(c, 0x801001A0u, 0);
+    psx_libcd_stream_reset(c, 0, &l);
+}
 void harness_cd_read_data(psx_cpu *c) {
     psx_libcd_read_data_layout l = {0x80100100u, 0x801001A4u, 0x801001A8u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                     0x801001F8u};
