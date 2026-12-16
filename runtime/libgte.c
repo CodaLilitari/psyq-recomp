@@ -615,6 +615,83 @@ void psx_libgte_rot_trans_pers4(psx_cpu *c, uint32_t pc) {
     c->cycles += 2;
 }
 
+/* One guarded division: the divide runs, then the compiler's two break
+ * checks (a zero divisor, then INT_MIN / -1), charged as the guest's
+ * blocks charge them. */
+static void div_checked(psx_cpu *c, uint32_t num, uint32_t den, uint32_t zero_pc, uint32_t ovf_pc) {
+    psx_div(c, num, den);
+    if (den == 0) {
+        c->cycles += 1;
+        psx_break(c, zero_pc, 0x1C00u);
+    }
+    c->cycles += 3;
+    if (den == 0xFFFFFFFFu) {
+        c->cycles += 2;
+        if (num == 0x80000000u) {
+            c->cycles += 1;
+            psx_break(c, ovf_pc, 0x1800u);
+        }
+    }
+}
+
+/* The arctangent of a0/a1 in 4096ths of a turn: signs are taken off both
+ * arguments, the smaller-over-larger ratio is scaled by 1024 through a
+ * guarded divide (down first when the numerator would overflow the
+ * shift), the layout's halfword table turns the ratio into the first
+ * quadrant's angle (1024 minus it on the reciprocal side), and the signs
+ * fold it back into its quadrant. Both zero answers 0. */
+void psx_libgte_arctan(psx_cpu *c, uint32_t pc, const psx_libgte_atan_layout *l) {
+    uint32_t x = c->r[4], y = c->r[5], neg_y = 0, neg_x = 0, v1;
+    c->cycles += 3;
+    if ((int32_t)y < 0) { c->cycles += 2; neg_y = 1; y = 0u - y; }
+    c->cycles += 2;
+    if ((int32_t)x < 0) { c->cycles += 2; neg_x = 1; x = 0u - x; }
+    c->cycles += 2;
+    if (y == 0) {
+        c->cycles += 2;
+        if (x == 0) { c->cycles += 2; c->r[2] = 0; return; }
+        c->cycles += 1;
+    }
+    c->cycles += 2;
+    if ((int32_t)x < (int32_t)y) {
+        uint32_t q;
+        c->cycles += 3;
+        if (x & 0x7FE00000u) {
+            c->cycles += 38;
+            div_checked(c, x, (uint32_t)((int32_t)y >> 10), pc + 0x58u, pc + 0x70u);
+            c->cycles += 3;
+        } else {
+            c->cycles += 39;
+            div_checked(c, x << 10, y, pc + 0x90u, pc + 0xA8u);
+            c->cycles += 2;
+        }
+        q = c->lo;
+        c->cycles += 9;
+        v1 = psx_lh(c, l->atan_table + (q << 1), pc);
+    } else {
+        uint32_t q;
+        c->cycles += 3;
+        if (y & 0x7FE00000u) {
+            c->cycles += 38;
+            div_checked(c, y, (uint32_t)((int32_t)x >> 10), pc + 0xE0u, pc + 0xF8u);
+            c->cycles += 3;
+        } else {
+            c->cycles += 39;
+            div_checked(c, y << 10, x, pc + 0x118u, pc + 0x130u);
+            c->cycles += 2;
+        }
+        q = c->lo;
+        c->cycles += 9;
+        v1 = 1024u - psx_lh(c, l->atan_table + (q << 1), pc);
+    }
+    c->cycles += 2;
+    if (neg_y) { c->cycles += 1; v1 = 2048u - v1; }
+    c->cycles += 2;
+    if (neg_x) { c->cycles += 2; v1 = 0u - v1; }
+    c->r[2] = v1;
+    c->cycles += 2;
+}
+
 /* The geometry init: parks the return address in the layout's word, runs the
  * guest helper (the library's own set-up, still guest code), enables COP2 in
  * the COP0 status register, and loads the default geometry state: ZSF3 341,
@@ -680,24 +757,6 @@ void psx_libgte_apply_matrix_short(psx_cpu *c, uint32_t pc) {
     gte_command(c, 0x0486012u, pc);   /* MVMVA: rotation matrix, V0, no translation, shift 12 */
     for (int i = 0; i < 3; i++) psx_sh(c, out + (uint32_t)i * 2u, gte_read_data(c, 9 + i), pc);
     c->r[2] = out;
-}
-
-/* One guarded division of the depth-range setup: the divide runs, then the
- * compiler's two break checks (a zero divisor, then INT_MIN / -1). */
-static void div_checked(psx_cpu *c, uint32_t num, uint32_t den, uint32_t zero_pc, uint32_t ovf_pc) {
-    psx_div(c, num, den);
-    if (den == 0) {
-        c->cycles += 1;
-        psx_break(c, zero_pc, 0x1C00u);
-    }
-    c->cycles += 3;
-    if (den == 0xFFFFFFFFu) {
-        c->cycles += 2;
-        if (num == 0x80000000u) {
-            c->cycles += 1;
-            psx_break(c, ovf_pc, 0x1800u);
-        }
-    }
 }
 
 /* The depth-range setup: from three scalars (a0, a1, a2) it derives the two

@@ -2221,6 +2221,33 @@ class Runtime(unittest.TestCase):
                          (0xDEADBEEF,) * 6)
         self.assertEqual((uword(0x78), word(0x7C)), (0, -256))
 
+    def test_native_libgte_arctan(self):
+        """The arctangent over a synthetic table (entry 0 is 0, entry 512
+        is 222): both zero answers 0; the ratio side reads the table, the
+        reciprocal side subtracts it from 1024; a negative second argument
+        folds through 2048, a negative first negates; a zero second
+        argument gives the quarter turn; large arguments take the
+        divide-down-first path to the same entry."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.sh(ZERO, 0x400, S0)
+        a.li(T1, 222); a.sh(T1, 0x400 + 2 * 512, S0)
+        cases = ((0, 0), (0, 5), (1, 2), (2, 1), (-1, 2), (1, -2), (1, 0),
+                 (0x200000, 0x400000))
+        for i, (x, y) in enumerate(cases):
+            a.li(A0, x % (1 << 32)); a.li(A1, y % (1 << 32))
+            a.jal("atan"); a.nop(); a.sw(V0, 4 * i, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("atan"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "gteatan", overrides={"atan": "harness_gte_arctan"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        self.assertEqual(tuple(word(4 * i) for i in range(8)),
+                         (0, 0, 222, 802, -222, 1826, 1024, 222))
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

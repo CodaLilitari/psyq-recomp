@@ -696,6 +696,15 @@ void psx_libgte_rot_trans_pers(psx_cpu *c, uint32_t pc);
  * stack arguments at sp+16..sp+40 and the clip result is the answer. */
 void psx_libgte_rot_trans_pers4(psx_cpu *c, uint32_t pc);
 
+/* The address of libgte's arctangent table (halfwords) in the game's copy. */
+typedef struct psx_libgte_atan_layout {
+    uint32_t atan_table;
+} psx_libgte_atan_layout;
+
+/* The arctangent of a0/a1 in 4096ths of a turn, through the layout's
+ * table and guarded divides; both arguments zero answers 0. */
+void psx_libgte_arctan(psx_cpu *c, uint32_t pc, const psx_libgte_atan_layout *layout);
+
 /* libgte's matrix getter (matrix): GTE control registers 0..7 copied to
  * the structure (the rotation matrix's packed words, then the translation). */
 void psx_libgte_get_matrix(psx_cpu *c, uint32_t pc);
