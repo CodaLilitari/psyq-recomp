@@ -32,7 +32,8 @@ Each phase is checked against a game before the next starts. The first game is *
 - Done, 16 December: the MDEC — macroblock decoding from psx-spx, so *Special Forces*' movies have pictures (and byte-sized writes to the DMA registers, which the movie code's DMA callback arming needed).
 - Done, 16 December: the SPU's voices and mixer — ADPCM, envelopes, sweeps, noise, capture buffers and the IRQ address, with the mix out through `psx_spu_sink`. Reverb is still to do.
 - Done, 16 December: XA audio — the CD controller decodes XA-ADPCM sectors to the SPU's CD input.
-- Next, in the order the game asks for them: SPU reverb.
+- Done, 16 December: SPU reverb — the book's formula at 22050 Hz over the ESA work area, with its 39-tap resampling FIR in and out.
+- Next: library identification for the first game, and a second PSY-Q game to start the signature sets.
 - Device models from psx-spx, as deep as the first game needs: interrupt controller, timers, DMA, CD controller (reads from the image; XA audio), GPU (commands into a CPU renderer for checks and a GPU renderer for play), controller port, SPU, MDEC. RecompOne's runtime is the design reference ([prior-art.md](prior-art.md#recompone-file-by-file)).
 - The play front end from katana-recomp: window, controls and bindings (the keyboard feeding `psx_pad_buttons`), frame pacing.
 - Goal: the first game boots on the baseline, from its first movie to a level, headless and in a window, with the same results on Windows and Linux.

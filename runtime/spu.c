@@ -8,8 +8,8 @@
  * capture buffers (CD left/right, voices 1 and 3 after their envelopes), and hands 44.1 kHz
  * stereo to psx_spu_sink when a front end has set one. Samples are made in blocks of 32 on a
  * scheduled event (one sample is exactly 768 CPU cycles), so voice-end and IRQ timing is good to
- * under a millisecond. Reverb is not in yet: its registers keep what is written, and the
- * reverb-send voices are mixed dry.
+ * under a millisecond. The reverberator runs at 22050 Hz over its sound-RAM work area, with the
+ * book's 39-tap resampling FIR on the way in and out.
  */
 #include <string.h>
 
@@ -343,24 +343,131 @@ static void capture_write(uint32_t base, int16_t sample) {
     check_irq_addr(at);
 }
 
+/* ---- reverb (psx-spx, "SPU Reverb Formula") ------------------------------------------------------
+ * The reverberator runs at 22050 Hz over a work area in sound RAM (ESA..end of RAM): the send sum
+ * (EON voices, and CD when SPUCNT asks) is downsampled through the book's 39-tap FIR, the formula
+ * runs, and the wet pair is upsampled through the same FIR (zero-stuffed, so >>14). SPUCNT bit 7
+ * gates the buffer writes only; output keeps draining while it is clear. The vIIR=-8000h negation
+ * bug is not modelled. */
+static uint32_t esa, rev_at;
+static int32_t rev_hist_in[2][39], rev_hist_out[2][39];
+static const int16_t rev_fir[39] = {
+    -1, 0, 2, 0, -10, 0, 0x23, 0, -0x67, 0, 0x10A, 0, -0x268, 0, 0x534, 0, -0xB90, 0, 0x2806,
+    0x4000, 0x2806, 0, -0xB90, 0, 0x534, 0, -0x268, 0, 0x10A, 0, -0x67, 0, 0x23, 0, -10, 0, 2, 0, -1};
+
+static void rev_push(int32_t hist[39], int32_t v) {
+    memmove(hist + 1, hist, 38 * sizeof hist[0]);
+    hist[0] = v;
+}
+
+static int32_t rev_fir_run(const int32_t hist[39], int shift) {
+    int64_t acc = 0;
+    for (int i = 0; i < 39; i++) acc += (int64_t)rev_fir[i] * hist[i];
+    return (int32_t)(acc >> shift);
+}
+
+static uint32_t rev_wrap(int32_t address) {
+    int32_t span = (int32_t)(0x80000u - esa);
+    int32_t rel = (address - (int32_t)esa) % span;
+    if (rel < 0) rel += span;
+    return esa + (uint32_t)rel;
+}
+
+static int16_t rev_read(int32_t byte_address) {
+    uint32_t at = rev_wrap(byte_address);
+    int16_t v;
+    memcpy(&v, sound_ram + at, 2);
+    check_irq_addr(at);
+    return v;
+}
+
+static void rev_write(int32_t byte_address, int32_t value) {
+    uint32_t at = rev_wrap(byte_address);
+    int16_t v = (int16_t)sat16(value);
+    memcpy(sound_ram + at, &v, 2);
+    check_irq_addr(at);
+}
+
+static int rvol(uint32_t byte_address) { return (int16_t)reg_at(byte_address); }
+static int32_t raddr(uint32_t byte_address) { return (int32_t)(rev_at + (uint32_t)reg_at(byte_address) * 8u); }
+
+static void reverb_reflect(int32_t in, uint32_t m, uint32_t d) {
+    int32_t prev = rev_read(raddr(m) - 2);
+    int32_t v = ((in + (rev_read(raddr(d)) * rvol(0x1F801DCEu) >> 15) - prev) * rvol(0x1F801DC4u) >> 15) + prev;
+    rev_write(raddr(m), v);
+}
+
+static int32_t reverb_apf(int32_t in, uint32_t m, uint32_t d, uint32_t vol, int write) {
+    int32_t old = rev_read(raddr(m) - (int32_t)reg_at(d) * 8);
+    in -= old * rvol(vol) >> 15;
+    if (write) rev_write(raddr(m), in);
+    return (in * rvol(vol) >> 15) + old;
+}
+
+static void reverb_tick(int32_t in_l, int32_t in_r, int32_t *out_l, int32_t *out_r) {
+    int write = (spucnt() >> 7) & 1;
+    int32_t lin = in_l * rvol(0x1F801DFCu) >> 15;
+    int32_t rin = in_r * rvol(0x1F801DFEu) >> 15;
+    if (write) {
+        reverb_reflect(lin, 0x1F801DD4u, 0x1F801DE0u);                  /* mLSAME, dLSAME */
+        reverb_reflect(rin, 0x1F801DD6u, 0x1F801DE2u);                  /* mRSAME, dRSAME */
+        reverb_reflect(lin, 0x1F801DE4u, 0x1F801DF2u);                  /* mLDIFF, dRDIFF */
+        reverb_reflect(rin, 0x1F801DE6u, 0x1F801DF0u);                  /* mRDIFF, dLDIFF */
+    }
+    int32_t lo = (rev_read(raddr(0x1F801DD8u)) * rvol(0x1F801DC6u) >> 15) +
+                 (rev_read(raddr(0x1F801DDCu)) * rvol(0x1F801DC8u) >> 15) +
+                 (rev_read(raddr(0x1F801DE8u)) * rvol(0x1F801DCAu) >> 15) +
+                 (rev_read(raddr(0x1F801DECu)) * rvol(0x1F801DCCu) >> 15);
+    int32_t ro = (rev_read(raddr(0x1F801DDAu)) * rvol(0x1F801DC6u) >> 15) +
+                 (rev_read(raddr(0x1F801DDEu)) * rvol(0x1F801DC8u) >> 15) +
+                 (rev_read(raddr(0x1F801DEAu)) * rvol(0x1F801DCAu) >> 15) +
+                 (rev_read(raddr(0x1F801DEEu)) * rvol(0x1F801DCCu) >> 15);
+    lo = reverb_apf(lo, 0x1F801DF4u, 0x1F801DC0u, 0x1F801DD0u, write);   /* mLAPF1, dAPF1, vAPF1 */
+    ro = reverb_apf(ro, 0x1F801DF6u, 0x1F801DC0u, 0x1F801DD0u, write);
+    lo = reverb_apf(lo, 0x1F801DF8u, 0x1F801DC2u, 0x1F801DD2u, write);   /* mLAPF2, dAPF2, vAPF2 */
+    ro = reverb_apf(ro, 0x1F801DFAu, 0x1F801DC2u, 0x1F801DD2u, write);
+    *out_l = sat16(lo);
+    *out_r = sat16(ro);
+    rev_at = (rev_at + 2) & 0x7FFFEu;
+    if (rev_at < esa) rev_at = esa;
+}
+
 static void mix_block(int16_t *out) {
     uint16_t cnt = spucnt();
     for (int s = 0; s < BLOCK_SAMPLES; s++) {
         noise_tick();
         cd_tick();
         int32_t sum_l = 0, sum_r = 0, prev = 0;
+        int32_t send_l = 0, send_r = 0;                               /* the reverb send sum */
         for (int n = 0; n < 24; n++) {
             voice_state *v = &voices[n];
             int32_t o = voice_tick(v, n, prev);
             prev = v->outx;
-            sum_l += o * v->vol_l >> 15;
-            sum_r += o * v->vol_r >> 15;
+            int32_t cl = o * v->vol_l >> 15, cr = o * v->vol_r >> 15;
+            sum_l += cl;
+            sum_r += cr;
+            if ((regs[0xCC + (n >= 16)] >> (n & 15)) & 1) { send_l += cl; send_r += cr; }   /* EON */
             if (n == 1) capture_write(0x800, (int16_t)sat16(o));
             if (n == 3) capture_write(0xC00, (int16_t)sat16(o));
         }
         capture_write(0x000, cd_in[0]);
         capture_write(0x400, cd_in[1]);
         capture_at = (capture_at + 1) & 511;
+        if (cnt & 2) {                                                /* CD audio to reverb */
+            send_l += cd_in[0] * (int16_t)reg_at(0x1F801DB0u) >> 15;
+            send_r += cd_in[1] * (int16_t)reg_at(0x1F801DB2u) >> 15;
+        }
+        rev_push(rev_hist_in[0], sat16(send_l));
+        rev_push(rev_hist_in[1], sat16(send_r));
+        if ((stat_samples & 1) == 0) {
+            int32_t wet_l, wet_r;
+            reverb_tick(rev_fir_run(rev_hist_in[0], 15), rev_fir_run(rev_hist_in[1], 15), &wet_l, &wet_r);
+            rev_push(rev_hist_out[0], wet_l);
+            rev_push(rev_hist_out[1], wet_r);
+        } else {
+            rev_push(rev_hist_out[0], 0);
+            rev_push(rev_hist_out[1], 0);
+        }
         main_vol_l = volume_tick(reg_at(0x1F801D80u), main_vol_l, &main_sweep_wait_l);
         main_vol_r = volume_tick(reg_at(0x1F801D82u), main_vol_r, &main_sweep_wait_r);
         regs[0xDC] = (uint16_t)main_vol_l;
@@ -372,6 +479,8 @@ static void mix_block(int16_t *out) {
             l += cd_in[0] * (int16_t)reg_at(0x1F801DB0u) >> 15;
             r += cd_in[1] * (int16_t)reg_at(0x1F801DB2u) >> 15;
         }
+        l += rev_fir_run(rev_hist_out[0], 14) * rvol(0x1F801D84u) >> 15;   /* reverb out, EVOL */
+        r += rev_fir_run(rev_hist_out[1], 14) * rvol(0x1F801D86u) >> 15;
         out[2 * s] = (int16_t)sat16(l);
         out[2 * s + 1] = (int16_t)sat16(r);
         stat_samples++;
@@ -454,6 +563,7 @@ void psx_spu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {
         }
         if (physical == 0x1F801DB8u) main_vol_l = (int16_t)v;
         if (physical == 0x1F801DBAu) main_vol_r = (int16_t)v;
+        if (physical == 0x1F801DA2u) { esa = (uint32_t)v * 8u & 0x7FFFFu; rev_at = esa; }   /* ESA also rewinds */
     }
 }
 
@@ -485,6 +595,9 @@ void psx_spu_reset(void) {
     cd_phase = 0;
     cd_prev[0] = cd_prev[1] = cd_cur[0] = cd_cur[1] = 0;
     cd_in[0] = cd_in[1] = 0;
+    esa = rev_at = 0;
+    memset(rev_hist_in, 0, sizeof rev_hist_in);
+    memset(rev_hist_out, 0, sizeof rev_hist_out);
     stat_samples = stat_keyed = 0;
     next_sample = SAMPLE_CYCLES * BLOCK_SAMPLES;
     psx_schedule(PSX_EVENT_SPU, next_sample);

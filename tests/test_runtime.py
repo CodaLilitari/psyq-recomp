@@ -351,9 +351,15 @@ class Runtime(unittest.TestCase):
     SPU_MAIN_L, SPU_MAIN_R, SPU_KON, SPU_ENDX, SPU_IRQ_ADDR = 0x1D80, 0x1D82, 0x1D88, 0x1D9C, 0x1DA4
     SPU_TRANSFER, SPU_CNT, SPU_MAIN_CUR_L, SPU_V0_VOL_CUR_L = 0x1DA6, 0x1DAA, 0x1DB8, 0x1E00
 
-    def spu_program(self, flags: int) -> Asm:
+    ROOM_REVERB = [0x007D, 0x005B, 0x6D80, 0x54B8, 0xBED0, 0x0000, 0x0000, 0xBA80,
+                   0x5800, 0x5300, 0x04D6, 0x0333, 0x03F0, 0x0227, 0x0374, 0x01EF,
+                   0x0334, 0x01B5, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+                   0x0000, 0x0000, 0x01B4, 0x0136, 0x00B8, 0x005C, 0x8000, 0x8000]   # psx-spx's Room preset
+
+    def spu_program(self, flags: int, reverb_eon: bool = False) -> Asm:
         """Two flat ADPCM blocks (every sample 0x7000) up by DMA4, voice 0 keyed on, then a long spin.
-        Block 2 carries the loop flags given, so it either loops (3) or ends muted (1)."""
+        Block 2 carries the loop flags given, so it either loops (3) or ends muted (1). With
+        reverb_eon, psx-spx's Room reverb is set up and voice 0 sends to it."""
         a = Asm(BASE)
         a.label("main")
         a.lui(T0, 0x1F80)
@@ -374,6 +380,13 @@ class Runtime(unittest.TestCase):
         a.addiu(T1, ZERO, 0x0047); a.sh(T1, self.SPU_V0_ADSR, T0)     # fast attack, decay to sustain 0x4000
         a.li(T1, 0x1F00); a.sh(T1, self.SPU_V0_ADSR + 2, T0)          # sustain holds (slowest shift)
         a.li(T1, 0xC040); a.sh(T1, self.SPU_CNT, T0)                  # on, unmuted, IRQ enabled
+        if reverb_eon:
+            a.li(T1, 0xFB28); a.sh(T1, 0x1DA2, T0)                    # ESA: 0x26C0 bytes at RAM's top
+            for i, v in enumerate(self.ROOM_REVERB):
+                a.li(T1, v); a.sh(T1, 0x1DC0 + 2 * i, T0)
+            a.li(T1, 0x7FFF); a.sh(T1, 0x1D84, T0); a.sh(T1, 0x1D86, T0)   # reverb out volume, full
+            a.addiu(T1, ZERO, 1); a.sh(T1, 0x1D98, T0)                # EON0: voice 0 to reverb
+            a.li(T1, 0xC0C0); a.sh(T1, self.SPU_CNT, T0)              # reverb master enable too
         a.addiu(T1, ZERO, 1); a.sh(T1, self.SPU_KON, T0)              # key on voice 0
         a.li(T3, 1000000)
         a.label("spin"); a.addiu(T3, T3, -1); a.bne(T3, ZERO, "spin"); a.nop()
@@ -483,6 +496,29 @@ class Runtime(unittest.TestCase):
         for left, right in pairs[1200:]:
             self.assertEqual(left, right)                              # the same level on both sides
             self.assertTrue(28600 <= left <= 28740)                    # 0x7000 through the CD volume
+
+    def test_spu_reverb_tail_outlives_the_voice(self):
+        """With psx-spx's Room reverb and voice 0 sent to it, the mix falls silent when the voice ends
+        and then sounds again from the reverb buffer alone; without the send it stays silent."""
+        def run(eon: bool, name: str):
+            a = self.spu_program(1, reverb_eon=eon)                    # end + mute: the voice stops early
+            sound = str(self.tmp / name / "sound.raw")
+            stop, _, _ = self.run_program(a, "main", name, env={"HARNESS_SOUND": sound})
+            self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+            return self.sound_pairs(name)
+
+        def peak(pairs, lo, hi):
+            return max((abs(left) for left, _ in pairs[lo:hi]), default=0)
+
+        wet = run(True, "spurev")
+        self.assertGreater(len(wet), 3900)
+        self.assertNotEqual(wet[20][0], 0)                             # the voice itself, dry
+        self.assertEqual(peak(wet, 200, 1000), 0)                      # voice over; Room's taps not reached yet
+        self.assertGreater(peak(wet, 2000, 3900), 1000)                # then the buffer alone sounds
+        self.assertGreater(peak(wet, len(wet) - 200, len(wet)), 0)     # and is still sounding at the end
+
+        dry = run(False, "spudry")
+        self.assertEqual(peak(dry, 200, len(dry)), 0)                  # without reverb, silence after the end
 
     def test_pad_read_on_the_controller_port(self):
         """The pad read in its digital mode, as the libraries do it: 01 42 00 00 00, /ACK after all but the last."""
