@@ -36,6 +36,28 @@ def gte_set(a: Asm, data: dict[int, int], ctrl: dict[int, int]) -> None:
         a.ctc2(T0, reg)
 
 
+GP0 = 0x1810   # offsets from 0x1F800000: GP0/GPUREAD and GP1/GPUSTAT
+GP1 = 0x1814
+
+
+def gp0(a: Asm, *words: int) -> None:
+    """Send words to GP0 (T2 must hold 0x1F800000)."""
+    for word in words:
+        a.li(T0, word)
+        a.sw(T0, GP0, T2)
+
+
+def gpu_readback(a: Asm, x: int, y: int, w: int, h: int, offset: int) -> None:
+    """A VRAM-to-CPU transfer of w*h halfwords, stored into the RAM window at DATA+offset."""
+    gp0(a, 0xC0000000, (y << 16) | x, (h << 16) | w)
+    a.li(T3, DATA + offset)
+    for _ in range((w * h + 1) // 2):
+        a.lw(T0, GP0, T2)
+        a.nop()
+        a.sw(T0, 0, T3)
+        a.addiu(T3, T3, 4)
+
+
 def gte_store(a: Asm, regs: list[int], offset: int = 0) -> None:
     """Copy GTE data registers to the RAM window, then FLAG (control register 31) after them."""
     a.li(T2, DATA)
@@ -474,6 +496,57 @@ class Runtime(unittest.TestCase):
         words = self.gte_words(ram, 5)
         self.assertEqual(words[0] & 0xFFFFFFFF, 0x2A102040)
         self.assertEqual(words[1:], [1024, 512, 256, 0])
+
+    # -- VRAM and its transfers (psx-spx, "GPU Memory Transfer Commands") --
+
+    def gpu_main(self, body) -> Asm:
+        a = Asm(BASE)
+        a.label("main")
+        a.lui(T2, 0x1F80)
+        body(a)
+        a.jr(RA)
+        a.nop()
+        return a
+
+    def test_gpu_fill_lands_in_vram_and_reads_back(self):
+        """A quick fill converts its 24-bit colour to 15-bit (low 3 bits dropped, bit15 clear)."""
+        def body(a):
+            gp0(a, 0x028008F8, (10 << 16) | 32, (2 << 16) | 16)   # fill R=F8 G=08 B=80 at (32,10), 16x2
+            gpu_readback(a, 32, 10, 4, 1, 0x00)
+            gpu_readback(a, 44, 11, 2, 1, 0x08)                  # the second row, near the right edge
+            gpu_readback(a, 48, 10, 2, 1, 0x0C)                  # just past the fill: untouched
+        stop, _, ram = self.run_program(self.gpu_main(body), "main", "gpu-fill")
+        self.assertEqual(stop, 5, self.last_stderr)
+        pix = 31 | (1 << 5) | (16 << 10)                         # 0x403F
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0), word(4), word(8)], [pix | (pix << 16)] * 3)
+        self.assertEqual(word(0x0C), 0)
+
+    def test_gpu_cpu_to_vram_and_vram_copy(self):
+        """CPU-to-VRAM data lands halfword by halfword, and a VRAM-to-VRAM copy duplicates it."""
+        def body(a):
+            gp0(a, 0xA0000000, (20 << 16) | 16, (1 << 16) | 4, 0x11112222, 0x33334444)
+            gp0(a, 0x80000000, (20 << 16) | 16, (21 << 16) | 24, (1 << 16) | 4)
+            gpu_readback(a, 24, 21, 4, 1, 0x00)
+        stop, _, ram = self.run_program(self.gpu_main(body), "main", "gpu-copy")
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0), word(4)], [0x11112222, 0x33334444])
+
+    def test_gpu_mask_bit_guards_transfers(self):
+        """GP0(E6h): set-mask forces bit15 on written halfwords; check-mask then protects them."""
+        def body(a):
+            gp0(a, 0xE6000001)                                   # set mask while drawing
+            gp0(a, 0xA0000000, (30 << 16) | 0, (1 << 16) | 2, 0x00020001)
+            gp0(a, 0xE6000002)                                   # check mask before draw
+            gp0(a, 0xA0000000, (30 << 16) | 0, (1 << 16) | 2, 0x77777777)   # must not land
+            gp0(a, 0xA0000000, (30 << 16) | 2, (1 << 16) | 2, 0x55554444)   # unmasked pixels: lands
+            gp0(a, 0xE6000000)
+            gpu_readback(a, 0, 30, 4, 1, 0x00)
+        stop, _, ram = self.run_program(self.gpu_main(body), "main", "gpu-mask")
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0), word(4)], [0x80028001, 0x55554444])
 
 
 if __name__ == "__main__":

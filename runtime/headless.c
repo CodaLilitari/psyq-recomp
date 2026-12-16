@@ -1,7 +1,9 @@
 /* psyq-recomp runtime: run a recompiled PS-X EXE with no window and no sound.
  *
  *     headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] [--report FILE]
- *                       [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]
+ *                       [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]
+ *
+ * --frame writes the display area as a binary PPM when the run ends, for looking at it.
  *
  * Loads the executable's text into RAM as the BIOS's Exec would (psx-spx, "Executable Files"),
  * sets the registers, and calls the entry point's recompiled function, over the baseline's device
@@ -98,12 +100,12 @@ static void apply_input(uint64_t frame) {
 
 static int usage(void) {
     fprintf(stderr, "usage: headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] "
-                    "[--report FILE] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
+                    "[--report FILE] [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
     return 2;
 }
 
 int main(int argc, char **argv) {
-    const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL;
+    const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL, *frame = NULL;
     uint32_t stack = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace = argv[++i];
@@ -114,6 +116,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) psx_frame_budget = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--disc") && i + 1 < argc) disc = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input = argv[++i];
+        else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
         else exe = argv[i];
@@ -168,6 +171,12 @@ int main(int argc, char **argv) {
                     pc0, t_addr, t_size, gp0, stack, c->cop0[COP0_SR], recomp_function_count, disc ? disc : "none");
 
     psx_stop_kind stop = psx_run_from(c, pc0);
+    if (frame) {
+        FILE *ppm = fopen(frame, "wb");
+        if (!ppm) { perror(frame); return 1; }
+        psx_gpu_write_frame(ppm);
+        fclose(ppm);
+    }
 
     FILE *out = report ? fopen(report, "w") : stdout;
     if (!out) out = stdout;

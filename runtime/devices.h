@@ -65,6 +65,7 @@ void psx_gpu_vblank_event(psx_cpu *c, uint64_t now);
 void psx_gpu_gp0(uint32_t word);                       /* a word sent to GP0 by the CPU or by DMA */
 uint32_t psx_gpu_hres_dots(void);
 void psx_gpu_report(FILE *out);
+void psx_gpu_write_frame(FILE *out);                   /* the display area, as a binary PPM */
 uint32_t psx_dma_read(psx_cpu *c, uint32_t physical, int size);
 void psx_dma_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_dma_reset(void);
