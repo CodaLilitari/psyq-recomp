@@ -667,6 +667,61 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x134), uword(0x19C)), (0xDEAD, 0xDEAD))  # poison stayed: no reinstall
         self.assertEqual(uword(0x1A0), 0)                  # neighbouring word cleared
 
+    def test_native_libcd_small_entries(self):
+        """The native small libcd entries (emitter overrides): the status and mode
+        getters, the saved-Setloc address, callback registration answering the
+        previous word, and the mode-selected init over three guest stubs."""
+        a = Asm(BASE)
+
+        def counting_stub(name, count_off, answer_off):
+            a.label(name)
+            a.li(T0, DATA); a.lw(T1, count_off, T0); a.nop()
+            a.addiu(T1, T1, 1); a.sw(T1, count_off, T0)
+            a.lw(V0, answer_off, T0); a.jr(RA); a.nop()
+
+        counting_stub("cdinit_stub", 0x190, 0x19C)
+        counting_stub("light_stub", 0x194, 0x190)          # its answer is ignored
+        counting_stub("volume_stub", 0x198, 0x1A0)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, stub in ((0x1D8, "cdinit_stub"), (0x1DC, "light_stub"), (0x1E0, "volume_stub")):
+            a.li(T1, a.labels[stub]); a.sw(T1, slot, S0)
+        a.addiu(T1, ZERO, 0x5A); a.sb(T1, 0x1F0, S0)       # status byte
+        a.addiu(T1, ZERO, 0x40); a.sb(T1, 0x1C4, S0)       # saved mode byte
+        a.jal("getst"); a.nop(); a.sw(V0, 0, S0)
+        a.jal("getmd"); a.nop(); a.sw(V0, 4, S0)
+        a.jal("getloc"); a.nop(); a.sw(V0, 8, S0)
+        a.li(T1, 0xAAAA); a.sw(T1, 0x134, S0)
+        a.li(T1, 0xBBBB); a.sw(T1, 0x130, S0)
+        a.li(A0, 0x1234); a.jal("synccb"); a.nop(); a.sw(V0, 0xC, S0)
+        a.li(A0, 0x5678); a.jal("datacb"); a.nop(); a.sw(V0, 0x10, S0)
+        a.addiu(A0, ZERO, 2); a.jal("imode"); a.nop(); a.sw(V0, 0x14, S0)   # light init only
+        a.addiu(A0, ZERO, 0); a.jal("imode"); a.nop(); a.sw(V0, 0x18, S0)   # CD_init only
+        a.addiu(A0, ZERO, 1); a.jal("imode"); a.nop(); a.sw(V0, 0x1C, S0)   # plus volume
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x1A0, S0)          # volume now fails
+        a.addiu(A0, ZERO, 1); a.jal("imode"); a.nop(); a.sw(V0, 0x20, S0)
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x19C, S0)          # CD_init now fails
+        a.addiu(A0, ZERO, 0); a.jal("imode"); a.nop(); a.sw(V0, 0x24, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        for name in ("getst", "getmd", "getloc", "synccb", "datacb", "imode"):
+            a.label(name); a.jr(RA); a.nop()               # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdsmall",
+            overrides={"getst": "harness_cd_get_status", "getmd": "harness_cd_get_mode",
+                       "getloc": "harness_cd_get_setloc", "synccb": "harness_cd_sync_callback",
+                       "datacb": "harness_cd_data_callback", "imode": "harness_cd_init_mode"},
+            roots=["cdinit_stub", "light_stub", "volume_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0), word(4)), (0x5A, 0x40))                     # getters
+        self.assertEqual(uword(8), DATA + 0x1C0)                               # saved Setloc address
+        self.assertEqual((word(0xC), uword(0x134)), (0xAAAA, 0x1234))          # sync callback swap
+        self.assertEqual((word(0x10), uword(0x130)), (0xBBBB, 0x5678))         # data callback swap
+        self.assertEqual([word(o) for o in (0x14, 0x18, 0x1C, 0x20, 0x24)], [1, 1, 1, 0, 0])
+        self.assertEqual((word(0x190), word(0x194), word(0x198)), (4, 1, 2))  # init/light/volume calls
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

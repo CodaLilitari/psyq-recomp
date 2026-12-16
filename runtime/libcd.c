@@ -527,3 +527,64 @@ void psx_libcd_cdinit(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *w,
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- the small getters, callback registration and the mode-selected init ------------------- */
+
+void psx_libcd_get_status(psx_cpu *c, uint32_t pc, const psx_libcd_control_layout *l) {
+    c->cycles += 8;
+    c->r[2] = psx_lbu(c, l->status_byte, pc);
+}
+
+void psx_libcd_get_mode(psx_cpu *c, uint32_t pc, const psx_libcd_cw_layout *l) {
+    c->cycles += 8;
+    c->r[2] = psx_lbu(c, l->saved_mode, pc);
+}
+
+void psx_libcd_get_setloc(psx_cpu *c, uint32_t pc, const psx_libcd_cw_layout *l) {
+    (void)pc;
+    c->cycles += 3;
+    c->r[2] = l->saved_setloc;
+}
+
+void psx_libcd_sync_callback(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *w) {
+    c->cycles += 10;
+    uint32_t old = psx_lw(c, w->sync_callback, pc);
+    psx_sw(c, w->sync_callback, c->r[4], pc);
+    c->r[2] = old;
+}
+
+void psx_libcd_data_callback(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *w) {
+    c->cycles += 10;
+    uint32_t old = psx_lw(c, w->data_callback, pc);
+    psx_sw(c, w->data_callback, c->r[4], pc);
+    c->r[2] = old;
+}
+
+void psx_libcd_init_mode(psx_cpu *c, uint32_t pc, const psx_libcd_init_mode_layout *l) {
+    uint32_t mode = c->r[4];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t value = 1;
+    c->cycles += 8;
+    if (mode == 2u) {
+        c->cycles += 2;
+        guest_call(c, pc, l->light_init, c->r[4], c->r[5]);
+        c->cycles += 2;
+    } else {
+        c->cycles += 2;
+        if (guest_call(c, pc, l->cd_init, c->r[4], c->r[5]) != 0) {
+            c->cycles += 2;
+            value = 0;
+        } else {
+            c->cycles += 5;
+            if (mode == 1u) {
+                c->cycles += 2;
+                value = guest_call(c, pc, l->volume_tail, c->r[4], c->r[5]) == 0 ? 1u : 0u;
+                c->cycles += 4;
+            }
+        }
+    }
+    c->cycles += 12;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}

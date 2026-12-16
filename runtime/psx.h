@@ -251,6 +251,27 @@ typedef struct psx_libcd_cdinit_layout {
 void psx_libcd_cdinit(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait,
                       const psx_libcd_cdinit_layout *layout);
 
+/* The library's small getters and callback registration, over the layouts above:
+ * the status byte, the saved mode byte, the saved Setloc bytes' address, and the
+ * two callback words (registration stores a0 and answers the previous word). */
+void psx_libcd_get_status(psx_cpu *c, uint32_t pc, const psx_libcd_control_layout *layout);
+void psx_libcd_get_mode(psx_cpu *c, uint32_t pc, const psx_libcd_cw_layout *layout);
+void psx_libcd_get_setloc(psx_cpu *c, uint32_t pc, const psx_libcd_cw_layout *layout);
+void psx_libcd_sync_callback(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait);
+void psx_libcd_data_callback(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait);
+
+/* The mode-selected init's guest pieces. */
+typedef struct psx_libcd_init_mode_layout {
+    uint32_t cd_init;     /* guest CD_init entry */
+    uint32_t light_init;  /* guest light init: callbacks cleared, handler installed */
+    uint32_t volume_tail; /* guest volume setup */
+} psx_libcd_init_mode_layout;
+
+/* The mode-selected init, mode in a0: mode 2 runs only the light init; the others
+ * run CD_init and, for mode 1, the volume setup too. Answers 1, or 0 at the first
+ * failing step. */
+void psx_libcd_init_mode(psx_cpu *c, uint32_t pc, const psx_libcd_init_mode_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

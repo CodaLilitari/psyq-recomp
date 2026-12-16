@@ -164,6 +164,29 @@ void harness_cdinit(psx_cpu *c) {
     psx_libcd_cdinit(c, 0, &w, &l);
 }
 
+/* The small-entries test's wrappers, over the same layout addresses. */
+void harness_cd_get_status(psx_cpu *c) {
+    psx_libcd_control_layout l = {0x801001F0u, 0x80100300u, 0, 0};
+    psx_libcd_get_status(c, 0, &l);
+}
+void harness_cd_get_mode(psx_cpu *c) { psx_libcd_cw_layout l = cw_layout(c); psx_libcd_get_mode(c, 0, &l); }
+void harness_cd_get_setloc(psx_cpu *c) { psx_libcd_cw_layout l = cw_layout(c); psx_libcd_get_setloc(c, 0, &l); }
+void harness_cd_sync_callback(psx_cpu *c) {
+    psx_libcd_wait_layout w = wait_layout(c);
+    psx_libcd_sync_callback(c, 0, &w);
+}
+void harness_cd_data_callback(psx_cpu *c) {
+    psx_libcd_wait_layout w = wait_layout(c);
+    psx_libcd_data_callback(c, 0, &w);
+}
+void harness_cd_init_mode(psx_cpu *c) {
+    psx_libcd_init_mode_layout l;
+    l.cd_init = psx_lw(c, 0x801001D8u, 0);
+    l.light_init = psx_lw(c, 0x801001DCu, 0);
+    l.volume_tail = psx_lw(c, 0x801001E0u, 0);
+    psx_libcd_init_mode(c, 0, &l);
+}
+
 /* The CdControl test's layout: status byte in the window, flag table outside it,
  * CD_cw/CD_sync stub addresses in words the program fills. */
 static void control_layouts(psx_cpu *c, psx_libcd_wait_layout *w, psx_libcd_control_layout *l) {
