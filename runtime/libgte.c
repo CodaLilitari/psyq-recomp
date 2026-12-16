@@ -1,0 +1,145 @@
+/* psyq-recomp runtime: native libgte replacements (Phase 4).
+ *
+ * Written from the behaviour of the library as the first game's copy is observed to work
+ * and from psx-spx's GTE chapter; nothing here is library code. First slices: the matrix
+ * and geometry setters, which only move words between the caller's structures and the
+ * GTE control registers, and the square-root and vector-normalize helpers, which drive
+ * the GTE's SQR/GPF commands and its leading-zero count and scale by a table the game
+ * supplies through the layout (games link those tables at their own addresses).
+ *
+ * Each replacement charges the cycles its guest body charged (the emitter's block sums
+ * on the path taken), and the trapping adds and subtracts trap where the guest's do,
+ * through psx_overflow. */
+#include "psx.h"
+
+static uint32_t add_trap(psx_cpu *c, uint32_t pc, uint32_t a, uint32_t b) {
+    uint32_t s = a + b;
+    if (((a ^ s) & (b ^ s)) >> 31) psx_overflow(c, pc);
+    return s;
+}
+static uint32_t sub_trap(psx_cpu *c, uint32_t pc, uint32_t a, uint32_t b) {
+    uint32_t s = a - b;
+    if (((a ^ b) & (a ^ s)) >> 31) psx_overflow(c, pc);
+    return s;
+}
+
+void psx_libgte_set_rot_matrix(psx_cpu *c, uint32_t pc) {
+    c->cycles += 32;
+    uint32_t at = c->r[4];
+    for (int i = 0; i < 5; i++) gte_write_ctrl(c, i, psx_lw(c, at + (uint32_t)i * 4u, pc));
+}
+
+void psx_libgte_set_trans_matrix(psx_cpu *c, uint32_t pc) {
+    c->cycles += 20;
+    uint32_t at = c->r[4];
+    for (int i = 0; i < 3; i++) gte_write_ctrl(c, 5 + i, psx_lw(c, at + 20u + (uint32_t)i * 4u, pc));
+}
+
+void psx_libgte_set_geom_offset(psx_cpu *c, uint32_t pc) {
+    (void)pc;
+    c->cycles += 6;
+    gte_write_ctrl(c, 24, c->r[4] << 16);
+    gte_write_ctrl(c, 25, c->r[5] << 16);
+}
+
+void psx_libgte_set_geom_screen(psx_cpu *c, uint32_t pc) {
+    (void)pc;
+    c->cycles += 3;
+    gte_write_ctrl(c, 26, c->r[4]);
+}
+
+/* The square root the library computes from the leading-zero count: the count (made
+ * even) picks a normalizing shift that brings the value into the table's range, the
+ * table halfword is the root of the normalized value, and a second shift puts it back.
+ * Zero (a count of 32) answers 0. */
+void psx_libgte_square_root0(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *l) {
+    uint32_t value = c->r[4];
+    c->cycles += 7;
+    gte_write_data(c, 30, value);
+    uint32_t count = gte_read_data(c, 31);
+    if (count == 32u) {
+        c->cycles += 2;
+        c->r[2] = 0;
+        return;
+    }
+    c->cycles += 9;
+    uint32_t even = count & 0xFFFFFFFEu;
+    int32_t back = (int32_t)sub_trap(c, pc, 19, even) >> 1;
+    uint32_t norm;
+    int32_t shift = (int32_t)add_trap(c, pc, even, 0xFFFFFFE8u);   /* count - 24 */
+    if (shift >= 0) {
+        c->cycles += 3;
+        norm = value << (shift & 31);
+    } else {
+        c->cycles += 3;
+        norm = (uint32_t)((int32_t)value >> (sub_trap(c, pc, 24, even) & 31));
+    }
+    c->cycles += 12;
+    uint32_t root = psx_lh(c, l->sqrt_table + (add_trap(c, pc, norm, 0xFFFFFFC0u) << 1), pc);
+    if (back >= 0) {
+        c->cycles += 3;
+        c->r[2] = root << (back & 31);
+    } else {
+        c->cycles += 3;
+        c->r[2] = root >> ((int32_t)sub_trap(c, pc, 0, (uint32_t)back) & 31);
+    }
+}
+
+/* The shared body of the two normalize entries: square and sum the three components
+ * in the GTE, take the reciprocal root from the table by the sum's leading-zero count,
+ * multiply through with GPF and shift back. The components enter and leave in x/y/z;
+ * the sum stays in v0 as the guest leaves it. */
+static void normalize(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *l,
+                      uint32_t *x, uint32_t *y, uint32_t *z) {
+    c->cycles += 26;
+    gte_write_data(c, 9, *x);
+    gte_write_data(c, 10, *y);
+    gte_write_data(c, 11, *z);
+    gte_command(c, 0x0A00428u, pc);   /* SQR */
+    uint32_t sum = add_trap(c, pc, add_trap(c, pc, gte_read_data(c, 25), gte_read_data(c, 26)),
+                            gte_read_data(c, 27));
+    gte_write_data(c, 30, sum);
+    uint32_t even = gte_read_data(c, 31) & 0xFFFFFFFEu;
+    int32_t back = (int32_t)sub_trap(c, pc, 31, even) >> 1;
+    uint32_t norm;
+    int32_t shift = (int32_t)add_trap(c, pc, even, 0xFFFFFFE8u);   /* count - 24 */
+    if (shift < 0) {
+        c->cycles += 3;
+        norm = (uint32_t)((int32_t)sum >> (sub_trap(c, pc, 24, even) & 31));
+    } else {
+        c->cycles += 2;
+        norm = sum << (shift & 31);
+    }
+    c->cycles += 29;
+    gte_write_data(c, 8, psx_lh(c, l->rsqrt_table + (add_trap(c, pc, norm, 0xFFFFFFC0u) << 1), pc));
+    gte_write_data(c, 9, *x);
+    gte_write_data(c, 10, *y);
+    gte_write_data(c, 11, *z);
+    gte_command(c, 0x190003Du, pc);   /* GPF */
+    *x = (uint32_t)((int32_t)gte_read_data(c, 25) >> (back & 31));
+    *y = (uint32_t)((int32_t)gte_read_data(c, 26) >> (back & 31));
+    *z = (uint32_t)((int32_t)gte_read_data(c, 27) >> (back & 31));
+    c->r[2] = sum;
+}
+
+void psx_libgte_normalize_long(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *l) {
+    uint32_t in = c->r[4], out = c->r[5];
+    c->cycles += 18;
+    uint32_t x = psx_lw(c, in, pc), y = psx_lw(c, in + 4u, pc), z = psx_lw(c, in + 8u, pc);
+    normalize(c, pc, l, &x, &y, &z);
+    c->cycles += 9;
+    psx_sw(c, out, x, pc);
+    psx_sw(c, out + 4u, y, pc);
+    psx_sw(c, out + 8u, z, pc);
+}
+
+void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *l) {
+    uint32_t in = c->r[4], out = c->r[5];
+    c->cycles += 18;
+    uint32_t x = psx_lh(c, in, pc), y = psx_lh(c, in + 2u, pc), z = psx_lh(c, in + 4u, pc);
+    normalize(c, pc, l, &x, &y, &z);
+    c->cycles += 9;
+    psx_sh(c, out, x, pc);
+    psx_sh(c, out + 2u, y, pc);
+    psx_sh(c, out + 4u, z, pc);
+}

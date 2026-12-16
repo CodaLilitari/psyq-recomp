@@ -1790,6 +1790,74 @@ class Runtime(unittest.TestCase):
                          (1, 1, 0xBEEF, 1, 0, 0, DATA + 0x480))
         self.assertEqual((word(0x148), word(0x14C), word(0x150)), (6, 1, 1))
 
+    def test_native_libgte_setters_sqrt_normalize(self):
+        """The first native libgte entries (emitter overrides): the rotation
+        and translation setters copy a matrix's words into the GTE control
+        registers, the geometry setters shift the offsets and set the
+        projection plane, the square root normalizes by the leading-zero
+        count through the layout's table (filled here with the index itself,
+        so the results are arithmetic on it), and the long/short normalize
+        entries square and sum in the GTE and scale by the constant 4096
+        table, which leaves the components to be shifted back by the count."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for i in range(8):                                    # matrix words 0..28
+            a.li(T1, 0x100 + i); a.sw(T1, 0x80 + 4 * i, S0)
+        a.li(A0, DATA + 0x80); a.jal("setrot"); a.nop()
+        a.li(A0, DATA + 0x80); a.jal("settrans"); a.nop()
+        for reg in range(8):
+            a.cfc2(T1, reg); a.nop(); a.sw(T1, 4 * reg, S0)
+        a.addiu(A0, ZERO, 3); a.addiu(A1, ZERO, -2); a.jal("geomoff"); a.nop()
+        a.addiu(A0, ZERO, 320); a.jal("geomscr"); a.nop()
+        for i, reg in enumerate((24, 25, 26)):
+            a.cfc2(T1, reg); a.nop(); a.sw(T1, 0x20 + 4 * i, S0)
+        a.li(T2, DATA + 0x300); a.addiu(T3, ZERO, 0); a.li(T1, 128)   # sqrt table: entry = index
+        a.label("fillsqrt")
+        a.sh(T3, 0, T2); a.addiu(T2, T2, 2); a.addiu(T3, T3, 1)
+        a.sltu(T0, T3, T1); a.bne(T0, ZERO, "fillsqrt"); a.nop()
+        a.li(T2, DATA + 0x400); a.addiu(T3, ZERO, 0)                  # rsqrt table: all 4096
+        a.label("fillrsqrt")
+        a.li(T0, 4096); a.sh(T0, 0, T2); a.addiu(T2, T2, 2); a.addiu(T3, T3, 1)
+        a.sltu(T0, T3, T1); a.bne(T0, ZERO, "fillrsqrt"); a.nop()
+        a.addiu(A0, ZERO, 0); a.jal("sqrt"); a.nop(); a.sw(V0, 0x30, S0)
+        a.addiu(A0, ZERO, 25); a.jal("sqrt"); a.nop(); a.sw(V0, 0x34, S0)
+        a.li(A0, 100 << 24); a.jal("sqrt"); a.nop(); a.sw(V0, 0x38, S0)
+        for i, v in enumerate((3, 4, 0)):                             # long vector (3,4,0)
+            a.li(T1, v); a.sw(T1, 0xA0 + 4 * i, S0)
+        a.li(A0, DATA + 0xA0); a.li(A1, DATA + 0xB0); a.jal("norml"); a.nop(); a.sw(V0, 0x3C, S0)
+        for i in range(3):
+            a.lw(T1, 0xB0 + 4 * i, S0); a.nop(); a.sw(T1, 0x40 + 4 * i, S0)
+        for i, v in enumerate((0, 5, 0)):                             # short vector (0,5,0)
+            a.li(T1, v); a.sh(T1, 0xC0 + 2 * i, S0)
+        a.li(A0, DATA + 0xC0); a.li(A1, DATA + 0xC8); a.jal("norms"); a.nop(); a.sw(V0, 0x4C, S0)
+        for i in range(3):
+            a.lh(T1, 0xC8 + 2 * i, S0); a.nop(); a.sw(T1, 0x50 + 4 * i, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        for name in ("setrot", "settrans", "geomoff", "geomscr", "sqrt", "norml", "norms"):
+            a.label(name); a.jr(RA); a.nop()                          # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "gtelib", overrides={"setrot": "harness_gte_set_rot",
+                                            "settrans": "harness_gte_set_trans",
+                                            "geomoff": "harness_gte_geom_offset",
+                                            "geomscr": "harness_gte_geom_screen",
+                                            "sqrt": "harness_gte_sqrt",
+                                            "norml": "harness_gte_normalize_long",
+                                            "norms": "harness_gte_normalize_short"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(tuple(word(4 * i) for i in range(8)),
+                         (0x100, 0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107))
+        self.assertEqual((uword(0x20), uword(0x24), word(0x28)), (0x30000, 0xFFFE0000, 320))
+        self.assertEqual((word(0x30), word(0x34), word(0x38)), (0, 2, 36 << 9))
+        # The GPF results keep their 12 fraction bits in the IR reads, so the
+        # components come back as (3,4,0) << 12 and (0,5,0) << 12, each
+        # shifted right by the count's (31-26)/2 = 2.
+        self.assertEqual((word(0x3C), word(0x40), word(0x44), word(0x48)), (25, 3072, 4096, 0))
+        self.assertEqual((word(0x4C), word(0x50), word(0x54), word(0x58)), (25, 0, 5120, 0))
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

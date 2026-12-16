@@ -573,6 +573,41 @@ typedef struct psx_libcd_stream_handler_layout {
 void psx_libcd_stream_handler(psx_cpu *c, uint32_t pc,
                               const psx_libcd_stream_handler_layout *layout);
 
+/* libgte's rotation-matrix setter (matrix): copies the matrix's five packed
+ * words into GTE control registers 0..4. */
+void psx_libgte_set_rot_matrix(psx_cpu *c, uint32_t pc);
+
+/* libgte's translation-vector setter (matrix): copies the three words at
+ * matrix+20 into GTE control registers 5..7. */
+void psx_libgte_set_trans_matrix(psx_cpu *c, uint32_t pc);
+
+/* libgte's geometry-offset setter (x, y): the offsets shifted up 16 bits
+ * into GTE control registers 24 and 25 (OFX, OFY). */
+void psx_libgte_set_geom_offset(psx_cpu *c, uint32_t pc);
+
+/* libgte's projection-plane setter (h): GTE control register 26 (H). */
+void psx_libgte_set_geom_screen(psx_cpu *c, uint32_t pc);
+
+/* The two guest tables libgte's square root and normalize scale by, at the
+ * addresses the guest's own displacements name for its zero entry. */
+typedef struct psx_libgte_tables_layout {
+    uint32_t sqrt_table;   /* square-root table (halfwords) */
+    uint32_t rsqrt_table;  /* reciprocal-root table (halfwords) */
+} psx_libgte_tables_layout;
+
+/* libgte's square root (value): the leading-zero count made even picks a
+ * normalizing shift, the table gives the normalized root, and a second
+ * shift puts it back; zero answers 0. Trapping arithmetic traps as the
+ * guest's does. */
+void psx_libgte_square_root0(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *layout);
+
+/* libgte's vector normalize, long and short forms (in, out): the components
+ * are squared and summed in the GTE, scaled by the reciprocal root of the
+ * sum from the layout's table (through GPF), shifted back by the count,
+ * and stored to out; the sum is left in the answer register. */
+void psx_libgte_normalize_long(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *layout);
+void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
