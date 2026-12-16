@@ -2131,6 +2131,39 @@ class Runtime(unittest.TestCase):
         self.assertEqual(tuple(word(0x1D8 + 4 * i) for i in range(9)),
                          (0x1000, 0x1000, -0x1000, 0, 0x1000, 0x1000, 0x1000, -0x1000, 0x1000))
 
+    def test_native_libgte_rot_matrix_gte(self):
+        """The GTE rotation-matrix builders over the same synthetic trig
+        table as the plain builders' test (entry 0: sine 0, cosine 1000h;
+        entry 256: both 1000h). The second GTE builder (second angle's
+        sine alone, positive, at offset 4) builds the identity at zero
+        angles and combines its web at (-256, 0, -256)."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, 0x1000 << 16); a.sw(T1, 0x400, S0)
+        a.li(T1, (0x1000 << 16) | 0x1000); a.sw(T1, 0x400 + 4 * 256, S0)
+        a.sh(ZERO, 0, S0); a.sh(ZERO, 2, S0); a.sh(ZERO, 4, S0)
+        a.li(A0, DATA); a.li(A1, DATA + 0x40); a.jal("rotg1"); a.nop(); a.sw(V0, 0x60, S0)
+        for i in range(9):
+            a.lh(T1, 0x40 + 2 * i, S0); a.nop(); a.sw(T1, 0x80 + 4 * i, S0)
+        a.addiu(T1, ZERO, -256); a.sh(T1, 0, S0); a.sh(T1, 4, S0)
+        a.li(A0, DATA); a.li(A1, DATA + 0x40); a.jal("rotg1"); a.nop(); a.sw(V0, 0x64, S0)
+        for i in range(9):
+            a.lh(T1, 0x40 + 2 * i, S0); a.nop(); a.sw(T1, 0xC0 + 4 * i, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("rotg1"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "gterotg", overrides={"rotg1": "harness_gte_rot_matrix_gte_second"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x60), uword(0x64)), (DATA + 0x40, DATA + 0x40))
+        self.assertEqual(tuple(word(0x80 + 4 * i) for i in range(9)),
+                         (0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000))
+        self.assertEqual(tuple(word(0xC0 + 4 * i) for i in range(9)),
+                         (0x1000, 0x1000, 0, -0x1000, 0x1000, 0x1000, 0x1000, -0x1000, 0x1000))
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0
