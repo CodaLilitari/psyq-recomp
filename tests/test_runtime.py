@@ -533,6 +533,74 @@ class Runtime(unittest.TestCase):
         word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
         self.assertEqual([word(0), word(4)], [0x11112222, 0x33334444])
 
+    # -- the GPU's primitives: clipped to the drawing area, offset, textured, blended --
+
+    def draw_area(self, a: Asm) -> None:
+        gp0(a, 0xE1000400, 0xE3000000, 0xE4000000 | (239 << 10) | 319, 0xE5000000)   # E1: draw to display allowed
+
+    def test_gpu_flat_triangle_fills_to_its_edges(self):
+        """A flat triangle lands inside its edges only; the pixel past the hypotenuse stays empty."""
+        def vert(x, y):
+            return (y << 16) | x
+        def body(a):
+            self.draw_area(a)
+            gp0(a, 0x200000FF, vert(10, 10), vert(26, 10), vert(10, 26))   # flat red
+            gpu_readback(a, 10, 10, 4, 1, 0x00)
+            gpu_readback(a, 24, 10, 4, 1, 0x08)
+        stop, _, ram = self.run_program(self.gpu_main(body), "main", "gpu-tri")
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0), word(4)], [0x001F001F, 0x001F001F])
+        self.assertEqual([word(8), word(0xC)], [0x0000001F, 0])  # x=24 in, x=25..27 past the edge
+
+    def test_gpu_textured_rect_through_a_clut(self):
+        """A raw-texture rectangle samples a 4-bit texture through its CLUT; colour 0 is transparent."""
+        def body(a):
+            self.draw_area(a)
+            gp0(a, 0xA0000000, (256 << 16) | 0, (1 << 16) | 1, 0x0321)      # texels 1,2,3,0 in page (0,256)
+            gp0(a, 0xA0000000, (300 << 16) | 0, (1 << 16) | 4, 0x001F0000, 0x7C0003E0)   # CLUT: -, red, green, blue
+            gp0(a, 0xA0000000, (20 << 16) | 20, (1 << 16) | 4, 0x12341234, 0x12341234)   # backdrop
+            gp0(a, 0xE1000410)                                               # texpage: base (0,256), 4-bit, draw allowed
+            gp0(a, 0x65000000, (20 << 16) | 20, (0x4B00 << 16), (1 << 16) | 4)           # raw textured rect
+            gpu_readback(a, 20, 20, 4, 1, 0x00)
+        stop, _, ram = self.run_program(self.gpu_main(body), "main", "gpu-rect-tex")
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0), word(4)], [0x03E0001F, 0x12347C00])
+
+    def test_gpu_semi_transparent_rect_averages_with_backdrop(self):
+        """Mode 0 blending in 8-bit space: half of red over blue gives 15 red and 15 blue."""
+        def body(a):
+            self.draw_area(a)
+            gp0(a, 0xA0000000, (40 << 16) | 40, (1 << 16) | 2, 0x7C007C00)   # blue backdrop
+            gp0(a, 0xE1000400)                                               # semi-transparency mode 0, draw allowed
+            gp0(a, 0x620000F8, (40 << 16) | 40, (1 << 16) | 2)               # semi-transparent red rect
+            gpu_readback(a, 40, 40, 2, 1, 0x00)
+        stop, _, ram = self.run_program(self.gpu_main(body), "main", "gpu-rect-blend")
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0), 0x3C0F3C0F)
+
+    def test_gpu_lines_flat_and_gouraud(self):
+        """Endpoints are included; a gouraud line reaches each vertex colour at its ends."""
+        def vert(x, y):
+            return (y << 16) | x
+        def body(a):
+            self.draw_area(a)
+            gp0(a, 0x4000F800, vert(5, 5), vert(8, 5))                       # flat green
+            gp0(a, 0x50000000, vert(10, 30), 0x000000F8, vert(18, 30))       # gouraud black to red
+            gpu_readback(a, 5, 5, 4, 1, 0x00)
+            gpu_readback(a, 9, 5, 1, 1, 0x08)
+            gpu_readback(a, 10, 30, 9, 1, 0x10)
+        stop, _, ram = self.run_program(self.gpu_main(body), "main", "gpu-lines")
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0), word(4), word(8)], [0x03E003E0, 0x03E003E0, 0])
+        shades = [int.from_bytes(ram[0x10 + 2 * i:0x12 + 2 * i], "little") for i in range(9)]
+        self.assertEqual(shades[0], 0)
+        self.assertEqual(shades[4], 15)          # halfway: 248 * 4/8 = 124, 124>>3 = 15
+        self.assertEqual(shades[8], 31)
+
     def test_gpu_mask_bit_guards_transfers(self):
         """GP0(E6h): set-mask forces bit15 on written halfwords; check-mask then protects them."""
         def body(a):

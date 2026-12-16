@@ -1,11 +1,17 @@
-/* psyq-recomp runtime: the GPU's registers, VRAM, transfers and video timing (psx-spx, "GPU").
+/* psyq-recomp runtime: the GPU's registers, VRAM, transfers, drawing and video timing
+ * (psx-spx, "GPU").
  *
  * VRAM is real: the transfer commands and the quick fill land in it halfword by halfword, with
  * the parameter masking, wrapping and mask-bit rules psx-spx gives ("GPU Memory Transfer
- * Commands"), and a frame can be written out from the display area for checks. The rendering
- * primitives are still only parsed and counted; drawing them is the next piece. GP1 commands
- * set what GPUSTAT shows. The GPU is always ready for commands and DMA. The vblank interrupt
- * comes at line 240 of every 263-line NTSC frame.
+ * Commands"), and a frame can be written out from the display area for checks. The primitives
+ * are drawn into it by a CPU renderer: polygons (two triangles to a quad), lines and
+ * rectangles, flat, gouraud and textured, with the drawing area and offset, texture pages,
+ * CLUTs and windows, semi-transparency, dithering and the mask bit. Colours travel as 8-bit
+ * channels (a 5-bit channel expands by bit replication); modulation, blending and the final
+ * 24-to-15-bit conversion follow psx-spx's formulas, and interpolation is integer barycentric
+ * at pixel centres with the top-left rule, so a run is the same every time. GP1 commands set
+ * what GPUSTAT shows. The GPU is always ready for commands and DMA. The vblank interrupt comes
+ * at line 240 of every 263-line NTSC frame.
  */
 #include <string.h>
 
@@ -138,11 +144,303 @@ static void copy_vram(void) {
             put_halfword(dx + col, dy + row, *vram_at(sx + col, sy + row));
 }
 
+/* ---- the renderer (psx-spx, "GPU Render Polygon/Line/Rectangle Commands" and "GPU Rendering
+ * Attributes") ----------------------------------------------------------------------------------- */
+typedef struct col { int r, g, b; } col;                 /* 8-bit channels, unclamped while blending */
+typedef struct vtx { int x, y, u, v; col c; } vtx;
+
+static int s11(uint32_t v) { v &= 0x7FF; return (v & 0x400) ? (int)v - 0x800 : (int)v; }
+static int clamp255(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+static int expand5(uint32_t c) { return (int)((c << 3) | (c >> 2)); }
+static col col24(uint32_t word) { col c = {(int)(word & 0xFF), (int)(word >> 8 & 0xFF), (int)(word >> 16 & 0xFF)}; return c; }
+
+static int draw_x1(void) { return (int)(draw_env[3] & 0x3FF); }
+static int draw_y1(void) { return (int)((draw_env[3] >> 10) & 0x1FF); }
+static int draw_x2(void) { return (int)(draw_env[4] & 0x3FF); }
+static int draw_y2(void) { return (int)((draw_env[4] >> 10) & 0x1FF); }
+static int draw_off_x(void) { return s11(draw_env[5]); }
+static int draw_off_y(void) { return s11(draw_env[5] >> 11); }
+
+static void display_rect(uint32_t *dx, uint32_t *dy, uint32_t *w, uint32_t *h) {
+    uint32_t start = display[5] & 0xFFFFFFu;
+    *dx = start & 0x3FF;
+    *dy = (start >> 10) & 0x1FF;
+    *w = psx_gpu_hres_dots();
+    uint32_t range = display[7] & 0xFFFFFFu;
+    *h = range ? ((range >> 10) & 0x3FF) - (range & 0x3FF) : 0;
+    if (!*h || *h > VRAM_H) *h = ((stat_bits >> 19) & 1) && ((stat_bits >> 22) & 1) ? 480 : 240;
+}
+
+static const int8_t dither_table[4][4] = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}};
+
+/* One pixel of a primitive: clip, display-area and mask rules, semi-transparency, dither. */
+static void plot(int x, int y, col f, int semi, int abr, int dither, int tex_bit15) {
+    if (x < draw_x1() || x > draw_x2() || y < draw_y1() || y > draw_y2()) return;
+    if (!((draw_env[1] >> 10) & 1)) {           /* drawing to the display area is prohibited */
+        uint32_t dx, dy, dw, dh;
+        display_rect(&dx, &dy, &dw, &dh);
+        if (((uint32_t)(x - (int)dx) & (VRAM_W - 1)) < dw && ((uint32_t)(y - (int)dy) & (VRAM_H - 1)) < dh) return;
+    }
+    uint16_t *at = vram_at((uint32_t)x, (uint32_t)y);
+    if (mask_check() && (*at & 0x8000)) return;
+    if (semi) {
+        int b[3] = {expand5(*at & 0x1F), expand5(*at >> 5 & 0x1F), expand5(*at >> 10 & 0x1F)};
+        int *fc[3] = {&f.r, &f.g, &f.b};
+        for (int i = 0; i < 3; i++) {
+            int v = *fc[i];
+            *fc[i] = abr == 0 ? (b[i] + v) / 2 : abr == 1 ? b[i] + v : abr == 2 ? b[i] - v : b[i] + v / 4;
+        }
+    }
+    int off = dither ? dither_table[y & 3][x & 3] : 0;
+    uint16_t pixel = (uint16_t)((clamp255(f.r + off) >> 3) | ((clamp255(f.g + off) >> 3) << 5) |
+                                ((clamp255(f.b + off) >> 3) << 10));
+    if (mask_set() || tex_bit15) pixel |= 0x8000;
+    *at = pixel;
+}
+
+/* A texel through the texture window and page; 0 returned for the fully transparent colour. */
+static int fetch_texel(int u, int v, uint32_t tpage, uint32_t clut, uint16_t *out) {
+    uint32_t win = draw_env[2];
+    uint32_t mx = win & 0x1F, my = (win >> 5) & 0x1F, ox = (win >> 10) & 0x1F, oy = (win >> 15) & 0x1F;
+    uint32_t uu = ((uint32_t)u & ~(mx * 8)) | ((ox & mx) * 8);
+    uint32_t vv = ((uint32_t)v & ~(my * 8)) | ((oy & my) * 8);
+    uu &= 0xFF; vv &= 0xFF;
+    uint32_t base_x = (tpage & 0xF) * 64, base_y = ((tpage >> 4) & 1) * 256 + ((tpage >> 11) & 1) * 512;
+    unsigned depth = (tpage >> 7) & 3;
+    uint16_t colour;
+    if (depth >= 2) {
+        colour = *vram_at(base_x + uu, base_y + vv);
+    } else {
+        uint32_t index;
+        if (depth == 1) {
+            uint16_t hw = *vram_at(base_x + uu / 2, base_y + vv);
+            index = (hw >> ((uu & 1) * 8)) & 0xFF;
+        } else {
+            uint16_t hw = *vram_at(base_x + uu / 4, base_y + vv);
+            index = (hw >> ((uu & 3) * 4)) & 0xF;
+        }
+        colour = *vram_at(((clut & 0x3F) * 16) + index, (clut >> 6) & 0x1FF);
+    }
+    *out = colour;
+    return colour != 0;
+}
+
+static col texel_col(uint16_t tex, col vcol, int raw) {
+    col t = {expand5(tex & 0x1F), expand5(tex >> 5 & 0x1F), expand5(tex >> 10 & 0x1F)};
+    if (raw) return t;
+    t.r = clamp255(t.r * vcol.r / 128);
+    t.g = clamp255(t.g * vcol.g / 128);
+    t.b = clamp255(t.b * vcol.b / 128);
+    return t;
+}
+
+static vtx read_vertex(uint32_t word) {
+    vtx v;
+    v.x = s11(word) + draw_off_x();
+    v.y = s11(word >> 16) + draw_off_y();
+    v.u = v.v = 0;
+    v.c = (col){0, 0, 0};
+    return v;
+}
+
+static int too_big(const vtx *vs, int n) {
+    int minx = vs[0].x, maxx = vs[0].x, miny = vs[0].y, maxy = vs[0].y;
+    for (int i = 1; i < n; i++) {
+        if (vs[i].x < minx) minx = vs[i].x;
+        if (vs[i].x > maxx) maxx = vs[i].x;
+        if (vs[i].y < miny) miny = vs[i].y;
+        if (vs[i].y > maxy) maxy = vs[i].y;
+    }
+    return maxx - minx > 1023 || maxy - miny > 511;
+}
+
+static long long edge2(int ax, int ay, int bx, int by, int px, int py) {
+    return (long long)(bx - ax) * (py - ay) - (long long)(by - ay) * (px - ax);
+}
+
+static int top_left(int ax, int ay, int bx, int by) { return by < ay || (by == ay && bx > ax); }
+
+static void draw_triangle(vtx a, vtx b, vtx c, int textured, int raw, int abe, int gouraud,
+                          uint32_t tpage, uint32_t clut) {
+    vtx vs[3] = {a, b, c};
+    if (too_big(vs, 3)) return;
+    int ax = 2 * a.x, ay = 2 * a.y, bx = 2 * b.x, by = 2 * b.y, cx = 2 * c.x, cy = 2 * c.y;
+    long long area = edge2(ax, ay, bx, by, cx, cy);
+    if (!area) return;
+    if (area < 0) {   /* walk every triangle in the same (positive) winding */
+        vtx tv = vs[1]; vs[1] = vs[2]; vs[2] = tv;
+        int ti = bx; bx = cx; cx = ti; ti = by; by = cy; cy = ti;
+        area = -area;
+    }
+    int xs[3] = {ax, bx, cx}, ys[3] = {ay, by, cy};
+    int minx = vs[0].x, maxx = vs[0].x, miny = vs[0].y, maxy = vs[0].y;
+    for (int i = 1; i < 3; i++) {
+        if (vs[i].x < minx) minx = vs[i].x;
+        if (vs[i].x > maxx) maxx = vs[i].x;
+        if (vs[i].y < miny) miny = vs[i].y;
+        if (vs[i].y > maxy) maxy = vs[i].y;
+    }
+    if (minx < draw_x1()) minx = draw_x1();
+    if (miny < draw_y1()) miny = draw_y1();
+    if (maxx > draw_x2()) maxx = draw_x2();
+    if (maxy > draw_y2()) maxy = draw_y2();
+    int dither = ((draw_env[1] >> 9) & 1) && (gouraud || (textured && !raw));
+    int abr = (tpage >> 5) & 3;
+    for (int y = miny; y <= maxy; y++) {
+        for (int x = minx; x <= maxx; x++) {
+            int px = 2 * x + 1, py = 2 * y + 1;
+            long long w[3];
+            int inside = 1;
+            for (int i = 0; i < 3; i++) {
+                int s = (i + 1) % 3, e = (i + 2) % 3;
+                w[i] = edge2(xs[s], ys[s], xs[e], ys[e], px, py);
+                if (w[i] < 0 || (w[i] == 0 && !top_left(xs[s], ys[s], xs[e], ys[e]))) inside = 0;
+            }
+            if (!inside) continue;
+            col f;
+            f.r = (int)((vs[0].c.r * w[0] + vs[1].c.r * w[1] + vs[2].c.r * w[2]) / area);
+            f.g = (int)((vs[0].c.g * w[0] + vs[1].c.g * w[1] + vs[2].c.g * w[2]) / area);
+            f.b = (int)((vs[0].c.b * w[0] + vs[1].c.b * w[1] + vs[2].c.b * w[2]) / area);
+            int semi = abe, tex15 = 0;
+            if (textured) {
+                int u = (int)((vs[0].u * w[0] + vs[1].u * w[1] + vs[2].u * w[2]) / area);
+                int v = (int)((vs[0].v * w[0] + vs[1].v * w[1] + vs[2].v * w[2]) / area);
+                uint16_t tex;
+                if (!fetch_texel(u, v, tpage, clut, &tex)) continue;
+                tex15 = (tex >> 15) & 1;
+                semi = abe && tex15;
+                f = texel_col(tex, f, raw);
+            }
+            plot(x, y, f, semi, abr, dither, tex15);
+        }
+    }
+}
+
+static void draw_segment(vtx a, vtx b, int abe) {
+    if (too_big((vtx[]){a, b}, 2)) return;
+    int dx = b.x - a.x, dy = b.y - a.y;
+    int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    int steps = adx > ady ? adx : ady;
+    int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
+    int err = adx - ady, x = a.x, y = a.y;
+    int dither = (draw_env[1] >> 9) & 1;
+    int abr = (draw_env[1] >> 5) & 3;
+    for (;;) {
+        col f = a.c;
+        if (steps) {
+            int t = adx >= ady ? (x - a.x < 0 ? a.x - x : x - a.x) : (y - a.y < 0 ? a.y - y : y - a.y);
+            f.r = (a.c.r * (steps - t) + b.c.r * t) / steps;
+            f.g = (a.c.g * (steps - t) + b.c.g * t) / steps;
+            f.b = (a.c.b * (steps - t) + b.c.b * t) / steps;
+        }
+        plot(x, y, f, abe, abr, dither, 0);
+        if (x == b.x && y == b.y) break;
+        int e2 = 2 * err;
+        if (e2 > -ady) { err -= ady; x += sx; }
+        if (e2 < adx) { err += adx; y += sy; }
+    }
+}
+
+/* Poly-lines stream past their first segment: the parser keeps the previous vertex here. */
+static vtx poly_prev;
+static col poly_flat, poly_pending;
+static int poly_gouraud, poly_abe, poly_have_colour;
+
+static void draw_polygon(void) {
+    uint32_t w0 = command[0];
+    int raw = (w0 >> 24) & 1, abe = (w0 >> 25) & 1, textured = (w0 >> 26) & 1;
+    int quad = (w0 >> 27) & 1, gouraud = (w0 >> 28) & 1;
+    int n = quad ? 4 : 3;
+    vtx vs[4];
+    uint32_t clut = 0, tpage = draw_env[1];
+    col first = col24(w0);
+    unsigned idx = 1;
+    for (int i = 0; i < n; i++) {
+        col c = i == 0 ? first : gouraud ? col24(command[idx++]) : first;
+        vs[i] = read_vertex(command[idx++]);
+        vs[i].c = c;
+        if (textured) {
+            uint32_t uv = command[idx++];
+            vs[i].u = uv & 0xFF;
+            vs[i].v = (uv >> 8) & 0xFF;
+            if (i == 0) clut = uv >> 16;
+            if (i == 1) {
+                uint32_t at = uv >> 16;   /* the texture page; bits E1 alone owns stay E1's */
+                tpage = (draw_env[1] & ((1u << 9) | (1u << 10) | (1u << 12) | (1u << 13))) | (at & (0x1FFu | (1u << 11)));
+            }
+        }
+    }
+    if (too_big(vs, n)) return;
+    draw_triangle(vs[0], vs[1], vs[2], textured, raw, abe, gouraud, tpage, clut);
+    if (quad) draw_triangle(vs[1], vs[2], vs[3], textured, raw, abe, gouraud, tpage, clut);
+}
+
+static void draw_line_command(void) {
+    uint32_t w0 = command[0];
+    int abe = (w0 >> 25) & 1, pll = (w0 >> 27) & 1, gouraud = (w0 >> 28) & 1;
+    col first = col24(w0);
+    vtx a = read_vertex(command[1]);
+    a.c = first;
+    vtx b = read_vertex(command[gouraud ? 3 : 2]);
+    b.c = gouraud ? col24(command[2]) : first;
+    if (!pll) counts[COUNT_LINE]++;
+    draw_segment(a, b, abe);
+    if (pll) {
+        polyline = 1;
+        poly_prev = b;
+        poly_flat = first;
+        poly_gouraud = gouraud;
+        poly_abe = abe;
+        poly_have_colour = 0;
+    }
+}
+
+static void draw_rect_command(void) {
+    uint32_t w0 = command[0];
+    int raw = (w0 >> 24) & 1, abe = (w0 >> 25) & 1, textured = (w0 >> 26) & 1;
+    unsigned siz = (w0 >> 27) & 3;
+    col base = col24(w0);
+    vtx at = read_vertex(command[1]);
+    unsigned idx = 2;
+    uint32_t clut = 0;
+    int u0 = 0, v0 = 0;
+    if (textured) {
+        uint32_t uv = command[idx++];
+        u0 = uv & 0xFF;
+        v0 = (uv >> 8) & 0xFF;
+        clut = uv >> 16;
+    }
+    int w, h;
+    if (siz == 0) {
+        uint32_t size = command[idx];
+        w = (int)((((size & 0xFFFF) - 1) & 0x3FF) + 1);
+        h = (int)(((((size >> 16) & 0xFFFF) - 1) & 0x1FF) + 1);
+    } else {
+        w = h = siz == 1 ? 1 : siz == 2 ? 8 : 16;
+    }
+    int ustep = (draw_env[1] >> 12) & 1 ? -1 : 1, vstep = (draw_env[1] >> 13) & 1 ? -1 : 1;
+    int abr = (draw_env[1] >> 5) & 3;
+    for (int row = 0; row < h; row++) {
+        for (int column = 0; column < w; column++) {
+            col f = base;
+            int semi = abe, tex15 = 0;
+            if (textured) {
+                uint16_t tex;
+                if (!fetch_texel(u0 + ustep * column, v0 + vstep * row, draw_env[1], clut, &tex)) continue;
+                tex15 = (tex >> 15) & 1;
+                semi = abe && tex15;
+                f = texel_col(tex, base, raw);
+            }
+            plot(at.x + column, at.y + row, f, semi, abr, 0, tex15);   /* rectangles never dither */
+        }
+    }
+}
+
 static void execute(void) {
     uint32_t op = command[0] >> 24;
-    if (op >= 0x20 && op < 0x40) counts[COUNT_POLYGON]++;
-    else if (op >= 0x40 && op < 0x60) counts[COUNT_LINE]++;
-    else if (op >= 0x60 && op < 0x80) counts[COUNT_RECT]++;
+    if (op >= 0x20 && op < 0x40) { counts[COUNT_POLYGON]++; draw_polygon(); }
+    else if (op >= 0x40 && op < 0x60) draw_line_command();   /* counts itself (poly-lines at their end) */
+    else if (op >= 0x60 && op < 0x80) { counts[COUNT_RECT]++; draw_rect_command(); }
     else if (op == 0x02) { counts[COUNT_FILL]++; fill_rect(); }
     else if (op >= 0x80 && op < 0xA0) { counts[COUNT_COPY]++; copy_vram(); }
     else if (op >= 0xA0 && op < 0xE0) {
@@ -173,15 +471,24 @@ void psx_gpu_gp0(uint32_t word) {
         return;
     }
     if (polyline) {
-        if ((word & 0xF000F000u) == 0x50005000u) { polyline = 0; counts[COUNT_LINE]++; }
+        if (poly_gouraud && !poly_have_colour) {
+            if ((word & 0xF000F000u) == 0x50005000u) { polyline = 0; counts[COUNT_LINE]++; return; }
+            poly_pending = col24(word);
+            poly_have_colour = 1;
+            return;
+        }
+        if (!poly_gouraud && (word & 0xF000F000u) == 0x50005000u) { polyline = 0; counts[COUNT_LINE]++; return; }
+        vtx next = read_vertex(word);
+        next.c = poly_gouraud ? poly_pending : poly_flat;
+        poly_have_colour = 0;
+        draw_segment(poly_prev, next, poly_abe);
+        poly_prev = next;
         return;
     }
     if (command_words == 0) command_need = command_length(word);
     command[command_words++] = word;
     if (command_words < command_need) return;
     command_words = 0;
-    uint32_t op = command[0] >> 24;
-    if (op >= 0x48 && op < 0x60 && (op & 0x08)) { polyline = 1; return; }
     execute();
 }
 
@@ -269,7 +576,7 @@ void psx_gpu_write_frame(FILE *out) {
 }
 
 void psx_gpu_report(FILE *out) {
-    fprintf(out, "GPU (transfers and fills land in VRAM; primitives are counted, not drawn yet): %llu polygons, %llu lines, %llu rectangles, "
+    fprintf(out, "GPU (primitives drawn into VRAM by the CPU renderer): %llu polygons, %llu lines, %llu rectangles, "
             "%llu fills, %llu VRAM copies, %llu words to VRAM, %llu words read back, %llu other\n",
             (unsigned long long)counts[COUNT_POLYGON], (unsigned long long)counts[COUNT_LINE],
             (unsigned long long)counts[COUNT_RECT], (unsigned long long)counts[COUNT_FILL],

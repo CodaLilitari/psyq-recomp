@@ -10,7 +10,7 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
   Vespera (Gemini in Antigravity, by Google DeepMind): Windows build check and fixes
 
   Muse Code (muse-wonder-full-1.0, by Meta): host fibers and fiber-safe stopping,
-  the GTE commands, VRAM and its transfers, tests
+  the GTE commands, VRAM and the CPU renderer, tests
 
 These credits are attribution notices under Section 4(d) of the Apache License,
 Version 2.0, and are covered by the psyq-recomp AI Attribution Addendum
