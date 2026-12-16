@@ -59,11 +59,16 @@ void psx_libcd_int_to_pos(psx_cpu *c, uint32_t pc) {
 /* ---- the completion waits ------------------------------------------------------------------ */
 
 /* The waits charge what the guest bodies charged on the path taken — the first game's
- * emitted block sums for entry, each pass, dispatch, the result copy and the epilogue.
- * The guest helpers and callbacks they call charge themselves. The one piece left out
- * is the timeout message (its two print calls), like VSync's. Time spent waiting still
- * passes through device events, so a wait that needs several events takes fewer, longer
- * passes than the guest's spin took short ones; the totals agree to within a pass. */
+ * emitted block sums for entry, each pass, dispatch, the result copy and the epilogue —
+ * and check for due events where the guest's backward branches do, so a waiting pass
+ * here is the guest's pass, cycle for cycle. The guest helpers and callbacks they call
+ * charge themselves. The one piece left out is the timeout message (its two print
+ * calls), like VSync's. */
+
+/* What recompiled code does at a backward branch: run whatever has come due. */
+static void loop_check(psx_cpu *c, uint32_t pc) {
+    if (c->cycles >= psx_next_event) psx_events(c, pc);
+}
 
 /* One call into guest code with two arguments. Guest functions keep their own stack
  * discipline, so the caller's stack (r29) serves; everything the waits keep lives in
@@ -132,6 +137,7 @@ static void manual_dispatch(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout
                 c->cycles += 2;
             }
         }
+        loop_check(c, pc);
     }
     c->cycles += 9;
     psx_sb(c, port0, saved, pc);
@@ -142,6 +148,7 @@ static void copy_result(psx_cpu *c, uint32_t pc, uint32_t from, uint32_t to) {
     for (int i = 0; i < 8; i++) {
         c->cycles += 11;
         psx_sb(c, to + (uint32_t)i, psx_lbu(c, from + (uint32_t)i, pc), pc);
+        loop_check(c, pc);
     }
 }
 
@@ -173,7 +180,7 @@ static void wait_run(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l, ui
         if (check(c, pc, l, result, &value)) break;
         c->cycles += 2;
         if (mode != 0) { value = 0; break; }
-        psx_wait_event(c, pc);
+        loop_check(c, pc);
     }
     c->cycles += 52;
     c->r[29] = saved_sp;
@@ -248,7 +255,7 @@ void psx_libcd_datasync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l)
         }
         if (check_datasync(c, pc, l, 0, &value)) break;
         if (mode != 0) { value = 1; break; }
-        psx_wait_event(c, pc);
+        loop_check(c, pc);
     }
     c->cycles += 32;
     c->r[29] = saved_sp;
