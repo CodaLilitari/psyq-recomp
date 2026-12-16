@@ -424,6 +424,55 @@ void psx_libgte_rot_matrix_first_neg(psx_cpu *c, uint32_t pc, const psx_libgte_t
     psx_sh(c, out + 12u, (0u - (uint32_t)((int32_t)(uint32_t)((uint64_t)s2 * c3) >> 12)) + t, pc);
 }
 
+/* The first GTE rotation-matrix builder: the same packed table, but the
+ * products run through four GPF commands (the two cos(second) products stay
+ * on the CPU) and the nine elements go out as packed words. The second
+ * angle is in the middle role: its negated sine stands alone at offset 12,
+ * cos(second)*sin(first) at 14 and cos(second)*cos(first) at 16. The body
+ * is one straight block, charged whole; it answers a1 and leaves the last
+ * GPF's results in IR1..3 and MAC1..3, as the guest does. */
+void psx_libgte_rot_matrix_gte_second_neg(psx_cpu *c, uint32_t pc, const psx_libgte_trig_layout *l) {
+    uint32_t angles = c->r[4], out = c->r[5];
+    uint32_t s1, c1, s2, c2, s3, c3;
+    c->cycles += 184;
+    c->r[2] = out;
+    uint32_t a3rd = psx_lh(c, angles + 4u, pc);
+    uint32_t pair = psx_lw(c, angles, pc);
+    trig_pair(c, pc, l, a3rd, &s3, &c3);
+    trig_pair(c, pc, l, (uint32_t)((int32_t)pair >> 16), &s2, &c2);
+    trig_pair(c, pc, l, (uint32_t)(int32_t)(int16_t)pair, &s1, &c1);
+    gte_write_data(c, 8, c1);
+    gte_write_data(c, 9, s2);
+    gte_write_data(c, 10, s3);
+    gte_write_data(c, 11, c3);
+    gte_command(c, 0x198003Du, pc);   /* GPF: (s2, s3, c3) * c1 */
+    uint32_t x1 = gte_read_data(c, 9), x2 = gte_read_data(c, 10), x3 = gte_read_data(c, 11);
+    gte_write_data(c, 8, s1);
+    gte_write_data(c, 9, s2);
+    gte_write_data(c, 10, s3);
+    gte_write_data(c, 11, c3);
+    gte_command(c, 0x198003Du, pc);   /* GPF: (s2, s3, c3) * s1 */
+    psx_sh(c, out + 16u, (uint32_t)((int32_t)(uint32_t)((uint64_t)c2 * c1) >> 12), pc);
+    uint32_t y1 = gte_read_data(c, 9), y2 = gte_read_data(c, 10), y3 = gte_read_data(c, 11);
+    gte_write_data(c, 8, c3);
+    gte_write_data(c, 9, c2);
+    gte_write_data(c, 10, y1);
+    gte_write_data(c, 11, x1);
+    gte_command(c, 0x198003Du, pc);   /* GPF: (c2, s2*s1, s2*c1) * c3 */
+    uint32_t z1 = gte_read_data(c, 9), z2 = gte_read_data(c, 10), z3 = gte_read_data(c, 11);
+    gte_write_data(c, 8, s3);
+    gte_write_data(c, 9, c2);
+    gte_write_data(c, 10, y1);
+    gte_write_data(c, 11, x1);
+    psx_sw(c, out + 12u, ((0u - s2) & 0xFFFFu)
+           | ((uint32_t)((int32_t)(uint32_t)((uint64_t)c2 * s1) >> 12) << 16), pc);
+    gte_command(c, 0x198003Du, pc);   /* GPF: (c2, s2*s1, s2*c1) * s3 */
+    uint32_t w1 = gte_read_data(c, 9), w2 = gte_read_data(c, 10), w3 = gte_read_data(c, 11);
+    psx_sw(c, out, (z1 & 0xFFFFu) | ((z2 - x2) << 16), pc);
+    psx_sw(c, out + 4u, ((z3 + y2) & 0xFFFFu) | (w1 << 16), pc);
+    psx_sw(c, out + 8u, ((w2 + x3) & 0xFFFFu) | ((w3 - y3) << 16), pc);
+}
+
 /* The geometry init: parks the return address in the layout's word, runs the
  * guest helper (the library's own set-up, still guest code), enables COP2 in
  * the COP0 status register, and loads the default geometry state: ZSF3 341,
