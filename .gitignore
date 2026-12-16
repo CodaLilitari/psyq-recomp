@@ -1,0 +1,39 @@
+# Never commit game files, BIOS images or anything from Sony's or SN Systems' development kits.
+*.[bB][iI][nN]
+*.[cC][uU][eE]
+*.[iI][sS][oO]
+*.[iI][mM][gG]
+*.[cC][hH][dD]
+*.[eE][cC][mM]
+*.[pP][bB][pP]
+*.[mM][dD][fF]
+*.[mM][dD][sS]
+*.[cC][cC][dD]
+*.[sS][uU][bB]
+*.7[zZ]
+*.[eE][xX][eE]
+*.[sS][tT][rR]
+*.[xX][aA]
+*.[vV][aA][gG]
+*.[vV][aA][bB]
+*.[vV][hH]
+*.[vV][bB]
+*.[sS][eE][qQ]
+*.[tT][iI][mM]
+*.[tT][mM][dD]
+*.[oO][vV][rR]
+*.[lL][iI][bB]
+*.[oO][bB][jJ]
+*.[wW][aA][vV]
+/disc/
+/extracted/
+/game/
+/psx-work/
+
+# Recompiler output is derived from a game's code: generate it locally, never commit it.
+/generated/
+
+# Build and tool output
+/build/
+__pycache__/
+*.pyc

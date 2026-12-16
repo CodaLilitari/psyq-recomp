@@ -1,0 +1,16 @@
+psyq-recomp
+Copyright 2026 Andrei Kiralv
+
+psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by name:
+
+  Red (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and documentation
+
+These credits are attribution notices under Section 4(d) of the Apache License,
+Version 2.0, and are covered by the psyq-recomp AI Attribution Addendum
+(LICENSE-ADDENDUM.md).
+
+PlayStation is a trademark of Sony Interactive Entertainment. "PSY-Q" refers to
+the development kit for it: SN Systems' tools with Sony's libraries. This
+project is not affiliated with or endorsed by Sony, SN Systems or any game
+publisher. It contains no code from Sony's or SN Systems' development kits, no
+BIOS and no game data. All trademarks belong to their respective owners.

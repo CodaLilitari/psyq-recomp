@@ -1,0 +1,56 @@
+# psyq-recomp
+
+A clean-room toolkit for native PC ports of PlayStation games built with Sony's PSY-Q libraries. The plan: translate the game's own MIPS R3000A code into C ahead of time, and stop the PlayStation at the library boundary. Calls into libgpu, libgte, libcd, libspu, libpad, libetc and the rest land in native code instead of running over models of the console's chips. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp) and works the same way.
+
+**Status, 15 December 2026: day one.** The disc reader and the survey tool are written and tested. The recompiler and runtime are not started. [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
+
+**First project** · OpenMKSF, a native PC port of *Mortal Kombat: Special Forces* (PlayStation, USA). It uses this toolkit as a submodule.
+
+## Why
+
+- **A port, not an emulator.** No interpreter, no JIT, no BIOS, and no model of the GPU, SPU, CD controller or MDEC wherever the game goes through its libraries.
+- **The gap it fills.** PsyCross and PsyZ already replace PSY-Q natively, but only for games whose source has been decompiled first. The PlayStation recompilers recompile the game and keep models of the console's chips under it (PS1Recomp intercepts a few PSY-Q calls such as VSync and DrawOTag, and still runs GPU, SPU and CD-ROM models). Nobody we found recompiles the game *and* replaces the libraries. [Prior art](docs/prior-art.md) has the survey, with licences.
+- **Permissive.** Apache-2.0, written from documentation and observed behaviour. The two public PlayStation recompilers we found are GPL-3.0 (PS1Recomp) and PolyForm Noncommercial (PSXRecomp).
+- **Reusable.** PSY-Q games link the same libraries, so the replacements and the signature sets that find them carry over from game to game.
+- **Built for features.** The library boundary is where resolution, widescreen, texture packs, keyboard and mouse and better sound hook in.
+
+## Try the tools without a disc
+
+Run these from the toolkit root with Python 3.10 or newer. They need only the standard library.
+
+```sh
+python -B -m unittest discover tests
+```
+
+The tests build a small synthetic disc image and synthetic MIPS code in memory.
+
+## Survey your own disc
+
+Use a fresh directory outside the checkout. In these examples the image is in `../psx-work`. The tools open game images read-only.
+
+```sh
+python -B tools/psxdisc.py identify ../psx-work/game.cue
+python -B tools/psxdisc.py ls ../psx-work/game.cue --hash --tsv ../psx-work/files.tsv
+python -B tools/psxdisc.py extract ../psx-work/game.cue ../psx-work/extracted /SYSTEM.CNF /SLUS_000.00
+python -B tools/psxscan.py ../psx-work/extracted/SLUS_000.00 --lib-start 0x80070000 --tsv ../psx-work/functions.tsv
+```
+
+- `psxdisc.py` reads CUE/BIN images (Mode 1 or Mode 2, 2048, 2336 or 2352-byte sectors) and bare images. `identify` prints track hashes in the forms redump.org uses (CRC32, MD5, SHA-1), the licence text, `SYSTEM.CNF` and the boot executable's header. `ls` lists every file with its first sector, its XA attributes and how many Form 2 sectors (movie and XA audio) it holds. `extract` writes Form 2 files as raw sectors.
+- `psxscan.py` follows control flow through a PS-X EXE or a raw overlay. It reports functions, BIOS call stubs, I/O register access (direct, and through the data words the libraries keep register addresses in), GTE use and calls that leave the binary. Give `--lib-start` the first address of the linked libraries to count the library boundary: library functions called from game code.
+
+Keep reports and extracted files local. Only publish names, addresses and hashes, after review.
+
+## No game data, no SDK code
+
+This repository never contains disc images, files from discs, BIOS images, recompiled game code, or any code from Sony's or SN Systems' development kits: no headers, no library objects, no sample code, and no decompiled library code. Each game project tells you how to use your own disc. Rules for contributors, human or AI: [AGENTS.md](AGENTS.md).
+
+## Credits
+
+- **Andrei Kiralv**: project lead
+- **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey, documentation
+
+## License
+
+[Apache License 2.0](LICENSE) with the [AI Attribution Addendum](LICENSE-ADDENDUM.md). Redistributions, modified or not, must keep the credits in [NOTICE](NOTICE), including those for the project's AI collaborators.
+
+PlayStation is a trademark of Sony Interactive Entertainment. PSY-Q is the development kit licensed developers used for it: SN Systems' tools with Sony's libraries. This project is not affiliated with or endorsed by Sony, SN Systems or any game publisher.

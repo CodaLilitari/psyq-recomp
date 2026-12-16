@@ -1,0 +1,1 @@
+Project rules live in [AGENTS.md](AGENTS.md). Read it before working in this repository. Where the work stands: [docs/handoff.md](docs/handoff.md). The design: [docs/architecture.md](docs/architecture.md).
