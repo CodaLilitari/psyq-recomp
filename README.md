@@ -1,16 +1,16 @@
 # psyq-recomp
 
-A clean-room toolkit for native PC ports of PlayStation games built with Sony's PSY-Q libraries. The plan: translate the game's own MIPS R3000A code into C ahead of time, and stop the PlayStation at the library boundary. Calls into libgpu, libgte, libcd, libspu, libpad, libetc and the rest land in native code instead of running over models of the console's chips. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp) and works the same way.
+A clean-room toolkit for native PC ports of PlayStation games built with Sony's PSY-Q libraries. The plan: translate the game's own MIPS R3000A code into C ahead of time, and stop the PlayStation at the library boundary. Calls into libgpu, libgte, libcd, libspu, libpad, libetc and the rest land in native code. Models of the console's chips exist only as the baseline those replacements are checked against, and are switched off as each family is replaced. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp) and works the same way.
 
-**Status, 15 December 2026: day one.** The disc reader and the survey tool are written and tested. The recompiler and runtime are not started. [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
+**Status, 15 December 2026: day one.** The disc reader and the survey tool are written and tested; the design, the baseline arrangement included, is agreed. The recompiler and runtime are not started. [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
 
 **First project** · OpenMKSF, a native PC port of *Mortal Kombat: Special Forces* (PlayStation, USA). It uses this toolkit as a submodule.
 
 ## Why
 
-- **A port, not an emulator.** No interpreter, no JIT, no BIOS, and no model of the GPU, SPU, CD controller or MDEC wherever the game goes through its libraries.
-- **The gap it fills.** PsyCross and PsyZ already replace PSY-Q natively, but only for games whose source has been decompiled first. The PlayStation recompilers recompile the game and keep models of the console's chips under it (PS1Recomp intercepts a few PSY-Q calls such as VSync and DrawOTag, and still runs GPU, SPU and CD-ROM models). Nobody we found recompiles the game *and* replaces the libraries. [Prior art](docs/prior-art.md) has the survey, with licences.
-- **Permissive.** Apache-2.0, written from documentation and observed behaviour. The two public PlayStation recompilers we found are GPL-3.0 (PS1Recomp) and PolyForm Noncommercial (PSXRecomp).
+- **A port, not an emulator.** No interpreter, no JIT, no BIOS image. The product has no model of the GPU, SPU, CD controller or MDEC wherever the game goes through its libraries; the models live in the baseline, as the reference.
+- **The gap it fills.** PsyCross and PsyZ already replace PSY-Q natively, but only for games whose source has been decompiled first. The PlayStation recompilers recompile the game and keep models of the console's chips under it as the main path; PS1Recomp and RecompOne answer some PSY-Q calls natively. Nobody we found recompiles the game, replaces the libraries *and* retires the models. [Prior art](docs/prior-art.md) has the survey, with licences.
+- **Permissive.** Apache-2.0, written from documentation and observed behaviour. Of the PlayStation recompilers we found, PS1Recomp is GPL-3.0 and PSXRecomp is PolyForm Noncommercial. RecompOne is MIT and is our design reference, but parts of its repository are not clean ([prior art](docs/prior-art.md#recompone-file-by-file)).
 - **Reusable.** PSY-Q games link the same libraries, so the replacements and the signature sets that find them carry over from game to game.
 - **Built for features.** The library boundary is where resolution, widescreen, texture packs, keyboard and mouse and better sound hook in.
 
@@ -47,7 +47,7 @@ This repository never contains disc images, files from discs, BIOS images, recom
 ## Credits
 
 - **Andrei Kiralv**: project lead
-- **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey, documentation
+- **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, documentation
 
 ## License
 

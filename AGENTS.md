@@ -2,29 +2,32 @@
 
 These rules apply to human contributors and AI agents alike. The design is in [docs/architecture.md](docs/architecture.md); where the work stands is in [docs/handoff.md](docs/handoff.md).
 
-## Direction: replace libraries, do not model the machine
+## Direction: replace libraries; device models only as the reference
 
-Andrei set this for the PlayStation work on 15 December 2026, as for [katana-recomp](https://github.com/CodaLilitari/katana-recomp): a port, "not a glorified emulation".
+Andrei set this for the PlayStation work on 15 December 2026: a port, "not a glorified emulation", with the same arrangement katana-recomp has had since 14 December.
 
-- The game's own MIPS code is recompiled ahead of time. Calls into PSY-Q libraries land in native replacements; the libraries are identified, not recompiled into the product.
-- Do not write a model of the GPU, SPU, CD controller, MDEC, DMA, timers or interrupt controller. Register-level handling is added only where a game's own code touches that hardware directly, and the commit message says which game function does it.
-- **Open question for Andrei:** katana-recomp brought games up on recompiled libraries over device models and uses that build as the reference for native code. Red's recommendation here is to skip that baseline and take reference behaviour from a stock emulator run outside the project (frames, RAM at safe points, call logs), because the first PSY-Q game surveyed never touches I/O registers outside its libraries. Until Andrei decides, write no device model.
-- A replacement is finished when the game behaves the same with it as on the reference, at the points the tests compare.
+- **The product:** the game's own MIPS code, recompiled, with the PSY-Q library functions it calls replaced by native code. Replacements are the work.
+- **The baseline:** the game *and its libraries* recompiled over models of the console's devices (GPU, SPU, CD controller, MDEC, DMA, timers, interrupt controller, controller and memory-card port), with BIOS calls answered natively and no BIOS image. It brings a game up and is the reference replacements are checked against: same code, same runtime, same timing, call by call. It is not the product.
+- Device models go only as deep as the games need to run as that reference. Once a game runs, new model work needs a reason in the commit message: game code that touches that hardware directly, or a fault that stops the baseline serving as the reference.
+- A replacement is finished when the game behaves the same with it as on the baseline, and the model under that family can be switched off.
+- A stock emulator, run outside the project, is an occasional independent check. It catches faults the baseline shares with the replacements, such as a recompiler or GTE bug.
 
 ## Generic only
 
-This repository holds what every PSY-Q game can use: the recompiler, the runtime, the native library replacements, the signature sets and the tools. Anything that belongs to one game (its addresses, overlay table, symbol names, config, patches, feature glue) lives in that game's repository, which uses this one as a submodule. The first is OpenMKSF.
+This repository holds what every PSY-Q game can use: the recompiler, the runtime, the device models of the baseline, the native library replacements, the signature sets and the tools. Anything that belongs to one game (its addresses, overlay table, symbol names, config, patches, feature glue) lives in that game's repository, which uses this one as a submodule. The first is OpenMKSF.
 
 ## Never commit game files or SDK code
 
 - No retail game data: no disc images, no files from a disc or anything converted from them (a texture saved as a PNG is still the texture), no BIOS images. Screenshots of a build running are documentation and are fine; a game's own repository is the place for them.
 - **No code derived from a game:** recompiler output is generated locally under `generated/` and never committed. Decompiled game code belongs in a separate decompilation repository, never here.
-- **No code from Sony's or SN Systems' development kits**, leaked or otherwise: no headers, no library objects, no sample code, and no decompiled library code. That rules out PsyZ's `decomp/` directory and the psxsdk sources in sotn-decomp, which are decompiled PSY-Q. The replacements are written from what the libraries are observed to do in game binaries and from public documentation such as psx-spx.
-- Library signatures (byte patterns with relocated operands masked, plus hashes) are fine: they identify functions without containing them.
+- **No code from Sony's or SN Systems' development kits**, leaked or otherwise: no headers, no library objects, no sample code, no decompiled library code, and no dumps of library machine code. That rules out PsyZ's `decomp/` directory, the psxsdk sources in sotn-decomp, and RecompOne's `psyq.json` (over a million instruction words of PSY-Q libraries, about 89% of them unmasked). The replacements are written from what the libraries are observed to do in game binaries and from public documentation such as psx-spx.
+- Library signatures are fine when they are byte patterns with the relocated operands masked, plus hashes, built from game binaries: they identify functions without containing them.
 
 ## Clean room: no copyleft or non-commercial code
 
-The project is Apache-2.0 with an attribution addendum. Do not copy, translate or closely paraphrase code from PS1Recomp (GPL-3.0), PSXRecomp (PolyForm Noncommercial), sotn-decomp (AGPL-3.0), or from PlayStation emulators (DuckStation, Mednafen and Beetle PSX, PCSX-Redux and their relatives). Reading their documentation for ideas is fine; say so in `docs/` when an idea came from one. Permissively licensed code (BSD, MIT, zlib, public domain), such as SDL or libchdr, can be vendored with its licence kept intact. PsyCross and PsyZ are MIT, but check where any header or table came from before taking it, and never take anything derived from Sony's SDK.
+The project is Apache-2.0 with an attribution addendum. Do not copy, translate or closely paraphrase code from PS1Recomp (GPL-3.0), PSXRecomp (PolyForm Noncommercial), sotn-decomp (AGPL-3.0), or from PlayStation emulators (DuckStation, Mednafen and Beetle PSX, PCSX-Redux and their relatives). Reading their documentation for ideas is fine; say so in `docs/` when an idea came from one. Permissively licensed code (BSD, MIT, zlib, public domain), such as SDL or libchdr, can be vendored with its licence kept intact.
+
+**RecompOne** is MIT and may be read, and ported file by file after a review recorded in [docs/prior-art.md](docs/prior-art.md#recompone-file-by-file), with its notice kept. Never take its `psyq.json` (above), the reverb in `RecompOne.Runtime/Hardware/Spu.cs` (marked in its source as copied from DuckStation), the poly-line handling in `RecompOne.Runtime/Gpu/Gpu.cs` (worked out from DuckStation's, by its own comment and commit `0916f49`), or its UI assets (controller art from PCSX2 under GPL-3.0). PsyCross and PsyZ are MIT too: check where any header or table came from before taking it.
 
 ## Evidence
 
@@ -32,10 +35,10 @@ Every claim in `docs/` should point at something checkable: a psx-spx section, a
 
 ## Code
 
-- Runtime and generated code: C11. The recompiler and the analysis tools: Python 3.10+, standard library preferred; name any extra dependency at the top of the script.
+- Runtime, device models and generated code: C11. The recompiler and the analysis tools: Python 3.10+, standard library preferred; name any extra dependency at the top of the script.
 - Tools that read game files must be read-only.
 - The runtime must stay deterministic for a given input stream: no wall-clock time, host thread order or uninitialised memory may reach game-visible state.
 
 ## Credits
 
-Add yourself to the Credits section of `README.md` when you contribute. AI collaborators also go in `NOTICE`, whose credits the license addendum protects (`LICENSE-ADDENDUM.md`).
+Add yourself to the Credits section of `README.md` when you contribute. AI collaborators also go in `NOTICE`, whose credits the license addendum protects (`LICENSE-ADDENDUM.md`). Code ported from another project keeps its licence notice in `NOTICE` and in the file.
