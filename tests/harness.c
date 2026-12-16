@@ -120,6 +120,22 @@ void harness_cd_mix(psx_cpu *c) {
     psx_libcd_mix(c, 0, &layout);
 }
 
+/* The libcd waits test's layout: state in the test's RAM window at DATA+0x100.., the
+ * guest helper and callback addresses in words at DATA+0x150.. the program fills. */
+static psx_libcd_wait_layout wait_layout(psx_cpu *c) {
+    psx_libcd_wait_layout l = {0x80100100u, 0x80100108u, 0x80100120u, 0x80100130u, 0x80100134u,
+                               0x80100138u, 0x8010013Cu, 0, 0, 0, 0,
+                               0x80100200u, 0x80100210u, 0x80100220u};
+    l.vsync = psx_lw(c, 0x80100150u, 0);
+    l.irq_live = psx_lw(c, 0x80100154u, 0);
+    l.poll = psx_lw(c, 0x80100158u, 0);
+    l.timeout_reset = psx_lw(c, 0x8010015Cu, 0);
+    return l;
+}
+void harness_cd_sync(psx_cpu *c) { psx_libcd_wait_layout l = wait_layout(c); psx_libcd_sync(c, 0, &l); }
+void harness_cd_ready(psx_cpu *c) { psx_libcd_wait_layout l = wait_layout(c); psx_libcd_ready(c, 0, &l); }
+void harness_cd_datasync(psx_cpu *c) { psx_libcd_wait_layout l = wait_layout(c); psx_libcd_datasync(c, 0, &l); }
+
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {

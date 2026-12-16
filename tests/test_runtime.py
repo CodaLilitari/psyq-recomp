@@ -294,6 +294,110 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0), 1)                       # CdMix returns 1
         self.assertEqual(word(4), 0x2)                     # Setmode answered: motor on
 
+    def test_native_libcd_waits(self):
+        """The native CD_sync/CD_ready/CD_datasync (emitter overrides) over synthetic
+        library state: completion codes and result copies, the immediate answer while
+        pending, datasync's busy bit, manual callback dispatch with the index port
+        restored, and the timeout. Guest helpers are small stubs in the program."""
+        a = Asm(BASE)
+        a.label("vsync_stub")                              # returns the counter, then steps it
+        a.li(T0, DATA); a.lw(V0, 0x160, T0); a.lw(T1, 0x188, T0); a.nop()
+        a.addu(T1, T1, V0); a.sw(T1, 0x160, T0); a.jr(RA); a.nop()
+        a.label("irq_stub")
+        a.li(T0, DATA); a.lw(V0, 0x164, T0); a.jr(RA); a.nop()
+        a.label("poll_stub")                               # pending bits; each read consumes one
+        a.li(T0, DATA); a.lw(V0, 0x168, T0); a.nop()
+        a.andi(T2, V0, 4); a.beq(T2, ZERO, "poll_c2"); a.nop()
+        a.andi(T2, V0, 0xFFFB); a.j("poll_store"); a.nop()
+        a.label("poll_c2"); a.andi(T2, V0, 0xFFFD)
+        a.label("poll_store"); a.sw(T2, 0x168, T0)
+        a.lui(T1, 0x1F80); a.addiu(T2, ZERO, 2); a.sb(T2, 0x1800, T1)   # disturbs the index
+        a.jr(RA); a.nop()
+        a.label("reset_stub")
+        a.li(T0, DATA); a.lw(T1, 0x16C, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x16C, T0)
+        a.jr(RA); a.nop()
+        a.label("data_cb")
+        a.li(T0, DATA); a.sw(A0, 0x170, T0); a.sw(A1, 0x174, T0)
+        a.lw(T1, 0x180, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x180, T0); a.jr(RA); a.nop()
+        a.label("sync_cb")
+        a.li(T0, DATA); a.sw(A0, 0x178, T0); a.sw(A1, 0x17C, T0)
+        a.lw(T1, 0x184, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x184, T0); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA); a.sw(SP, 0x24, S0)                 # stack pointer before
+        a.li(T1, 0x1F801800); a.sw(T1, 0x138, S0)          # port0 word
+        a.li(T1, DATA + 0x140); a.sw(T1, 0x13C, S0)        # busy word points at a RAM word
+        for slot, stub in ((0x150, "vsync_stub"), (0x154, "irq_stub"), (0x158, "poll_stub"),
+                           (0x15C, "reset_stub"), (0x130, "data_cb"), (0x134, "sync_cb")):
+            a.li(T1, a.labels[stub]); a.sw(T1, slot, S0)
+        a.li(T1, 0x04030201); a.sw(T1, 0x108, S0)          # three 8-byte result blocks
+        a.li(T1, 0x08070605); a.sw(T1, 0x10C, S0)
+        a.li(T1, 0x14131211); a.sw(T1, 0x110, S0)
+        a.li(T1, 0x18171615); a.sw(T1, 0x114, S0)
+        a.li(T1, 0x24232221); a.sw(T1, 0x118, S0)
+        a.li(T1, 0x28272625); a.sw(T1, 0x11C, S0)
+        a.addiu(T1, ZERO, 5); a.sb(T1, 0x100, S0)          # command finished with code 5
+        a.addiu(A0, ZERO, 1); a.li(A1, DATA + 0x190); a.jal("sync"); a.nop(); a.sw(V0, 0, S0)
+        a.lbu(T1, 0x100, S0); a.nop(); a.sw(T1, 0x2C, S0)  # the byte it leaves behind
+        a.lw(T1, 0x120, S0); a.nop(); a.sw(T1, 0x38, S0)   # deadline block snapshot
+        a.lw(T1, 0x124, S0); a.nop(); a.sw(T1, 0x3C, S0)
+        a.lw(T1, 0x128, S0); a.nop(); a.sw(T1, 0x40, S0)
+        a.addiu(T1, ZERO, 1); a.sb(T1, 0x100, S0)          # still pending
+        a.addiu(A0, ZERO, 1); a.li(A1, DATA + 0x190); a.jal("sync"); a.nop(); a.sw(V0, 4, S0)
+        a.lbu(T1, 0x100, S0); a.nop(); a.sw(T1, 0x34, S0)
+        a.addiu(T1, ZERO, 3); a.sb(T1, 0x101, S0)          # both data codes set
+        a.addiu(T1, ZERO, 7); a.sb(T1, 0x102, S0)
+        a.addiu(A0, ZERO, 1); a.li(A1, DATA + 0x1A0); a.jal("ready"); a.nop(); a.sw(V0, 8, S0)
+        a.lw(T1, 0x100, S0); a.nop(); a.sw(T1, 0x30, S0)   # end byte cleared, ready byte kept
+        a.addiu(A0, ZERO, 1); a.li(A1, DATA + 0x1A8); a.jal("ready"); a.nop(); a.sw(V0, 0xC, S0)
+        a.li(T1, 0x01000000); a.sw(T1, 0x140, S0)          # DMA busy
+        a.addiu(A0, ZERO, 1); a.jal("datasync"); a.nop(); a.sw(V0, 0x10, S0)
+        a.sw(ZERO, 0x140, S0)
+        a.addiu(A0, ZERO, 1); a.jal("datasync"); a.nop(); a.sw(V0, 0x14, S0)
+        a.lui(T0, 0x1F80); a.addiu(T1, ZERO, 1); a.sb(T1, 0x1800, T0)   # index 1
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x164, S0)          # interrupts not delivering
+        a.addiu(T1, ZERO, 6); a.sw(T1, 0x168, S0)          # both callback bits
+        a.sb(ZERO, 0x100, S0)
+        a.addiu(T1, ZERO, 0x2A); a.sb(T1, 0x101, S0)
+        a.addiu(A0, ZERO, 1); a.li(A1, DATA + 0x190); a.jal("sync"); a.nop(); a.sw(V0, 0x18, S0)
+        a.lui(T0, 0x1F80); a.lbu(T1, 0x1800, T0); a.nop(); a.andi(T1, T1, 3); a.sw(T1, 0x1C, S0)
+        a.sw(ZERO, 0x164, S0)
+        a.addiu(T1, ZERO, 500); a.sw(T1, 0x188, S0)        # vblanks run past the deadline
+        a.addiu(A0, ZERO, 0); a.li(A1, DATA + 0x190); a.jal("sync"); a.nop(); a.sw(V0, 0x20, S0)
+        a.sw(SP, 0x28, S0)                                 # stack pointer after
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("sync"); a.jr(RA); a.nop()                 # native (tests/harness.c)
+        a.label("ready"); a.jr(RA); a.nop()
+        a.label("datasync"); a.jr(RA); a.nop()
+        stop, _, ram = self.run_program(
+            a, "main", "cdwaits",
+            overrides={"sync": "harness_cd_sync", "ready": "harness_cd_ready",
+                       "datasync": "harness_cd_datasync"},
+            roots=["vsync_stub", "irq_stub", "poll_stub", "reset_stub", "data_cb", "sync_cb"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0), 5)                       # the finished command's code
+        self.assertEqual(ram[0x190:0x198], bytes(range(1, 9)))
+        self.assertEqual(word(0x2C), 2)                    # sync leaves 2 in the byte
+        self.assertEqual((word(0x38), word(0x3C)), (960, 1))   # deadline, one pass counted
+        self.assertEqual(uword(0x40), DATA + 0x200)        # CD_sync's reason
+        self.assertEqual((word(4), word(0x34)), (0, 1))    # pending: 0 at once, byte kept
+        self.assertEqual(word(8), 7)                       # data-end wins over data-ready
+        self.assertEqual(ram[0x1A0:0x1A8], bytes(range(0x21, 0x29)))
+        self.assertEqual(ram[0x30:0x33], bytes([1, 3, 0]))     # end cleared, ready kept
+        self.assertEqual(word(0xC), 3)
+        self.assertEqual(ram[0x1A8:0x1B0], bytes(range(0x11, 0x19)))
+        self.assertEqual((word(0x10), word(0x14)), (1, 0))     # datasync busy, then idle
+        self.assertEqual(word(0x18), 0)                    # dispatch ran, still pending
+        self.assertEqual((word(0x180), word(0x170)), (1, 0x2A))   # data callback, code byte
+        self.assertEqual(uword(0x174), DATA + 0x110)       # its result block
+        self.assertEqual((word(0x184), word(0x178)), (1, 0))      # sync callback
+        self.assertEqual(uword(0x17C), DATA + 0x108)
+        self.assertEqual(word(0x1C), 1)                    # index port restored
+        self.assertEqual((word(0x20), word(0x16C)), (-1, 1))      # timeout, reset ran once
+        self.assertEqual(word(0x24), word(0x28))           # stack pointer preserved
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

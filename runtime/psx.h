@@ -134,6 +134,38 @@ typedef struct psx_libcd_mix_layout {
  * are read from the layout words each call, as the library does. */
 void psx_libcd_mix(psx_cpu *c, uint32_t pc, const psx_libcd_mix_layout *layout);
 
+/* libcd's completion waits work on state the guest interrupt handler maintains, all in
+ * the guest's library data area, plus three small guest helpers they call: the vblank
+ * counter (VSync(-1)), a live-interrupts test, and the controller poll used to dispatch
+ * callbacks by hand while interrupts are not delivering. The game names them all. */
+typedef struct psx_libcd_wait_layout {
+    uint32_t sync_bytes;      /* 3 bytes: command, data-ready and data-end result codes */
+    uint32_t results;         /* 3 x 8 response bytes in the same order */
+    uint32_t deadline;        /* {vblank deadline, iteration counter, caller's name} */
+    uint32_t data_callback;   /* word holding the data callback, or 0 for none */
+    uint32_t sync_callback;   /* word holding the command callback, or 0 for none */
+    uint32_t port0_word;      /* word holding the index port address (1F801800h) */
+    uint32_t dma_busy_word;   /* word holding a register whose 01000000h bit is DMA busy */
+    uint32_t vsync;           /* guest VSync entry, called with -1 */
+    uint32_t irq_live;        /* guest helper: nonzero when interrupts are not delivering */
+    uint32_t poll;            /* guest helper: poll the controller, interrupt bits back */
+    uint32_t timeout_reset;   /* guest helper run after a timeout */
+    uint32_t sync_reason;     /* CD_sync's name string, stored into the deadline block */
+    uint32_t ready_reason;    /* CD_ready's */
+    uint32_t datasync_reason; /* CD_datasync's */
+} psx_libcd_wait_layout;
+
+/* libcd CD_sync(mode, result) in a0/a1, result code in v0: returns the command code
+ * (2 or 5, leaving 2 in the byte) with the 8 response bytes copied to result, 0 at
+ * once when mode is nonzero and nothing has finished, -1 on the 960-vblank timeout.
+ * CD_ready the same for the two data codes (either nonzero code, byte cleared).
+ * CD_datasync reports the DMA busy bit instead: 0 idle, 1 busy, -1 on timeout.
+ * Waiting runs device events, as inside recompiled code. The timeout's message is
+ * not printed; the reset helper still runs. */
+void psx_libcd_sync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *layout);
+void psx_libcd_ready(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *layout);
+void psx_libcd_datasync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
