@@ -103,34 +103,54 @@ static void transfer(psx_cpu *c, int n) {
 uint32_t psx_dma_read(psx_cpu *c, uint32_t physical, int size) {
     (void)c; (void)size;
     uint32_t reg = physical & ~3u;
-    if (reg == 0x1F8010F0u) return dpcr;
-    if (reg == 0x1F8010F4u) return dicr;
-    int n = (int)((reg - 0x1F801080u) >> 4);
-    if (n < 0 || n > 6) return 0;
-    switch (reg & 0xC) {
-    case 0x0: return madr[n];
-    case 0x4: return bcr[n];
-    case 0x8: return chcr[n];
-    default: return 0;
+    uint32_t value;
+    if (reg == 0x1F8010F0u) value = dpcr;
+    else if (reg == 0x1F8010F4u) value = dicr;
+    else {
+        int n = (int)((reg - 0x1F801080u) >> 4);
+        if (n < 0 || n > 6) return 0;
+        switch (reg & 0xC) {
+        case 0x0: value = madr[n]; break;
+        case 0x4: value = bcr[n]; break;
+        case 0x8: value = chcr[n]; break;
+        default: return 0;
+        }
     }
+    return value >> (8 * (physical & 3));        /* byte and halfword reads take their own slice */
+}
+
+/* A byte or halfword write merged into the register it lands in (libraries set DICR's enable
+ * bits by writing its third byte, for one). */
+static uint32_t merged(uint32_t old, uint32_t value, uint32_t physical, int size) {
+    if (size >= 4) return value;
+    unsigned shift = (physical & 3) * 8;
+    uint32_t mask = (size == 1 ? 0xFFu : 0xFFFFu) << shift;
+    return (old & ~mask) | ((value << shift) & mask);
 }
 
 void psx_dma_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {
-    (void)size;
     uint32_t reg = physical & ~3u;
-    if (reg == 0x1F8010F0u) { dpcr = value; return; }
+    if (reg == 0x1F8010F0u) { dpcr = merged(dpcr, value, physical, size); return; }
     if (reg == 0x1F8010F4u) {
-        /* bits 0-5, 15, 16-23 are written; flags 24-30 are acknowledged by writing 1 */
-        dicr = (value & 0x00FF803Fu) | (dicr & ~value & 0x7F000000u);
+        /* Bits 0-5, 15, 16-23 are written; flags 24-30 are acknowledged by writing 1. A sub-word
+         * write touches only its own bytes: it neither rewrites the other control bits nor
+         * acknowledges flags outside them. */
+        unsigned shift = (physical & 3) * 8;
+        uint32_t written = (size >= 4 ? 0xFFFFFFFFu : (size == 1 ? 0xFFu : 0xFFFFu) << shift);
+        uint32_t incoming = merged(dicr, value, physical, size);
+        uint32_t control = 0x00FF803Fu & written;
+        uint32_t flags = dicr & ~(incoming & written) & 0x7F000000u;
+        dicr = (dicr & ~written & ~0x7F000000u) | (incoming & control) | flags;
         update_dicr_irq();
         return;
     }
     int n = (int)((reg - 0x1F801080u) >> 4);
     if (n < 0 || n > 6) return;
     switch (reg & 0xC) {
-    case 0x0: madr[n] = value & 0xFFFFFFu; break;
-    case 0x4: bcr[n] = value; break;
+    case 0x0: madr[n] = merged(madr[n], value, physical, size) & 0xFFFFFFu; break;
+    case 0x4: bcr[n] = merged(bcr[n], value, physical, size); break;
     case 0x8: {
+        value = merged(chcr[n], value, physical, size);
         chcr[n] = n == 6 ? (value & 0x51000000u) | 2u : value;
         unsigned sync = (chcr[n] >> 9) & 3;
         int enabled = (dpcr >> (4 * n + 3)) & 1;

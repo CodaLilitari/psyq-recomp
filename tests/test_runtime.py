@@ -230,6 +230,33 @@ class Runtime(unittest.TestCase):
             self.assertEqual(word(4 * i), (DATA + 4 * (i - 1)) & 0x1FFFFF)
         self.assertEqual(word(0x40) & (1 << 24), 0)                   # busy cleared when it finished
 
+    def test_dma_dicr_byte_writes(self):
+        """DICR's enable byte written and read back a byte at a time, as libraries do around DMA."""
+        a = Asm(BASE)
+        a.label("main")
+        a.lui(T0, 0x1F80)
+        a.li(S0, DATA)
+        a.li(T1, 1 << 27); a.sw(T1, 0x10F0, T0)                       # DPCR: channel 6 enabled
+        a.li(T1, 1 << 23); a.sw(T1, 0x10F4, T0)                       # DICR: master enable only
+        a.lbu(T1, 0x10F6, T0); a.nop(); a.ori(T1, T1, 0x40); a.sb(T1, 0x10F6, T0)   # DICR byte 2: add channel 6
+        a.lw(T1, 0x10F4, T0); a.nop(); a.sw(T1, 0, S0)
+        a.lbu(T1, 0x10F6, T0); a.nop(); a.sw(T1, 4, S0)
+        a.li(T1, DATA + 0x100); a.sw(T1, 0x10E0, T0)                  # an ordering-table clear
+        a.addiu(T1, ZERO, 3); a.sw(T1, 0x10E4, T0)
+        a.li(T1, 0x11000002); a.sw(T1, 0x10E8, T0)
+        a.lw(T1, 0x10F4, T0); a.nop(); a.sw(T1, 8, S0)                 # its flag should be up
+        a.addiu(T1, ZERO, 0x40); a.sb(T1, 0x10F7, T0)                 # acknowledge it by its byte
+        a.lw(T1, 0x10F4, T0); a.nop(); a.sw(T1, 12, S0)
+        a.jr(RA); a.nop()
+        stop, _, ram = self.run_program(a, "main", "dicrbyte")
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")       # noqa: E731
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        self.assertEqual(word(0), 0x00C00000)                         # the byte landed in byte 2
+        self.assertEqual(word(4), 0xC0)                               # and reads back from there
+        self.assertNotEqual(word(8) & (1 << 30), 0)                   # channel 6 flag after the transfer
+        self.assertEqual(word(12) & (1 << 30), 0)                     # acknowledged
+        self.assertEqual(word(12) & 0x00C00000, 0x00C00000)           # enables untouched
+
     def test_mdec_mono_block_by_register(self):
         """MDEC(3) and MDEC(2) set the tables, MDEC(1) decodes one DC-only mono block at 8 bit."""
         scale = [0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82, 0x5A82,
