@@ -394,6 +394,93 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x20), word(0x16C)), (-1, 1))      # timeout, reset ran once
         self.assertEqual(word(0x24), word(0x28))           # stack pointer preserved
 
+    def test_native_libcd_cw(self):
+        """The native CD_cw (emitter override) over synthetic library state and RAM
+        ports: -2 when parameters are missing (nothing sent), the Setloc save and
+        second-response clear, index/parameters/command writes, the wait for the
+        answer with its result copy, -1 on code 5, and the no-wait answer."""
+        a = Asm(BASE)
+        a.label("vsync_stub")                              # steps the counter; completes at a target
+        a.li(T0, DATA); a.lw(V0, 0x160, T0); a.lw(T1, 0x188, T0); a.nop()
+        a.addu(T1, T1, V0); a.sw(T1, 0x160, T0)
+        a.lw(T2, 0x1DC, T0); a.nop(); a.beq(T2, ZERO, "vs_done"); a.nop()
+        a.slt(T3, T1, T2); a.bne(T3, ZERO, "vs_done"); a.nop()
+        a.lbu(T2, 0x1E0, T0); a.nop(); a.sb(T2, 0x100, T0)
+        a.label("vs_done"); a.jr(RA); a.nop()
+        a.label("irq_stub")
+        a.li(T0, DATA); a.lw(V0, 0x164, T0); a.jr(RA); a.nop()
+        a.label("poll_stub")
+        a.li(T0, DATA); a.lw(V0, 0x168, T0); a.jr(RA); a.nop()
+        a.label("reset_stub")
+        a.li(T0, DATA); a.lw(T1, 0x16C, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x16C, T0)
+        a.jr(RA); a.nop()
+        a.label("sync_stub")                               # the drain: counts, answers 2
+        a.li(T0, DATA); a.lw(T1, 0x1D8, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1D8, T0)
+        a.addiu(V0, ZERO, 2); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, stub in ((0x150, "vsync_stub"), (0x154, "irq_stub"), (0x158, "poll_stub"),
+                           (0x15C, "reset_stub"), (0x1D4, "sync_stub")):
+            a.li(T1, a.labels[stub]); a.sw(T1, slot, S0)
+        a.li(T1, DATA + 0x1C8); a.sw(T1, 0x138, S0)        # port words point at RAM bytes
+        a.li(T1, DATA + 0x1C9); a.sw(T1, 0x1CC, S0)
+        a.li(T1, DATA + 0x1CA); a.sw(T1, 0x1D0, S0)
+        a.li(T1, 0xFFFFFFFF); a.sw(T1, 0x1C8, S0)          # port sentinels
+        a.addiu(T1, ZERO, 3); a.sw(T1, 0x300 + 36, S0)     # parameter counts: cmd 9 takes 3
+        a.addiu(T1, ZERO, 4); a.sw(T1, 0x300 + 8, S0)      # Setloc 4
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x300 + 56, S0)     # Setmode 1
+        a.sw(T1, 0x3A0 + 8, S0)                            # Setloc has a second response
+        a.li(T1, 0x24232221); a.sw(T1, 0x108, S0)          # the response block
+        a.li(T1, 0x28272625); a.sw(T1, 0x10C, S0)
+        a.li(T1, 0x04030201); a.sw(T1, 0x1E4, S0)          # parameters 01 02 03 04
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x188, S0)          # vblank step
+        a.addiu(T1, ZERO, 2); a.sb(T1, 0x1E0, S0)          # completion code (changed later)
+        a.addiu(A0, ZERO, 9); a.addiu(A1, ZERO, 0); a.li(A2, DATA + 0x1E8)
+        a.addiu(A3, ZERO, 0); a.jal("cw"); a.nop(); a.sw(V0, 0, S0)     # missing parameters
+        a.lw(T1, 0x1D8, S0); a.nop(); a.sw(T1, 0x18, S0)   # drain calls so far
+        a.lw(T1, 0x1C8, S0); a.nop(); a.sw(T1, 0x1C, S0)   # ports so far
+        a.addiu(T1, ZERO, 9); a.sb(T1, 0x100, S0)          # stale codes to be cleared
+        a.addiu(T1, ZERO, 8); a.sb(T1, 0x101, S0)
+        a.addiu(T1, ZERO, 4); a.sw(T1, 0x1DC, S0)          # complete at counter 4
+        a.addiu(A0, ZERO, 2); a.li(A1, DATA + 0x1E4); a.li(A2, DATA + 0x1E8)
+        a.addiu(A3, ZERO, 0); a.jal("cw"); a.nop(); a.sw(V0, 4, S0)     # Setloc
+        a.lw(T1, 0x128, S0); a.nop(); a.sw(T1, 0x10, S0)   # deadline reason
+        a.lbu(T1, 0x101, S0); a.nop(); a.sw(T1, 0x14, S0)  # second code after
+        a.lbu(T1, 0x1C5, S0); a.nop(); a.sw(T1, 0x20, S0)  # last command
+        a.addiu(T1, ZERO, 5); a.sb(T1, 0x1E0, S0)          # fail the next one
+        a.addiu(T1, ZERO, 7); a.sw(T1, 0x1DC, S0)
+        a.addiu(T1, ZERO, 0x40); a.sb(T1, 0x1E4, S0)
+        a.addiu(A0, ZERO, 14); a.li(A1, DATA + 0x1E4); a.li(A2, DATA + 0x1E8)
+        a.addiu(A3, ZERO, 0); a.jal("cw"); a.nop(); a.sw(V0, 8, S0)     # Setmode, code 5
+        a.sw(ZERO, 0x1DC, S0)                              # nothing completes now
+        a.addiu(T1, ZERO, 7); a.sb(T1, 0x100, S0)
+        a.addiu(A0, ZERO, 9); a.li(A1, DATA + 0x1E4); a.li(A2, DATA + 0x1E8)
+        a.addiu(A3, ZERO, 1); a.jal("cw"); a.nop(); a.sw(V0, 0xC, S0)   # no wait
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("cw"); a.jr(RA); a.nop()                   # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdcw", overrides={"cw": "harness_cd_cw"},
+            roots=["vsync_stub", "irq_stub", "poll_stub", "reset_stub", "sync_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0), -2)                      # parameters missing
+        self.assertEqual(word(0x18), 0)                    # the drain was not called
+        self.assertEqual(uword(0x1C), 0xFFFFFFFF)          # and nothing was sent
+        self.assertEqual(word(4), 0)                       # Setloc answered
+        self.assertEqual(ram[0x1C0:0x1C4], bytes([1, 2, 3, 4]))   # its parameters saved
+        self.assertEqual(word(0x14), 0)                    # second code cleared
+        self.assertEqual(ram[0x1E8:0x1F0], bytes(range(0x21, 0x29)))   # response copied
+        self.assertEqual(uword(0x10), DATA + 0x1F4)        # CD_cw's reason
+        self.assertEqual(word(0x20), 2)                    # last command
+        self.assertEqual(word(8), -1)                      # code 5 fails
+        self.assertEqual(ram[0x1C4], 0x40)                 # mode byte saved
+        self.assertEqual(word(0xC), 0)                     # no-wait answers 0
+        self.assertEqual(ram[0x100], 0)                    # code cleared, never completed
+        self.assertEqual((ram[0x1C8], ram[0x1C9], ram[0x1CA]), (0, 9, 3))   # index, command, last param
+        self.assertEqual(word(0x1D8), 3)                   # one drain per sent command
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

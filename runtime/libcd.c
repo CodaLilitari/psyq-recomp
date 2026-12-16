@@ -262,3 +262,94 @@ void psx_libcd_datasync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l)
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- CD_cw: the command send the waits complete -------------------------------------------- */
+
+void psx_libcd_cw(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *w,
+                  const psx_libcd_cw_layout *l) {
+    uint32_t command = c->r[4], params = c->r[5], result = c->r[6], nowait = c->r[7];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t byte = command & 0xFFu;
+    uint32_t value = 0;
+    c->cycles += 29;
+    if ((int32_t)psx_lw(c, l->debug_word, pc) >= 2) c->cycles += 12;   /* the command-name print */
+    c->cycles += 14;
+    int32_t count = (int32_t)psx_lw(c, l->param_counts + 4u * byte, pc);
+    if (count != 0 && params == 0) {
+        c->cycles += 19;
+        if ((int32_t)psx_lw(c, l->debug_word, pc) > 0) c->cycles += 2;   /* the complaint print */
+        value = 0xFFFFFFFEu;
+        goto done;
+    }
+    c->cycles += 2;
+    guest_call(c, pc, l->cd_sync, 0, 0);   /* drain the pending command; the answer is dropped */
+    c->cycles += 6;
+    if (byte == 2u) {   /* Setloc: remember where the head was sent */
+        for (uint32_t i = 0; i < 4; i++) {
+            c->cycles += 13;
+            psx_sb(c, l->saved_setloc + i, psx_lbu(c, params + i, pc), pc);
+            loop_check(c, pc);
+        }
+        c->cycles += 2;
+    }
+    if (byte == 14u) {   /* Setmode: remember the mode byte */
+        c->cycles += 8;
+        psx_sb(c, l->saved_mode, psx_lbu(c, params, pc), pc);
+    } else {
+        c->cycles += 2;
+    }
+    c->cycles += 15;
+    psx_sb(c, w->sync_bytes, 0, pc);
+    if (psx_lw(c, l->second_flags + 4u * byte, pc) != 0) {
+        c->cycles += 2;
+        psx_sb(c, w->sync_bytes + 1, 0, pc);
+    }
+    c->cycles += 21;
+    psx_sb(c, psx_lw(c, w->port0_word, pc), 0, pc);
+    if (count > 0) {
+        uint32_t port2 = psx_lw(c, l->port2_word, pc);
+        for (int32_t i = 0; i < count; i++) {
+            c->cycles += 23;
+            psx_sb(c, port2, psx_lbu(c, params + (uint32_t)i, pc), pc);
+            loop_check(c, pc);
+        }
+    }
+    c->cycles += 13;
+    psx_sb(c, l->last_command, command, pc);
+    psx_sb(c, psx_lw(c, l->port1_word, pc), command, pc);
+    if (nowait != 0) goto done;
+    c->cycles += 2;
+    {
+        int32_t now = vblank_now(c, pc, w);
+        c->cycles += 27;
+        psx_sw(c, w->deadline, (uint32_t)(now + 960), pc);
+        psx_sw(c, w->deadline + 4, 0, pc);
+        psx_sw(c, w->deadline + 8, l->cw_reason, pc);
+    }
+    if (psx_lbu(c, w->sync_bytes, pc) == 0) {
+        for (;;) {
+            if (deadline_passed(c, pc, w, 26)) {
+                wait_timeout(c, pc, w);
+                value = 0xFFFFFFFFu;
+                goto done;
+            }
+            c->cycles += 7;
+            if (guest_call(c, pc, w->irq_live, 0, 0) != 0) manual_dispatch(c, pc, w);
+            c->cycles += 8;
+            if (psx_lbu(c, w->sync_bytes, pc) != 0) break;
+            loop_check(c, pc);
+        }
+    }
+    c->cycles += 5;
+    copy_result(c, pc, w->results, result);
+    c->cycles += 11;
+    if (psx_lbu(c, w->sync_bytes, pc) == 5u) {
+        c->cycles += 2;
+        value = 0xFFFFFFFFu;
+    }
+done:
+    c->cycles += 42;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}

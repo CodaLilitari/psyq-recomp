@@ -166,6 +166,31 @@ void psx_libcd_sync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *layout
 void psx_libcd_ready(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *layout);
 void psx_libcd_datasync(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *layout);
 
+/* libcd CD_cw's own state, beside the waits': per-command tables and saved bytes in
+ * the guest's library data area. The game names them all. */
+typedef struct psx_libcd_cw_layout {
+    uint32_t debug_word;    /* word holding the library's debug level */
+    uint32_t param_counts;  /* per-command parameter counts, a word per command byte */
+    uint32_t second_flags;  /* per-command second-response flags, same indexing */
+    uint32_t saved_setloc;  /* 4 bytes: the last Setloc parameters */
+    uint32_t saved_mode;    /* byte: the last Setmode parameter */
+    uint32_t last_command;  /* byte: the last command written */
+    uint32_t port1_word;    /* word holding the command port address (1F801801h) */
+    uint32_t port2_word;    /* word holding the data port address (1F801802h) */
+    uint32_t cd_sync;       /* guest CD_sync entry, called with (0, 0) before sending */
+    uint32_t cw_reason;     /* CD_cw's name string, stored into the deadline block */
+} psx_libcd_cw_layout;
+
+/* libcd CD_cw(command, params, result, nowait) in a0..a3: answers -2 without sending
+ * when the command takes parameters and none are given; first drains any pending
+ * command through CD_sync, saves Setloc/Setmode parameters, clears the result codes,
+ * writes index 0, the parameters and the command. With nowait set it answers 0 at
+ * once; otherwise it waits like CD_sync for the command code, copies the 8 response
+ * bytes to result, and answers 0, or -1 for code 5 and on the timeout. The debug and
+ * timeout messages are not printed. */
+void psx_libcd_cw(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait,
+                  const psx_libcd_cw_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
