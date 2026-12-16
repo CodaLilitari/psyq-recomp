@@ -85,6 +85,37 @@ void psx_libgte_square_root0(psx_cpu *c, uint32_t pc, const psx_libgte_tables_la
     }
 }
 
+/* The scaled square root beside it: the same leading-zero normalization and
+ * table, but the shift back starts from 31 instead of 19 and the widened
+ * root is then shifted down 12, so the answer carries the root at a fixed
+ * scale. Zero answers 0. */
+void psx_libgte_square_root_scaled(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *l) {
+    uint32_t value = c->r[4];
+    c->cycles += 7;
+    gte_write_data(c, 30, value);
+    uint32_t count = gte_read_data(c, 31);
+    if (count == 32u) {
+        c->cycles += 2;
+        c->r[2] = 0;
+        return;
+    }
+    c->cycles += 9;
+    uint32_t even = count & 0xFFFFFFFEu;
+    int32_t back = (int32_t)sub_trap(c, pc, 31, even) >> 1;
+    uint32_t norm;
+    int32_t shift = (int32_t)add_trap(c, pc, even, 0xFFFFFFE8u);   /* count - 24 */
+    if (shift >= 0) {
+        c->cycles += 3;
+        norm = value << (shift & 31);
+    } else {
+        c->cycles += 3;
+        norm = (uint32_t)((int32_t)value >> (sub_trap(c, pc, 24, even) & 31));
+    }
+    c->cycles += 14;
+    uint32_t root = psx_lh(c, l->sqrt_table + (add_trap(c, pc, norm, 0xFFFFFFC0u) << 1), pc);
+    c->r[2] = (root << (back & 31)) >> 12;
+}
+
 /* The shared body of the two normalize entries: square and sum the three components
  * in the GTE, take the reciprocal root from the table by the sum's leading-zero count,
  * multiply through with GPF and shift back. The components enter and leave in x/y/z;
@@ -156,6 +187,32 @@ void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables
     psx_sh(c, out, x, pc);
     psx_sh(c, out + 2u, y, pc);
     psx_sh(c, out + 4u, z, pc);
+}
+
+/* The geometry init: parks the return address in the layout's word, runs the
+ * guest helper (the library's own set-up, still guest code), enables COP2 in
+ * the COP0 status register, and loads the default geometry state: ZSF3 341,
+ * ZSF4 256, H 1000, DQA -4194, DQB 1400000h and both offsets zero. It
+ * answers the new status register. */
+void psx_libgte_init_geom(psx_cpu *c, uint32_t pc, const psx_libgte_init_layout *l) {
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    c->cycles += 5;
+    psx_sw(c, l->return_word, saved_ra, pc);
+    psx_call(c, l->helper, pc);
+    c->cycles += 32;
+    saved_ra = psx_lw(c, l->return_word, pc);
+    uint32_t status = psx_mfc0(c, 12, pc) | 0x40000000u;   /* CU2 */
+    psx_mtc0(c, 12, status, pc);
+    gte_write_ctrl(c, 29, 341u);
+    gte_write_ctrl(c, 30, 256u);
+    gte_write_ctrl(c, 26, 1000u);
+    gte_write_ctrl(c, 27, 0xFFFFEF9Eu);   /* -4194 */
+    gte_write_ctrl(c, 28, 0x01400000u);
+    gte_write_ctrl(c, 24, 0u);
+    gte_write_ctrl(c, 25, 0u);
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = status;
 }
 
 /* The one-vertex rotate, translate and perspective entry: the packed short

@@ -315,6 +315,12 @@ void harness_gte_set_depth_b(psx_cpu *c) { psx_libgte_set_depth_b(c, 0); }
 void harness_gte_store_depths(psx_cpu *c) { psx_libgte_store_depths(c, 0); }
 void harness_gte_get_matrix(psx_cpu *c) { psx_libgte_get_matrix(c, 0); }
 void harness_gte_apply_matrix_short(psx_cpu *c) { psx_libgte_apply_matrix_short(c, 0); }
+void harness_gte_sqrt_scaled(psx_cpu *c) { psx_libgte_square_root_scaled(c, 0, &harness_gte_tables); }
+void harness_gte_init_geom(psx_cpu *c) {
+    psx_libgte_init_layout l = {0x801001A4u, 0};
+    l.helper = psx_lw(c, 0x801001A0u, 0);
+    psx_libgte_init_geom(c, 0, &l);
+}
 void harness_cd_stream_handler(psx_cpu *c) {
     psx_libcd_stream_handler_layout l = {0x80100080u, 0x80100100u, 0x80100104u, 0x80100108u,
                                          0x8010010Cu, 0x80100110u, 0x80100114u, 0x80100118u,

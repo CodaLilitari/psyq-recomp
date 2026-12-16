@@ -1798,7 +1798,8 @@ class Runtime(unittest.TestCase):
         count through the layout's table (filled here with the index itself,
         so the results are arithmetic on it), and the long/short normalize
         entries square and sum in the GTE and scale by the constant 4096
-        table, which leaves the components to be shifted back by the count."""
+        table, which leaves the components to be shifted back by the count.
+        The scaled square root runs the same inputs for comparison."""
         a = Asm(BASE)
         a.label("main")
         a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
@@ -1824,6 +1825,9 @@ class Runtime(unittest.TestCase):
         a.addiu(A0, ZERO, 0); a.jal("sqrt"); a.nop(); a.sw(V0, 0x30, S0)
         a.addiu(A0, ZERO, 25); a.jal("sqrt"); a.nop(); a.sw(V0, 0x34, S0)
         a.li(A0, 100 << 24); a.jal("sqrt"); a.nop(); a.sw(V0, 0x38, S0)
+        a.addiu(A0, ZERO, 0); a.jal("sqrts"); a.nop(); a.sw(V0, 0x68, S0)
+        a.addiu(A0, ZERO, 25); a.jal("sqrts"); a.nop(); a.sw(V0, 0x6C, S0)
+        a.li(A0, 100 << 24); a.jal("sqrts"); a.nop(); a.sw(V0, 0x70, S0)
         for i, v in enumerate((3, 4, 0)):                             # long vector (3,4,0)
             a.li(T1, v); a.sw(T1, 0xA0 + 4 * i, S0)
         a.li(A0, DATA + 0xA0); a.li(A1, DATA + 0xB0); a.jal("norml"); a.nop(); a.sw(V0, 0x3C, S0)
@@ -1838,7 +1842,7 @@ class Runtime(unittest.TestCase):
         for i in range(3):
             a.lh(T1, 0xD0 + 2 * i, S0); a.nop(); a.sw(T1, 0x5C + 4 * i, S0)
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
-        for name in ("setrot", "settrans", "geomoff", "geomscr", "sqrt", "norml", "norms", "normls"):
+        for name in ("setrot", "settrans", "geomoff", "geomscr", "sqrt", "sqrts", "norml", "norms", "normls"):
             a.label(name); a.jr(RA); a.nop()                          # native (tests/harness.c)
         stop, _, ram = self.run_program(
             a, "main", "gtelib", overrides={"setrot": "harness_gte_set_rot",
@@ -1846,6 +1850,7 @@ class Runtime(unittest.TestCase):
                                             "geomoff": "harness_gte_geom_offset",
                                             "geomscr": "harness_gte_geom_screen",
                                             "sqrt": "harness_gte_sqrt",
+                                            "sqrts": "harness_gte_sqrt_scaled",
                                             "norml": "harness_gte_normalize_long",
                                             "norms": "harness_gte_normalize_short",
                                             "normls": "harness_gte_normalize_lts"})
@@ -1856,6 +1861,10 @@ class Runtime(unittest.TestCase):
                          (0x100, 0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107))
         self.assertEqual((uword(0x20), uword(0x24), word(0x28)), (0x30000, 0xFFFE0000, 320))
         self.assertEqual((word(0x30), word(0x34), word(0x38)), (0, 2, 36 << 9))
+        # The scaled form widens by (31 - count) / 2 then shifts down 12:
+        # for 25 the table's 36 shifted by 2 vanishes; for 100<<24 it is
+        # the plain form's 36<<9 shifted down 6 more.
+        self.assertEqual((word(0x68), word(0x6C), word(0x70)), (0, 0, 36 << 3))
         # The GPF results keep their 12 fraction bits in the IR reads, so the
         # components come back as (3,4,0) << 12 and (0,5,0) << 12, each
         # shifted right by the count's (31-26)/2 = 2.
@@ -1873,11 +1882,20 @@ class Runtime(unittest.TestCase):
         then stores (0, 0, 0, 256), and the two depth-queue setters land
         in control registers 27 and 28. The matrix getter reads the
         identity and translation back, and the given-matrix apply with a
-        twice-identity matrix doubles the vector into halfwords."""
+        twice-identity matrix doubles the vector into halfwords. First,
+        the geometry init runs its guest helper stub, sets the COP2 bit
+        in the status register it answers, and loads the defaults."""
         a = Asm(BASE)
+        a.label("inithelper")
+        a.li(T0, DATA); a.addiu(T1, ZERO, 0x5A5A); a.sw(T1, 0x1A8, T0); a.jr(RA); a.nop()
         a.label("main")
         a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
         a.li(S0, DATA)
+        a.li(T1, a.labels["inithelper"]); a.sw(T1, 0x1A0, S0)
+        a.jal("initgeom"); a.nop(); a.sw(V0, 0x7C, S0)
+        a.mfc0(T1, 12); a.nop(); a.sw(T1, 0x130, S0)
+        for i, reg in enumerate((24, 25, 26, 27, 28, 29, 30)):
+            a.cfc2(T1, reg); a.nop(); a.sw(T1, 0x134 + 4 * i, S0)
         for i, v in enumerate((0x1000, 0, 0x1000, 0, 0x1000, 100, 200, 300)):   # identity + translation
             a.li(T1, v); a.sw(T1, 0x80 + 4 * i, S0)
         a.li(A0, DATA + 0x80); a.jal("setrot"); a.nop()
@@ -1924,7 +1942,7 @@ class Runtime(unittest.TestCase):
         a.cfc2(T1, 28); a.nop(); a.sw(T1, 0x48, S0)
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
         for name in ("setrot", "settrans", "geomoff", "geomscr", "applyrot", "rtpers",
-                     "depths", "deptha", "depthb", "getmat", "applyshort"):
+                     "depths", "deptha", "depthb", "getmat", "applyshort", "initgeom"):
             a.label(name); a.jr(RA); a.nop()                  # native (tests/harness.c)
         stop, _, ram = self.run_program(
             a, "main", "gteapply", overrides={"setrot": "harness_gte_set_rot",
@@ -1937,7 +1955,9 @@ class Runtime(unittest.TestCase):
                                               "deptha": "harness_gte_set_depth_a",
                                               "depthb": "harness_gte_set_depth_b",
                                               "getmat": "harness_gte_get_matrix",
-                                              "applyshort": "harness_gte_apply_matrix_short"})
+                                              "applyshort": "harness_gte_apply_matrix_short",
+                                              "initgeom": "harness_gte_init_geom"},
+            roots=["inithelper"])
         self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
         word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
         uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
@@ -1952,6 +1972,11 @@ class Runtime(unittest.TestCase):
                          (0x1000, 0, 0x1000, 0, 0x1000, 100, 200, 300))
         self.assertEqual((tuple(word(0x6C + 4 * i) for i in range(3)), uword(0x78)),
                          ((20, 40, 60), DATA + 0x120))
+        self.assertEqual(word(0x1A8), 0x5A5A)                  # the guest helper ran
+        self.assertEqual(uword(0x7C), uword(0x130))           # answers the status register
+        self.assertTrue(uword(0x130) & 0x40000000)            # COP2 enabled
+        self.assertEqual(tuple(word(0x134 + 4 * i) for i in range(7)),
+                         (0, 0, 1000, -4194, 0x01400000, 341, 256))
 
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last

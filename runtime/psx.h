@@ -613,6 +613,24 @@ void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables
 void psx_libgte_normalize_long_to_short(psx_cpu *c, uint32_t pc,
                                         const psx_libgte_tables_layout *layout);
 
+/* libgte's scaled square root (value): the square root's normalization and
+ * table, but the shift back starts from 31 and the widened root is shifted
+ * down 12, so the answer carries the root at a fixed scale; zero answers 0. */
+void psx_libgte_square_root_scaled(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *layout);
+
+/* The word libgte's geometry init parks its return address in while it runs
+ * its guest set-up helper, and that helper's address. */
+typedef struct psx_libgte_init_layout {
+    uint32_t return_word;  /* word the return address is parked in */
+    uint32_t helper;       /* guest set-up helper run first */
+} psx_libgte_init_layout;
+
+/* libgte's geometry init: parks the return address, runs the guest helper,
+ * enables COP2 in the COP0 status register, and loads the default geometry
+ * state (ZSF3, ZSF4, H, DQA, DQB and zero offsets). It answers the new
+ * status register. */
+void psx_libgte_init_geom(psx_cpu *c, uint32_t pc, const psx_libgte_init_layout *layout);
+
 /* libgte's one-vertex rotate, translate and perspective (vector, sxy, ir0,
  * flag): the packed short vector runs through RTPS; the new screen point,
  * interpolation factor and GTE flags land at the three outputs, and the
