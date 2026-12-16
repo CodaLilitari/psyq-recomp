@@ -191,6 +191,29 @@ typedef struct psx_libcd_cw_layout {
 void psx_libcd_cw(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait,
                   const psx_libcd_cw_layout *layout);
 
+/* The CdControl sends' own state: the status byte whose 0x10 bit asks for a Getstat
+ * first, and the per-command words saying a Setloc goes first. */
+typedef struct psx_libcd_control_layout {
+    uint32_t status_byte;   /* byte (its 0x10 bit) */
+    uint32_t setloc_flags;  /* per-command words, indexed by 4 * command byte */
+    uint32_t cd_cw;         /* guest CD_cw entry */
+    uint32_t cd_sync;       /* guest CD_sync entry (the blocking form) */
+} psx_libcd_control_layout;
+
+/* The CdControl family, (command, params, result) in a0..a2: up to four tries of
+ * Getstat first (unless the command is Getstat, and only while the status byte's
+ * 0x10 bit is set), a Setloc with the same parameters when the command's flag word
+ * says so, then the command itself, all through CD_cw with the command callback
+ * held off until the main send. The plain form answers 1 when a try succeeds, else
+ * 0. The no-result form drops result and does not wait for the main command's
+ * answer. The blocking form then waits in CD_sync and answers whether it said 2. */
+void psx_libcd_control(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait,
+                       const psx_libcd_control_layout *layout);
+void psx_libcd_control_no_result(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait,
+                                  const psx_libcd_control_layout *layout);
+void psx_libcd_control_blocking(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *wait,
+                                const psx_libcd_control_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

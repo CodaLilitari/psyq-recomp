@@ -145,6 +145,31 @@ void harness_cd_cw(psx_cpu *c) {
     psx_libcd_cw(c, 0, &w, &l);
 }
 
+/* The CdControl test's layout: status byte in the window, flag table outside it,
+ * CD_cw/CD_sync stub addresses in words the program fills. */
+static void control_layouts(psx_cpu *c, psx_libcd_wait_layout *w, psx_libcd_control_layout *l) {
+    *w = wait_layout(c);
+    l->status_byte = 0x801001F0u;
+    l->setloc_flags = 0x80100300u;
+    l->cd_cw = psx_lw(c, 0x801001E0u, 0);
+    l->cd_sync = psx_lw(c, 0x801001E4u, 0);
+}
+void harness_cd_control(psx_cpu *c) {
+    psx_libcd_wait_layout w; psx_libcd_control_layout l;
+    control_layouts(c, &w, &l);
+    psx_libcd_control(c, 0, &w, &l);
+}
+void harness_cd_control_no_result(psx_cpu *c) {
+    psx_libcd_wait_layout w; psx_libcd_control_layout l;
+    control_layouts(c, &w, &l);
+    psx_libcd_control_no_result(c, 0, &w, &l);
+}
+void harness_cd_control_blocking(psx_cpu *c) {
+    psx_libcd_wait_layout w; psx_libcd_control_layout l;
+    control_layouts(c, &w, &l);
+    psx_libcd_control_blocking(c, 0, &w, &l);
+}
+
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {

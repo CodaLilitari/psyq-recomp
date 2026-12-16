@@ -80,6 +80,16 @@ static uint32_t guest_call(psx_cpu *c, uint32_t pc, uint32_t target, uint32_t a0
     return c->r[2];
 }
 
+static uint32_t guest_call4(psx_cpu *c, uint32_t pc, uint32_t target, uint32_t a0, uint32_t a1,
+                            uint32_t a2, uint32_t a3) {
+    c->r[4] = a0;
+    c->r[5] = a1;
+    c->r[6] = a2;
+    c->r[7] = a3;
+    psx_call(c, target, pc);
+    return c->r[2];
+}
+
 static int32_t vblank_now(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *l) {
     return (int32_t)guest_call(c, pc, l->vsync, 0xFFFFFFFFu, 0);
 }
@@ -352,4 +362,87 @@ done:
     c->r[29] = saved_sp;
     c->r[31] = saved_ra;
     c->r[2] = value;
+}
+
+/* ---- the CdControl sends over CD_cw -------------------------------------------------------- */
+
+enum control_form { CONTROL_PLAIN, CONTROL_NO_RESULT, CONTROL_BLOCKING };
+
+static void control_run(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *w,
+                        const psx_libcd_control_layout *l, enum control_form form) {
+    uint32_t command = c->r[4], params = c->r[5], result = c->r[6];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t byte = command & 0xFFu;
+    uint32_t send_result = form == CONTROL_NO_RESULT ? 0 : result;
+    uint32_t value = 0;
+    int sent = 0;
+    c->cycles += 38;
+    uint32_t saved_callback = psx_lw(c, w->sync_callback, pc);
+    for (int32_t tries = 3;;) {
+        c->cycles += form == CONTROL_PLAIN ? 6 : 4;
+        psx_sw(c, w->sync_callback, 0, pc);
+        if (byte != 1u) {
+            c->cycles += 10;
+            if (psx_lbu(c, l->status_byte, pc) & 0x10u) {
+                c->cycles += 4;
+                guest_call4(c, pc, l->cd_cw, 1, 0, 0, 0);   /* Getstat; the answer is dropped */
+            }
+        }
+        c->cycles += 2;
+        int failed = 0;
+        if (params != 0) {
+            c->cycles += 8;
+            if (psx_lw(c, l->setloc_flags + 4u * byte, pc) != 0) {
+                c->cycles += 4;
+                failed = guest_call4(c, pc, l->cd_cw, 2, params, send_result, 0) != 0;
+                c->cycles += 2;
+            }
+        }
+        if (!failed) {
+            c->cycles += 8;
+            psx_sw(c, w->sync_callback, saved_callback, pc);
+            failed = guest_call4(c, pc, l->cd_cw, byte, params, send_result,
+                                 form == CONTROL_NO_RESULT ? 1u : 0u) != 0;
+            c->cycles += 2;
+            if (!failed) { sent = 1; break; }
+        }
+        c->cycles += 3;
+        if (--tries == -1) {
+            c->cycles += form == CONTROL_BLOCKING ? 3 : 5;
+            psx_sw(c, w->sync_callback, saved_callback, pc);
+            break;
+        }
+        loop_check(c, pc);
+    }
+    if (form == CONTROL_BLOCKING) {
+        c->cycles += 2;
+        if (sent) {
+            c->cycles += 2;
+            value = guest_call(c, pc, l->cd_sync, 0, result) == 2u ? 1u : 0u;
+            c->cycles += 3;
+        } else {
+            c->cycles += 1;
+        }
+    } else {
+        value = sent ? 1u : 0u;
+    }
+    c->cycles += 52;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}
+
+void psx_libcd_control(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *w,
+                       const psx_libcd_control_layout *l) {
+    control_run(c, pc, w, l, CONTROL_PLAIN);
+}
+
+void psx_libcd_control_no_result(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *w,
+                                  const psx_libcd_control_layout *l) {
+    control_run(c, pc, w, l, CONTROL_NO_RESULT);
+}
+
+void psx_libcd_control_blocking(psx_cpu *c, uint32_t pc, const psx_libcd_wait_layout *w,
+                                const psx_libcd_control_layout *l) {
+    control_run(c, pc, w, l, CONTROL_BLOCKING);
 }

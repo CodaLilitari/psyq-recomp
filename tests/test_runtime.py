@@ -481,6 +481,80 @@ class Runtime(unittest.TestCase):
         self.assertEqual((ram[0x1C8], ram[0x1C9], ram[0x1CA]), (0, 9, 3))   # index, command, last param
         self.assertEqual(word(0x1D8), 3)                   # one drain per sent command
 
+    def test_native_libcd_control(self):
+        """The native CdControl sends (emitter overrides) over a CD_cw stub that logs
+        its arguments and fails on request: the Getstat and Setloc pre-sends and when
+        they are skipped, the callback held off and restored, four tries then 0, the
+        no-result form's dropped result and no-wait send, and the blocking form's
+        CD_sync answer."""
+        a = Asm(BASE)
+        a.label("cw_stub")                                 # logs a0/a2/a3, fails while asked to
+        a.li(T0, DATA); a.lw(T1, 0x190, T0); a.nop()
+        a.addiu(T2, T0, 0x194); a.addu(T2, T2, T1); a.sb(A0, 0, T2)
+        a.addiu(T2, T0, 0x170); a.addu(T2, T2, T1); a.sb(A2, 0, T2)
+        a.addiu(T2, T0, 0x1AC); a.addu(T2, T2, T1); a.sb(A3, 0, T2)
+        a.addiu(T1, T1, 1); a.sw(T1, 0x190, T0)
+        a.lw(T1, 0x1C4, T0); a.nop(); a.beq(T1, ZERO, "cw_ok"); a.nop()
+        a.addiu(T1, T1, -1); a.sw(T1, 0x1C4, T0); a.addiu(V0, ZERO, -1); a.jr(RA); a.nop()
+        a.label("cw_ok"); a.addu(V0, ZERO, ZERO); a.jr(RA); a.nop()
+        a.label("sync_stub")                               # counts, answers the word at 0x1C8
+        a.li(T0, DATA); a.lw(T1, 0x1CC, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1CC, T0)
+        a.lw(V0, 0x1C8, T0); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["cw_stub"]); a.sw(T1, 0x1E0, S0)
+        a.li(T1, a.labels["sync_stub"]); a.sw(T1, 0x1E4, S0)
+        a.li(T1, 0xCA11); a.sw(T1, 0x134, S0)              # the registered command callback
+        a.addiu(T1, ZERO, 0x10); a.sb(T1, 0x1F0, S0)       # status asks for Getstat first
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x300 + 84, S0)     # command 0x15 wants a Setloc first
+
+        def call(form, cmd, out):
+            a.addiu(A0, ZERO, cmd); a.li(A1, DATA + 0x1D0); a.li(A2, DATA + 0x1D4)
+            a.jal(form); a.nop(); a.sw(V0, out, S0)
+
+        call("ctl", 0x15, 0)                               # Getstat, Setloc, command
+        a.lw(T1, 0x134, S0); a.nop(); a.sw(T1, 0x20, S0)   # callback after
+        call("ctl", 1, 4)                                  # Getstat itself: no pre-sends
+        a.sb(ZERO, 0x1F0, S0)                              # status clear now
+        call("ctl", 0x15, 8)                               # Setloc, command
+        a.addiu(T1, ZERO, 10); a.sw(T1, 0x1C4, S0)         # CD_cw keeps failing
+        call("ctl", 0x15, 0xC)                             # four tries, then 0
+        a.lw(T1, 0x134, S0); a.nop(); a.sw(T1, 0x24, S0)   # callback after giving up
+        a.sw(ZERO, 0x1C4, S0)
+        a.addiu(T1, ZERO, 0x10); a.sb(T1, 0x1F0, S0)
+        call("ctln", 0x15, 0x10)                           # no-result form
+        a.sb(ZERO, 0x1F0, S0)
+        a.addiu(T1, ZERO, 2); a.sw(T1, 0x1C8, S0)          # CD_sync will say 2
+        call("ctlb", 0x15, 0x14)                           # blocking form
+        a.addiu(T1, ZERO, 5); a.sw(T1, 0x1C8, S0)          # CD_sync will say 5
+        call("ctlb", 0x15, 0x18)
+        a.addiu(T1, ZERO, 10); a.sw(T1, 0x1C4, S0)         # sends fail again
+        call("ctlb", 0x15, 0x1C)                           # blocking give-up: no sync
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("ctl"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("ctln"); a.jr(RA); a.nop()
+        a.label("ctlb"); a.jr(RA); a.nop()
+        stop, _, ram = self.run_program(
+            a, "main", "cdctl",
+            overrides={"ctl": "harness_cd_control", "ctln": "harness_cd_control_no_result",
+                       "ctlb": "harness_cd_control_blocking"},
+            roots=["cw_stub", "sync_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        n = word(0x190)
+        self.assertEqual(ram[0x194:0x194 + n],
+                         bytes([1, 2, 0x15, 1, 2, 0x15, 2, 2, 2, 2, 1, 2, 0x15,
+                                2, 0x15, 2, 0x15, 2, 2, 2, 2]))            # the sends, in order
+        self.assertEqual(ram[0x1AC:0x1AC + n], bytes([0] * 12 + [1] + [0] * 8))  # one no-wait
+        a2 = ram[0x170:0x170 + n]
+        self.assertEqual(a2[10:13], bytes(3))              # no-result drops the result pointer
+        self.assertEqual(a2[2], 0xD4)                      # plain passes it through (log 0 is Getstat)
+        self.assertEqual([word(o) for o in (0, 4, 8, 0xC, 0x10, 0x14, 0x18, 0x1C)],
+                         [1, 1, 1, 0, 1, 1, 0, 0])
+        self.assertEqual((word(0x20), word(0x24)), (0xCA11, 0xCA11))   # callback restored
+        self.assertEqual(word(0x1CC), 2)                   # CD_sync only on sent blockings
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)
