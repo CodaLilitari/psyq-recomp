@@ -1042,3 +1042,116 @@ void psx_libcd_sector_count(psx_cpu *c, uint32_t pc, const psx_libcd_sector_coun
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- the read data callback over the guest DMA entries ------------------------------------ */
+
+void psx_libcd_read_data(psx_cpu *c, uint32_t pc, const psx_libcd_read_data_layout *l) {
+    uint32_t code = c->r[4] & 0xFFu, result = c->r[5];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t state = l->read_state;
+    uint32_t value = 0;
+    c->cycles += 16;
+    c->r[29] = saved_sp - 48u;   /* the guest frame holds the three header words below */
+    uint32_t header = c->r[29] + 16u;
+    psx_sw(c, state + 48u, result, pc);
+    if (code != 1u) {
+        c->cycles += 2;
+        psx_sw(c, state + 20u, 0xFFFFFFFFu, pc);
+        goto tail;
+    }
+    c->cycles += 8;
+    if ((int32_t)psx_lw(c, state + 20u, pc) <= 0) goto tail;
+    c->cycles += 8;
+    if (psx_lw(c, state + 16u, pc) == 512u) {
+        c->cycles += 10;
+        if (psx_lw(c, l->extra_word, pc) & 1u) {
+            c->cycles += 2;
+            guest_call(c, pc, l->extra_callback, 0, 0);
+            c->cycles += 3;
+            guest_call(c, pc, l->dma_async, header, 3);
+            c->cycles += 2;
+            guest_call(c, pc, l->data_sync, 0, 3);
+            c->cycles += 3;
+            guest_call(c, pc, l->extra_callback, l->sector_count, 0);
+            c->cycles += 2;
+        } else {
+            c->cycles += 2;
+            guest_call(c, pc, l->dma_sync, header, 3);
+        }
+        c->cycles += 2;
+        uint32_t header_sector = guest_call(c, pc, l->pos_to_int, header, 3);
+        c->cycles += 10;
+        if (header_sector != psx_lw(c, state + 32u, pc)) {
+            c->cycles += 3;   /* the warning print */
+            c->cycles += 4;
+            psx_sw(c, state + 20u, 0xFFFFFFFFu, pc);
+        }
+    }
+    c->cycles += 10;
+    if (psx_lw(c, l->extra_word, pc) & 1u) {
+        c->cycles += 14;
+        guest_call(c, pc, l->dma_async, psx_lw(c, state + 8u, pc), psx_lw(c, state + 16u, pc));
+        c->cycles += 2;
+    } else {
+        c->cycles += 14;
+        guest_call(c, pc, l->dma_sync, psx_lw(c, state + 8u, pc), psx_lw(c, state + 16u, pc));
+        c->cycles += 34;
+        psx_sw(c, state + 8u, psx_lw(c, state + 8u, pc) + (psx_lw(c, state + 16u, pc) << 2), pc);
+        psx_sw(c, state + 20u, psx_lw(c, state + 20u, pc) - 1u, pc);
+        psx_sw(c, state + 32u, psx_lw(c, state + 32u, pc) + 1u, pc);
+    }
+tail:
+    c->cycles += 2;
+    value = guest_call(c, pc, l->vsync, 0xFFFFFFFFu, 0);
+    c->cycles += 12;
+    psx_sw(c, state + 24u, value, pc);
+    if ((int32_t)psx_lw(c, state + 20u, pc) < 0) {
+        c->cycles += 2;
+        guest_call(c, pc, l->read_setup, 1, 0);
+    }
+    c->cycles += 2;
+    int32_t now = (int32_t)guest_call(c, pc, l->vsync, 0xFFFFFFFFu, 0);
+    value = (uint32_t)now;
+    c->cycles += 10;
+    if ((int32_t)(psx_lw(c, state + 28u, pc) + 1200u) < now) {
+        c->cycles += 2;
+        psx_sw(c, state + 20u, 0xFFFFFFFFu, pc);
+    }
+    c->cycles += 8;
+    if (psx_lw(c, state + 20u, pc) != 0) {
+        c->cycles += 2;
+        now = (int32_t)guest_call(c, pc, l->vsync, 0xFFFFFFFFu, 0);
+        value = (uint32_t)now;
+        c->cycles += 10;
+        if (!((int32_t)(psx_lw(c, state + 28u, pc) + 1200u) < now)) goto done;
+    }
+    c->cycles += 7;
+    guest_call(c, pc, l->data_callback, psx_lw(c, state + 40u, pc), 0);
+    c->cycles += 10;
+    if (psx_lw(c, l->extra_word, pc) & 1u) {
+        c->cycles += 7;
+        guest_call(c, pc, l->extra_callback, psx_lw(c, state + 44u, pc), 0);
+        c->cycles += 1;
+    }
+    c->cycles += 3;
+    guest_call4(c, pc, l->control_blocking, 9, 0, 0, 0);   /* Pause; the answer is dropped */
+    c->cycles += 7;
+    value = guest_call(c, pc, l->sync_callback, psx_lw(c, state + 36u, pc), 0);
+    c->cycles += 9;
+    uint32_t completion = psx_lw(c, l->completion_word, pc);
+    if (completion != 0) {
+        c->cycles += 8;
+        uint32_t completion_code = 5;
+        if (psx_lw(c, state + 20u, pc) == 0) {
+            c->cycles += 1;
+            completion_code = 2;
+        }
+        c->cycles += 2;
+        value = guest_call(c, pc, completion, completion_code, result);
+    }
+done:
+    c->cycles += 17;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}

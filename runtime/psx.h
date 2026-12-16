@@ -400,6 +400,35 @@ typedef struct psx_libcd_sector_count_layout {
  * pointer the data callback saved in the read state. */
 void psx_libcd_sector_count(psx_cpu *c, uint32_t pc, const psx_libcd_sector_count_layout *layout);
 
+/* The read data callback's read state, guest helpers and sector-count callback. */
+typedef struct psx_libcd_read_data_layout {
+    uint32_t read_state;       /* the read-state words */
+    uint32_t extra_word;       /* word whose low bit enables the third callback */
+    uint32_t completion_word;  /* word holding the completion callback */
+    uint32_t sync_callback;    /* guest sync-callback registration */
+    uint32_t data_callback;    /* guest data-callback registration */
+    uint32_t extra_callback;   /* guest third-callback registration */
+    uint32_t vsync;            /* guest VSync entry */
+    uint32_t control_blocking; /* guest blocking CdControl send */
+    uint32_t read_setup;       /* guest read set-up (1), remaining sectors or -1 */
+    uint32_t pos_to_int;       /* guest position conversion */
+    uint32_t dma_sync;         /* guest synchronous sector DMA (dest, words) */
+    uint32_t dma_async;        /* guest asynchronous sector DMA (dest, words) */
+    uint32_t data_sync;        /* guest CdDataSync entry */
+    uint32_t sector_count;     /* sector-count callback to reinstall */
+} psx_libcd_read_data_layout;
+
+/* libcd's read data callback (code, result): saves the result pointer in the
+ * read state. A code other than 1 fails the read. For a 512-word sector it
+ * first transfers the three header words and fails the read when their sector
+ * is not the current one. It then transfers the sector: asynchronously when
+ * the sector-count callback is enabled (that callback advances the state), or
+ * synchronously and advances the state itself. It restamps activity, restarts
+ * a failed read, and at the end (or the 1200-vblank deadline) restores the
+ * callbacks, pauses and calls the completion callback. Its warning print on
+ * a header mismatch is skipped. */
+void psx_libcd_read_data(psx_cpu *c, uint32_t pc, const psx_libcd_read_data_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

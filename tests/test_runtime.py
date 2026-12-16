@@ -1175,6 +1175,115 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x140), word(0x148), word(0x150), word(0x158), word(0x160)),
                          (2, 2, 1, 2, 1))
 
+    def test_native_libcd_read_data(self):
+        """The native read data callback (emitter override): transfers the
+        header and sector through the DMA entries, advances by hand without
+        the sector-count callback, restarts failed reads, and finishes at the
+        last sector through the completion callback."""
+        a = Asm(BASE)
+
+        def stub(label, count, last=None, answer=None):
+            a.label(label)
+            a.li(T0, DATA); a.lw(T1, count, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, count, T0)
+            if last is not None:
+                a.sw(A0, last, T0)
+            if answer is None:
+                a.addu(V0, ZERO, ZERO)
+            else:
+                a.lw(V0, answer, T0)
+            a.jr(RA); a.nop()
+
+        def dma_stub(label, count, last0, last1, log):
+            a.label(label)
+            a.li(T0, DATA); a.lw(T2, count, T0); a.nop(); a.addiu(T1, T2, 1); a.sw(T1, count, T0)
+            a.sw(A0, last0, T0); a.sw(A1, last1, T0)
+            a.sll(T2, T2, 2); a.addiu(T3, T0, log); a.addu(T3, T3, T2); a.sw(A1, 0, T3)
+            a.addiu(V0, ZERO, 1); a.jr(RA); a.nop()
+
+        stub("extra_stub", 0x144, last=0x148)
+        dma_stub("dmasync_stub", 0x14C, 0x150, 0x154, 0x1D4)
+        dma_stub("dmaasync_stub", 0x15C, 0x160, 0x164, 0x1E0)
+        stub("datasync_stub", 0x168)
+        stub("pos_stub", 0x16C, last=0x170, answer=0x138)
+        stub("vsync_stub", 0x174, answer=0x134)
+        a.label("setup_stub")                              # restart leaves five sectors
+        a.li(T0, DATA); a.lw(T1, 0x178, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x178, T0)
+        a.sw(A0, 0x17C, T0); a.lw(T1, 0x13C, T0); a.nop(); a.sw(T1, 0x114, T0)
+        a.lw(V0, 0x13C, T0); a.jr(RA); a.nop()
+        stub("datareg_stub", 0x180, last=0x184)
+        stub("syncreg_stub", 0x188, last=0x18C)
+        a.label("pause_stub")
+        a.li(T0, DATA); a.lw(T1, 0x190, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x190, T0)
+        a.sw(A0, 0x194, T0); a.addiu(V0, ZERO, 1); a.jr(RA); a.nop()
+        a.label("completion_stub")
+        a.li(T0, DATA); a.lw(T1, 0x198, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x198, T0)
+        a.sw(A0, 0x19C, T0); a.sw(A1, 0x1A0, T0); a.lw(V0, 0x140, T0); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, name in ((0x1AC, "extra_stub"), (0x1B0, "dmasync_stub"), (0x1B4, "dmaasync_stub"),
+                           (0x1B8, "datasync_stub"), (0x1BC, "pos_stub"), (0x1C0, "vsync_stub"),
+                           (0x1C4, "setup_stub"), (0x1C8, "datareg_stub"), (0x1CC, "syncreg_stub"),
+                           (0x1D0, "pause_stub")):
+            a.li(T1, a.labels[name]); a.sw(T1, slot, S0)
+        a.li(T1, a.labels["completion_stub"]); a.sw(T1, 0x1A8, S0)
+        for offset, value in ((0x134, 1001), (0x13C, 5), (0x140, 0x4321)):
+            a.li(T1, value); a.sw(T1, offset, S0)
+
+        def set_state(words, remaining, sector, extra, header):
+            for offset, value in ((0x104, DATA + 0xF0), (0x108, DATA + 0xF0), (0x110, words),
+                                  (0x114, remaining), (0x118, 0), (0x11C, 1000), (0x120, sector),
+                                  (0x124, 0x1111), (0x128, 0x2222), (0x12C, 0x3333),
+                                  (0x138, header), (0x1A4, extra)):
+                a.li(T1, value); a.sw(T1, offset, S0)
+
+        def call_data(code, result, out):
+            a.addiu(A0, ZERO, code); a.li(A1, result); a.jal("data"); a.nop(); a.sw(V0, out, S0)
+
+        def snap(out, offset):
+            a.lw(T1, offset, S0); a.nop(); a.sw(T1, out, S0)
+
+        set_state(512, 9, 40, 1, 40)                       # a code other than data-ready
+        call_data(2, DATA + 0x90, 0)
+        snap(0x20, 0x114); snap(0x24, 0x130); snap(0x28, 0x118); snap(0x2C, 0x178)
+        set_state(512, 2, 40, 0, 40)                       # synchronous, header matches
+        call_data(1, DATA + 0x94, 4)
+        snap(0x40, 0x108); snap(0x44, 0x114); snap(0x48, 0x120)
+        set_state(512, 2, 40, 1, 41)                       # asynchronous header mismatch
+        call_data(1, DATA + 0x98, 8)
+        snap(0x60, 0x114); snap(0x64, 0x148); snap(0x68, 0x168)
+        set_state(585, 1, 50, 1, 50)                       # asynchronous whole sector
+        call_data(1, DATA + 0x9C, 0xC)
+        snap(0x70, 0x108); snap(0x74, 0x114); snap(0x78, 0x120); snap(0x7C, 0x164)
+        set_state(585, 1, 60, 0, 60)                       # synchronous last sector
+        call_data(1, DATA + 0xA0, 0x10)
+        snap(0x80, 0x108); snap(0x84, 0x114); snap(0x88, 0x120); snap(0x8C, 0x19C); snap(0x90, 0x1A0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("data"); a.jr(RA); a.nop()                 # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdreaddata", overrides={"data": "harness_cd_read_data"},
+            roots=["extra_stub", "dmasync_stub", "dmaasync_stub", "datasync_stub", "pos_stub",
+                   "vsync_stub", "setup_stub", "datareg_stub", "syncreg_stub", "pause_stub",
+                   "completion_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0), word(4), word(8), word(0xC), word(0x10)),
+                         (1001, 1001, 1001, 1001, 0x4321))
+        self.assertEqual((word(0x20), uword(0x24), word(0x28), word(0x2C)), (5, DATA + 0x90, 1001, 1))
+        self.assertEqual((uword(0x40), word(0x44), word(0x48)), (DATA + 0xF0 + 512 * 4, 1, 41))
+        self.assertEqual((word(0x60), uword(0x64), word(0x68)), (5, DATA + 0x1F8, 1))
+        self.assertEqual((uword(0x70), word(0x74), word(0x78), word(0x7C)), (DATA + 0xF0, 1, 50, 585))
+        self.assertEqual((uword(0x80), word(0x84), word(0x88), word(0x8C), uword(0x90)),
+                         (DATA + 0xF0 + 585 * 4, 0, 61, 2, DATA + 0xA0))
+        self.assertEqual((word(0x144), word(0x14C), word(0x15C), word(0x168), word(0x16C),
+                          word(0x174), word(0x178), word(0x180), word(0x188), word(0x190),
+                          word(0x198)), (2, 3, 3, 1, 2, 14, 2, 1, 1, 1, 1))
+        self.assertEqual((word(0x1D4), word(0x1D8), word(0x1DC)), (3, 512, 585))       # DMA sync sizes
+        self.assertEqual((word(0x1E0), word(0x1E4), word(0x1E8)), (3, 512, 585))       # DMA async sizes
+        self.assertEqual(uword(0x170), DATA + 0xFFEC0)     # header words in the guest frame
+        self.assertEqual(word(0x17C), 1)                   # read set-up rerun argument
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)
