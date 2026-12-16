@@ -946,6 +946,63 @@ class Runtime(unittest.TestCase):
                           word(0x1A8), word(0x1AC), word(0x1B0)), (3, 3, 1, 3, 3, 2, 3))
         self.assertEqual(word(0x1B4), 9)                   # Pause through the blocking send
 
+    def test_native_libcd_read_wait(self):
+        """The native read-completion wait (emitter override): answers the
+        remaining count on a nonblocking pass, restarts through the set-up on a
+        negative count or a stale activity stamp, times out at 1200 vblanks,
+        and finishes through CdReady in every case."""
+        a = Asm(BASE)
+        a.label("vsync_stub")
+        a.li(T0, DATA); a.lw(T1, 0x184, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x184, T0)
+        a.lw(V0, 0x180, T0); a.jr(RA); a.nop()
+        a.label("setup_stub")                              # a restart that finishes at once
+        a.li(T0, DATA); a.lw(T1, 0x188, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x188, T0)
+        a.sw(A0, 0x18C, T0)
+        a.lw(T1, 0x1A4, T0); a.nop(); a.sw(T1, 0x114, T0)  # remaining sectors after it
+        a.lw(T1, 0x180, T0); a.nop(); a.sw(T1, 0x118, T0)  # activity stamp: now
+        a.lw(V0, 0x190, T0); a.jr(RA); a.nop()
+        a.label("ready_stub")
+        a.li(T0, DATA); a.lw(T1, 0x194, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x194, T0)
+        a.sw(A0, 0x198, T0); a.sw(A1, 0x19C, T0); a.lw(V0, 0x1A0, T0); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, name in ((0x1C0, "vsync_stub"), (0x1C4, "setup_stub"), (0x1C8, "ready_stub")):
+            a.li(T1, a.labels[name]); a.sw(T1, slot, S0)
+        a.addiu(T1, ZERO, -1); a.sw(T1, 0x190, S0)         # set-up answer (the wait ignores it)
+        a.addiu(T1, ZERO, 123); a.sw(T1, 0x1A0, S0)        # CdReady answer (also ignored)
+        a.sw(ZERO, 0x1A4, S0)                              # a restart leaves nothing remaining
+
+        def set_state(total, remaining, activity, start, now):
+            for offset, value in ((0x100, total), (0x114, remaining), (0x118, activity),
+                                  (0x11C, start), (0x180, now)):
+                a.li(T1, value); a.sw(T1, offset, S0)
+
+        set_state(99, 5, 1000, 1000, 1001)
+        a.addiu(A0, ZERO, 1); a.li(A1, DATA + 0x80); a.jal("readwait"); a.nop(); a.sw(V0, 0, S0)
+        a.lw(T1, 0x198, S0); a.nop(); a.sw(T1, 0x20, S0)   # CdReady's mode
+        a.lw(T1, 0x19C, S0); a.nop(); a.sw(T1, 0x24, S0)   # and its result pointer
+        set_state(0, -2, 1000, 1000, 1001)                 # negative count: restart, none left
+        a.addiu(A0, ZERO, 0); a.li(A1, DATA + 0x84); a.jal("readwait"); a.nop(); a.sw(V0, 4, S0)
+        set_state(9, 9, 1000, 1000, 3000)                  # 1200-vblank timeout
+        a.addiu(A0, ZERO, 0); a.li(A1, DATA + 0x88); a.jal("readwait"); a.nop(); a.sw(V0, 8, S0)
+        set_state(4, 4, 1000, 1000, 2000)                  # stale activity: restart, then done
+        a.addiu(A0, ZERO, 0); a.li(A1, DATA + 0x8C); a.jal("readwait"); a.nop(); a.sw(V0, 0xC, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("readwait"); a.jr(RA); a.nop()             # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdreadwait", overrides={"readwait": "harness_cd_read_wait"},
+            roots=["vsync_stub", "setup_stub", "ready_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0), word(4), word(8), word(0xC)), (5, 0, -1, 0))
+        self.assertEqual((word(0x20), uword(0x24)), (1, DATA + 0x80))
+        self.assertEqual((word(0x184), word(0x188), word(0x194)), (8, 2, 4))  # VSync/set-up/CdReady calls
+        self.assertEqual(word(0x18C), 1)                   # set-up rerun argument
+        self.assertEqual((word(0x114), word(0x118)), (0, 2000))               # left by the restart
+        self.assertEqual(uword(0x19C), DATA + 0x8C)        # last CdReady result pointer
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

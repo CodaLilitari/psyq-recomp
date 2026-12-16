@@ -216,6 +216,13 @@ void harness_cd_read_start(psx_cpu *c) {
     l.read_setup = psx_lw(c, 0x801001D8u, 0);
     psx_libcd_read_start(c, 0, &l);
 }
+void harness_cd_read_wait(psx_cpu *c) {
+    psx_libcd_read_wait_layout l = {0x80100100u, 0, 0, 0};
+    l.vsync = psx_lw(c, 0x801001C0u, 0);
+    l.read_setup = psx_lw(c, 0x801001C4u, 0);
+    l.cd_ready = psx_lw(c, 0x801001C8u, 0);
+    psx_libcd_read_wait(c, 0, &l);
+}
 
 /* The CdControl test's layout: status byte in the window, flag table outside it,
  * CD_cw/CD_sync stub addresses in words the program fills. */

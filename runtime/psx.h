@@ -339,6 +339,21 @@ typedef struct psx_libcd_read_start_layout {
  * its result was positive. */
 void psx_libcd_read_start(psx_cpu *c, uint32_t pc, const psx_libcd_read_start_layout *layout);
 
+/* The read-completion wait's read state and guest helpers. */
+typedef struct psx_libcd_read_wait_layout {
+    uint32_t read_state;  /* the read-state words */
+    uint32_t vsync;       /* guest VSync entry */
+    uint32_t read_setup;  /* guest read set-up (1), remaining sectors or -1 */
+    uint32_t cd_ready;    /* guest CdReady entry */
+} psx_libcd_read_wait_layout;
+
+/* libcd's read-completion wait (mode, result): watches the remaining sector
+ * count in the read state, restarting the guest read set-up when the count is
+ * negative or its activity stamp is 60 vblanks old, and answering -1 once the
+ * start stamp is 1200 vblanks old. In mode 0 it loops while the count it took
+ * is positive; it finishes through CdReady(1, result) and answers that count. */
+void psx_libcd_read_wait(psx_cpu *c, uint32_t pc, const psx_libcd_read_wait_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

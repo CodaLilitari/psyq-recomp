@@ -849,3 +849,56 @@ void psx_libcd_read_start(psx_cpu *c, uint32_t pc, const psx_libcd_read_start_la
     c->r[31] = saved_ra;
     c->r[2] = (int32_t)setup > 0 ? 1u : 0u;
 }
+
+/* ---- the read-completion wait over the guest read set-up ------------------------------------ */
+
+void psx_libcd_read_wait(psx_cpu *c, uint32_t pc, const psx_libcd_read_wait_layout *l) {
+    uint32_t mode = c->r[4], result = c->r[5];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t state = l->read_state;
+    uint32_t value = 0;
+    c->cycles += 15;
+    for (;;) {
+        c->cycles += 2;
+        int32_t now = (int32_t)guest_call(c, pc, l->vsync, 0xFFFFFFFFu, 0);
+        c->cycles += 10;
+        if ((int32_t)(psx_lw(c, state + 28u, pc) + 1200u) < now) {
+            value = 0xFFFFFFFFu;
+        } else {
+            c->cycles += 8;
+            int restart = (int32_t)psx_lw(c, state + 20u, pc) < 0;
+            if (!restart) {
+                c->cycles += 2;
+                now = (int32_t)guest_call(c, pc, l->vsync, 0xFFFFFFFFu, 0);
+                c->cycles += 10;
+                if ((int32_t)(psx_lw(c, state + 24u, pc) + 60u) < now) {
+                    restart = 1;
+                } else {
+                    c->cycles += 5;
+                    value = psx_lw(c, state + 20u, pc);
+                }
+            }
+            if (restart) {
+                c->cycles += 2;
+                guest_call(c, pc, l->read_setup, 1, 0);
+                c->cycles += 7;
+                value = psx_lw(c, state, pc);
+            }
+        }
+        c->cycles += 2;
+        if (mode == 0) {
+            c->cycles += 2;
+            if ((int32_t)value > 0) {
+                loop_check(c, pc);
+                continue;
+            }
+        }
+        break;
+    }
+    c->cycles += 2;
+    guest_call(c, pc, l->cd_ready, 1, result);
+    c->cycles += 28;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}
