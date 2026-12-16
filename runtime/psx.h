@@ -631,6 +631,11 @@ typedef struct psx_libgte_init_layout {
  * status register. */
 void psx_libgte_init_geom(psx_cpu *c, uint32_t pc, const psx_libgte_init_layout *layout);
 
+/* libgte's matrix composition (a, b): installs a's rotation matrix,
+ * multiplies each column of b's by it, and writes the packed product over
+ * a's rotation part (a's translation words keep their values); answers a. */
+void psx_libgte_mul_matrix(psx_cpu *c, uint32_t pc);
+
 /* libgte's one-vertex rotate, translate and perspective (vector, sxy, ir0,
  * flag): the packed short vector runs through RTPS; the new screen point,
  * interpolation factor and GTE flags land at the three outputs, and the

@@ -189,6 +189,42 @@ void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables
     psx_sh(c, out + 4u, z, pc);
 }
 
+/* The matrix composition: the matrix at a0 is installed as the rotation
+ * matrix, each column of the matrix at a1 is multiplied by it (MVMVA with
+ * no translation), and the packed product replaces the rotation part at a0,
+ * which is also the answer. The translation words at a0+20 keep their
+ * values. The packed layout is the setters': consecutive pairs of elements
+ * share a word, low half first, running down the columns. */
+void psx_libgte_mul_matrix(psx_cpu *c, uint32_t pc) {
+    uint32_t a = c->r[4], b = c->r[5];
+    c->cycles += 149;
+    for (int i = 0; i < 5; i++) gte_write_ctrl(c, i, psx_lw(c, a + (uint32_t)i * 4u, pc));
+    gte_write_data(c, 0, psx_lhu(c, b, pc) | (psx_lw(c, b + 4u, pc) & 0xFFFF0000u));
+    gte_write_data(c, 1, psx_lw(c, b + 12u, pc));
+    gte_command(c, 0x0486012u, pc);   /* MVMVA: rotation matrix, V0, no translation, shift 12 */
+    uint32_t c10 = gte_read_data(c, 9), c11 = 0, c12 = 0;
+    uint32_t t0 = psx_lhu(c, b + 2u, pc) | (psx_lw(c, b + 8u, pc) << 16);
+    uint32_t t2 = psx_lh(c, b + 14u, pc);
+    c11 = gte_read_data(c, 10);
+    c12 = gte_read_data(c, 11);
+    gte_write_data(c, 0, t0);
+    gte_write_data(c, 1, t2);
+    gte_command(c, 0x0486012u, pc);
+    t0 = psx_lhu(c, b + 4u, pc) | (psx_lw(c, b + 8u, pc) & 0xFFFF0000u);
+    t2 = psx_lw(c, b + 16u, pc);
+    uint32_t c20 = gte_read_data(c, 9), c21 = gte_read_data(c, 10), c22 = gte_read_data(c, 11);
+    gte_write_data(c, 0, t0);
+    gte_write_data(c, 1, t2);
+    gte_command(c, 0x0486012u, pc);
+    psx_sw(c, a, (c20 << 16) | (c10 & 0xFFFFu), pc);
+    psx_sw(c, a + 12u, (c22 << 16) | (c12 & 0xFFFFu), pc);
+    uint32_t c30 = gte_read_data(c, 9), c31 = gte_read_data(c, 10);
+    psx_sw(c, a + 4u, (c30 & 0xFFFFu) | (c11 << 16), pc);
+    psx_sw(c, a + 8u, (c31 << 16) | (c21 & 0xFFFFu), pc);
+    psx_sw(c, a + 16u, gte_read_data(c, 11), pc);
+    c->r[2] = a;
+}
+
 /* The geometry init: parks the return address in the layout's word, runs the
  * guest helper (the library's own set-up, still guest code), enables COP2 in
  * the COP0 status register, and loads the default geometry state: ZSF3 341,
