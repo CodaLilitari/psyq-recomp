@@ -713,3 +713,80 @@ done:
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- CdReadFile over the guest search, send and sector reader ------------------------------ */
+
+void psx_libcd_read_file(psx_cpu *c, uint32_t pc, const psx_libcd_read_layout *l) {
+    uint32_t name = c->r[4], dest = c->r[5], size = c->r[6];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t value = 0;
+    c->cycles += 15;
+    c->r[29] = saved_sp - 120u;   /* the guest frame protects the name buffer below */
+    uint32_t buffer = c->r[29] + 16u;
+    if (name != 0) {
+        uint32_t length = 0;
+        c->cycles += 3;
+        guest_call(c, pc, l->string_copy, buffer, name);
+        c->cycles += 9;
+        if (psx_lbu(c, buffer, pc) != 0) {
+            c->cycles += 1;
+            for (;;) {
+                c->cycles += 13;
+                uint32_t ch = psx_lbu(c, buffer + length, pc);
+                if (ch - 'a' < 26u) psx_sb(c, buffer + length, ch - 32u, pc);
+                c->cycles += 10;
+                length++;
+                if (psx_lbu(c, buffer + length, pc) == 0) break;
+                loop_check(c, pc);
+            }
+        }
+        c->cycles += 9;
+        if (psx_lbu(c, buffer + length - 2u, pc) != ';') {
+            c->cycles += 4;
+            guest_call(c, pc, l->string_cat, buffer, l->version);
+        }
+        c->cycles += 4;
+        if (guest_call(c, pc, l->search_file, l->file_info, buffer) == 0) {
+            c->cycles += 2;
+            goto done;
+        }
+        c->cycles += 2;
+    }
+    c->cycles += 2;
+    uint32_t remaining = psx_lw(c, l->file_info + 4u, pc);
+    if (size == 0) {
+        c->cycles += 7;
+        size = remaining;
+    } else {
+        c->cycles += 10;
+        if (remaining < size) {
+            c->cycles += 7;
+            size = remaining;
+        }
+    }
+    c->cycles += 5;
+    if (guest_call4(c, pc, l->control, 2, l->file_info, 0, 0) == 0) {
+        c->cycles += 3;
+        goto done;
+    }
+    c->cycles += 6;
+    int32_t widened = (int32_t)(size + 2047u);
+    int32_t sectors = widened >= 0 ? widened >> 11 : (int32_t)(size + 4094u) >> 11;
+    c->cycles += 4;
+    if (guest_call4(c, pc, l->read_sectors, (uint32_t)sectors, dest, 128, 0) == 0) {
+        c->cycles += 4;
+        goto done;
+    }
+    c->cycles += 2;
+    uint32_t position = guest_call(c, pc, l->pos_to_int, l->file_info, dest);
+    c->cycles += 3;
+    guest_call(c, pc, l->int_to_pos, position + (uint32_t)sectors, l->file_info);
+    c->cycles += 10;
+    psx_sw(c, l->file_info + 4u, psx_lw(c, l->file_info + 4u, pc) - (uint32_t)sectors, pc);
+    value = size;
+done:
+    c->cycles += 27;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}

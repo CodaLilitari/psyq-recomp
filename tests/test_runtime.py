@@ -794,6 +794,90 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x1A8), word(0x1AC), word(0x1B0)), (2, 4, 1))  # root/descend/entries
         self.assertEqual(word(0x1C8), 222)                 # failed refresh keeps the old key
 
+    def test_native_libcd_read_file(self):
+        """The native CdReadFile (emitter override): uppercases the name and appends
+        the version, searches through a stub, sends Setloc, reads whole sectors,
+        advances the static record, and continues the file when the name is null."""
+        a = Asm(BASE)
+        a.label("copy_stub")
+        a.addu(T0, A0, ZERO); a.addu(T1, A1, ZERO)
+        a.label("copy_loop")
+        a.lbu(T2, 0, T1); a.nop(); a.sb(T2, 0, T0)
+        a.addiu(T0, T0, 1); a.addiu(T1, T1, 1); a.bne(T2, ZERO, "copy_loop"); a.nop()
+        a.addu(V0, A0, ZERO); a.jr(RA); a.nop()
+        a.label("cat_stub")
+        a.addu(T3, A0, ZERO); a.addu(T0, A0, ZERO); a.addu(T1, A1, ZERO)
+        a.label("cat_find")
+        a.lbu(T2, 0, T0); a.nop(); a.beq(T2, ZERO, "cat_copy"); a.nop()
+        a.addiu(T0, T0, 1); a.j("cat_find"); a.nop()
+        a.label("cat_copy")
+        a.lbu(T2, 0, T1); a.nop(); a.sb(T2, 0, T0)
+        a.addiu(T0, T0, 1); a.addiu(T1, T1, 1); a.bne(T2, ZERO, "cat_copy"); a.nop()
+        a.addu(V0, T3, ZERO); a.jr(RA); a.nop()
+        a.label("search_stub")                             # logs the name, fills the size
+        a.li(T0, DATA); a.lw(T1, 0x1A0, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1A0, T0)
+        a.addu(T9, A0, ZERO); a.addu(T1, A1, ZERO); a.addiu(T2, T0, 0x140); a.addu(T3, ZERO, ZERO)
+        a.label("search_log")
+        a.lbu(V0, 0, T1); a.nop(); a.sb(V0, 0, T2)
+        a.addiu(T1, T1, 1); a.addiu(T2, T2, 1); a.addiu(T3, T3, 1); a.slti(V0, T3, 24)
+        a.bne(V0, ZERO, "search_log"); a.nop()
+        a.lw(V0, 0x1A4, T0); a.nop(); a.beq(V0, ZERO, "search_fail"); a.nop()
+        a.lw(T1, 0x1A8, T0); a.nop(); a.sw(T1, 4, T9)
+        a.label("search_fail"); a.jr(RA); a.nop()
+        a.label("control_stub")
+        a.li(T0, DATA); a.lw(T1, 0x1AC, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1AC, T0)
+        a.sw(A0, 0x1E0, T0); a.addiu(V0, ZERO, 1); a.jr(RA); a.nop()
+        a.label("read_stub")
+        a.li(T0, DATA); a.lw(T1, 0x1B4, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x1B4, T0)
+        a.sw(A0, 0x1B8, T0); a.addiu(V0, ZERO, 1); a.jr(RA); a.nop()
+        a.label("pos_stub")
+        a.li(T0, DATA); a.lw(V0, 0x1E4, T0); a.jr(RA); a.nop()
+        a.label("intpos_stub")
+        a.li(T0, DATA); a.sw(A0, 0x1E8, T0); a.addu(V0, A1, ZERO); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, stub in ((0x1C0, "copy_stub"), (0x1C4, "cat_stub"), (0x1C8, "search_stub"),
+                           (0x1CC, "control_stub"), (0x1D0, "read_stub"), (0x1D4, "pos_stub"),
+                           (0x1D8, "intpos_stub")):
+            a.li(T1, a.labels[stub]); a.sw(T1, slot, S0)
+
+        def put_bytes(offset, data):
+            for i in range(0, len(data), 4):
+                chunk = data[i:i + 4].ljust(4, b"\0")
+                a.li(T1, int.from_bytes(chunk, "little")); a.sw(T1, offset + i, S0)
+
+        put_bytes(0x40, b"\\dir\\file.bin\0")
+        put_bytes(0x1B0, b";1\0")
+        a.li(T1, DATA + 0x190); a.sw(T1, 0x1A4, S0)        # search succeeds
+        a.li(T1, 5000); a.sw(T1, 0x1A8, S0)                # file size it fills
+        a.li(T1, 1000); a.sw(T1, 0x1E4, S0)                # position conversion answer
+        a.li(A0, DATA + 0x40); a.li(A1, DATA + 0x80); a.addiu(A2, ZERO, 0)
+        a.jal("read"); a.nop(); a.sw(V0, 0, S0)
+        a.lw(T1, 0x1B8, S0); a.nop(); a.sw(T1, 0x10, S0)   # sectors read first
+        a.lw(T1, 0x1E8, S0); a.nop(); a.sw(T1, 0xC, S0)    # position advanced to
+        a.li(T1, 2000); a.sw(T1, 0x1E4, S0)
+        a.addiu(A0, ZERO, 0); a.li(A1, DATA + 0x80); a.li(A2, 2048)
+        a.jal("read"); a.nop(); a.sw(V0, 4, S0)            # continue the same file
+        a.sw(ZERO, 0x1A4, S0)                              # search now fails
+        a.li(A0, DATA + 0x40); a.li(A1, DATA + 0x80); a.addiu(A2, ZERO, 0)
+        a.jal("read"); a.nop(); a.sw(V0, 8, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("read"); a.jr(RA); a.nop()                 # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdread", overrides={"read": "harness_cd_read_file"},
+            roots=["copy_stub", "cat_stub", "search_stub", "control_stub", "read_stub",
+                   "pos_stub", "intpos_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        self.assertEqual((word(0), word(4), word(8)), (5000, 2048, 0))
+        self.assertEqual(ram[0x140:0x150], b"\\DIR\\FILE.BIN;1\0")              # transformed name
+        self.assertEqual((word(0x10), word(0x1B8)), (3, 1))                    # sectors per read
+        self.assertEqual((word(0xC), word(0x1E8)), (1003, 2001))               # positions advanced
+        self.assertEqual(word(0x194), 4996)                # record size, less both sector counts
+        self.assertEqual((word(0x1A0), word(0x1AC), word(0x1B4)), (2, 2, 2))  # search/send/read calls
+        self.assertEqual(word(0x1E0), 2)                   # Setloc through the send
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

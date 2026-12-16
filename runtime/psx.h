@@ -293,6 +293,28 @@ typedef struct psx_libcd_search_layout {
  * Its debug and error prints are skipped. */
 void psx_libcd_search_file(psx_cpu *c, uint32_t pc, const psx_libcd_search_layout *layout);
 
+/* CdReadFile's static file record and guest pieces. The record's first bytes are
+ * the position CdSearchFile filled, its word at +4 the remaining size. */
+typedef struct psx_libcd_read_layout {
+    uint32_t file_info;    /* the static record shared with CdSearchFile */
+    uint32_t version;      /* the ";1" suffix appended when missing */
+    uint32_t string_copy;  /* guest string copy (dest, source) */
+    uint32_t string_cat;   /* guest string append (dest, source) */
+    uint32_t search_file;  /* guest CdSearchFile entry */
+    uint32_t control;      /* guest plain CdControl send */
+    uint32_t read_sectors; /* guest sector reader (sectors, dest, 128) */
+    uint32_t pos_to_int;   /* guest position conversion */
+    uint32_t int_to_pos;   /* guest position conversion back */
+} psx_libcd_read_layout;
+
+/* libcd CdReadFile(name, dest, size): with a name, uppercases it, appends ";1"
+ * when the version separator is missing and searches for it; with no name it
+ * continues the previous file. Size 0 (or past the end) reads what remains. It
+ * sends Setloc, reads whole 2048-byte sectors through the guest reader, advances
+ * the static record (size reduced by the sector count, as the guest does), and
+ * answers the size read, else 0. */
+void psx_libcd_read_file(psx_cpu *c, uint32_t pc, const psx_libcd_read_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
