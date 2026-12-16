@@ -1284,6 +1284,77 @@ class Runtime(unittest.TestCase):
         self.assertEqual(uword(0x170), DATA + 0xFFEC0)     # header words in the guest frame
         self.assertEqual(word(0x17C), 1)                   # read set-up rerun argument
 
+    def test_native_libcd_dma_entries(self):
+        """The native sector DMA entries (emitter overrides) over a synthetic
+        disc: ReadN makes a sector ready, the synchronous entry transfers its
+        first words and restores COM_DELAY, and the asynchronous entry then
+        transfers the following words from the same FIFO."""
+        raw = bytearray()
+        for n in range(4):
+            sector = bytearray(2352)
+            sector[1:11] = b"\xff" * 10
+            sector[12:16] = bytes([0, 2, n, 1])
+            for i in range(512):
+                sector[24 + 4 * i:28 + 4 * i] = (0xA5000000 + n * 512 + i).to_bytes(4, "little")
+            raw += sector
+        (self.tmp / "dma.bin").write_bytes(bytes(raw))
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA); a.lui(T0, 0x1F80)
+        for offset, value in ((0x100, 0x1F801800), (0x104, 0x1F801803), (0x108, 0x1F801018),
+                              (0x10C, 0x1F801020), (0x110, 0x1F8010F0), (0x114, 0x1F8010B0),
+                              (0x118, 0x1F8010B4), (0x11C, 0x1F8010B8)):
+            a.li(T1, value); a.sw(T1, offset, S0)
+
+        def command(number, params=()):
+            a.sb(ZERO, 0x1800, T0)
+            for param in params:
+                a.addiu(T1, ZERO, param); a.sb(T1, 0x1802, T0)
+            a.addiu(T1, ZERO, number); a.sb(T1, 0x1801, T0)
+            a.jal("cdwait"); a.nop()
+
+        def snapshot_regs(base):
+            for i, offset in enumerate((0x1018, 0x1020, 0x10F0, 0x10B4, 0x10B8)):
+                a.lw(T1, offset, T0); a.nop(); a.sw(T1, base + 4 * i, S0)
+
+        command(0x0E, (0,))                                # Setmode: plain 2048-byte sectors
+        command(0x02, (0, 2, 0))                           # Setloc 00:02:00 (LBA 0)
+        command(0x06)                                      # ReadN: first the reading answer...
+        a.jal("cdwait"); a.nop()                           # ...then the sector-ready answer
+        a.li(A0, DATA + 0x1000); a.addiu(A1, ZERO, 3); a.jal("dmasync"); a.nop(); a.sw(V0, 0x20, S0)
+        snapshot_regs(0x40)
+        a.li(T2, DATA + 0x1000)
+        for i in range(3):
+            a.lw(T1, 4 * i, T2); a.nop(); a.sw(T1, 4 * i, S0)
+        a.li(A0, DATA + 0x1100); a.addiu(A1, ZERO, 2); a.jal("dmaasync"); a.nop(); a.sw(V0, 0x24, S0)
+        snapshot_regs(0x54)
+        a.li(T2, DATA + 0x1100)
+        for i in range(2):
+            a.lw(T1, 4 * i, T2); a.nop(); a.sw(T1, 0xC + 4 * i, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("cdwait")                                  # one CD interrupt, acknowledged
+        a.lui(T0, 0x1F80); a.addiu(T1, ZERO, 1); a.sb(T1, 0x1800, T0)
+        a.label("cdwait_poll"); a.lbu(T1, 0x1803, T0); a.nop()
+        a.andi(T1, T1, 0x1F); a.beq(T1, ZERO, "cdwait_poll"); a.nop()
+        a.lbu(V0, 0x1801, T0); a.addiu(T1, ZERO, 0x1F); a.sb(T1, 0x1803, T0); a.jr(RA); a.nop()
+        a.label("dmasync"); a.jr(RA); a.nop()              # native (tests/harness.c)
+        a.label("dmaasync"); a.jr(RA); a.nop()             # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cddma", overrides={"dmasync": "harness_cd_dma_sync",
+                                           "dmaasync": "harness_cd_dma_async"},
+            env={"HARNESS_DISC": str(self.tmp / "dma.bin")})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0x20), word(0x24)), (1, 1))
+        self.assertEqual((uword(0), uword(4), uword(8)), (0xA5000000, 0xA5000001, 0xA5000002))
+        self.assertEqual((uword(0xC), uword(0x10)), (0xA5000003, 0xA5000004))
+        self.assertEqual((uword(0x40), word(0x44), uword(0x48), uword(0x4C), uword(0x50)),
+                         (0x00020943, 4901, 0x0765C321, 0x00010003, 0))
+        self.assertEqual((uword(0x54), word(0x58), uword(0x5C), uword(0x60), uword(0x64)),
+                         (0x21020843, 4901, 0x0765C321, 0x00010002, 0x00400100))
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

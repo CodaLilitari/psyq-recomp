@@ -1155,3 +1155,65 @@ done:
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- the sector DMA entries over their register-address words ------------------------------- */
+
+static void dma_transfer(psx_cpu *c, uint32_t pc, const psx_libcd_dma_layout *l, int async) {
+    uint32_t dest = c->r[4], words = c->r[5];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    c->cycles += 5;   /* the wrapper around the helper */
+    c->cycles += 78;
+    psx_sb(c, psx_lw(c, l->cd_index_word, pc), 0, pc);
+    psx_sb(c, psx_lw(c, l->cd_port3_word, pc), 128, pc);
+    psx_sw(c, psx_lw(c, l->cd_delay_word, pc), async ? 0x21020843u : 0x00020943u, pc);
+    psx_sw(c, psx_lw(c, l->com_delay_word, pc), async ? 4901u : 4899u, pc);
+    uint32_t dpcr = psx_lw(c, l->dpcr_word, pc);
+    psx_sw(c, dpcr, psx_lw(c, dpcr, pc) | 0x8000u, pc);
+    psx_sw(c, psx_lw(c, l->dma_madr_word, pc), dest, pc);
+    psx_sw(c, psx_lw(c, l->dma_bcr_word, pc), words | 0x10000u, pc);
+    uint32_t cd_index = psx_lw(c, l->cd_index_word, pc);
+    uint32_t dma_chcr = psx_lw(c, l->dma_chcr_word, pc);
+    if (async) {
+        c->cycles += 9;
+        if ((psx_lbu(c, cd_index, pc) & 0x40u) == 0) {
+            for (;;) {
+                c->cycles += 9;
+                if (psx_lbu(c, cd_index, pc) & 0x40u) break;
+                loop_check(c, pc);
+            }
+        }
+        c->cycles += 28;
+        psx_sw(c, dma_chcr, 0x11400100u, pc);
+        psx_sw(c, saved_sp - 32u, psx_lw(c, dma_chcr, pc), pc);   /* the helper's stack word */
+    } else {
+        for (;;) {
+            c->cycles += 9;
+            if (psx_lbu(c, cd_index, pc) & 0x40u) break;
+            loop_check(c, pc);
+        }
+        c->cycles += 25;
+        psx_sw(c, dma_chcr, 0x11000000u, pc);
+        if (psx_lw(c, dma_chcr, pc) & 0x01000000u) {
+            c->cycles += 1;
+            for (;;) {
+                c->cycles += 9;
+                if ((psx_lw(c, dma_chcr, pc) & 0x01000000u) == 0) break;
+                loop_check(c, pc);
+            }
+        }
+        c->cycles += 11;
+        psx_sw(c, psx_lw(c, l->com_delay_word, pc), 4901, pc);
+    }
+    c->cycles += 8;   /* the wrapper's answer: the helper answered 0 */
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = 1;
+}
+
+void psx_libcd_dma_sync(psx_cpu *c, uint32_t pc, const psx_libcd_dma_layout *layout) {
+    dma_transfer(c, pc, layout, 0);
+}
+
+void psx_libcd_dma_async(psx_cpu *c, uint32_t pc, const psx_libcd_dma_layout *layout) {
+    dma_transfer(c, pc, layout, 1);
+}

@@ -429,6 +429,27 @@ typedef struct psx_libcd_read_data_layout {
  * a header mismatch is skipped. */
 void psx_libcd_read_data(psx_cpu *c, uint32_t pc, const psx_libcd_read_data_layout *layout);
 
+/* The sector DMA entries' register-address words, in the order the guest
+ * helpers read them from the library data. */
+typedef struct psx_libcd_dma_layout {
+    uint32_t cd_index_word;   /* word holding the CD index/status port address */
+    uint32_t cd_port3_word;   /* word holding the CD port-3 address */
+    uint32_t cd_delay_word;   /* word holding the CDROM_DELAY address */
+    uint32_t com_delay_word;  /* word holding the COM_DELAY address */
+    uint32_t dpcr_word;       /* word holding the DPCR address */
+    uint32_t dma_madr_word;   /* word holding the CD DMA MADR address */
+    uint32_t dma_bcr_word;    /* word holding the CD DMA BCR address */
+    uint32_t dma_chcr_word;   /* word holding the CD DMA CHCR address */
+} psx_libcd_dma_layout;
+
+/* libcd's sector DMA entries (dest, words): both select CD index 0, request
+ * the data FIFO, set the CD and common delays, enable the CD DMA channel in
+ * DPCR, load its address and count, wait for the FIFO, and start it. The
+ * synchronous entry restores COM_DELAY after the channel goes idle; the
+ * asynchronous entry leaves the transfer running. Both answer 1. */
+void psx_libcd_dma_sync(psx_cpu *c, uint32_t pc, const psx_libcd_dma_layout *layout);
+void psx_libcd_dma_async(psx_cpu *c, uint32_t pc, const psx_libcd_dma_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
