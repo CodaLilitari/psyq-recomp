@@ -6,6 +6,7 @@
  *
  * --frame writes the display area as a binary PPM when the run ends, for looking at it.
  * --sound writes the SPU mix as a 44.1 kHz WAV while the run goes, for listening to it.
+ * --card/--card2 put a memory card image (128 KB, created formatted if missing) in slot 1/2.
  *
  * Loads the executable's text into RAM as the BIOS's Exec would (psx-spx, "Executable Files"),
  * sets the registers, and calls the entry point's recompiled function, over the baseline's device
@@ -122,13 +123,14 @@ static void sound_finish(void) {                 /* RIFF header, filled in once 
 
 static int usage(void) {
     fprintf(stderr, "usage: headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] "
-                    "[--report FILE] [--frame FILE.ppm] [--sound FILE.wav] [--stack ADDR] [--waits N] "
-                    "[--frames N] [--budget CYCLES]\n");
+                    "[--report FILE] [--frame FILE.ppm] [--sound FILE.wav] [--card FILE.mcd] [--card2 FILE.mcd] "
+                    "[--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
     return 2;
 }
 
 int main(int argc, char **argv) {
     const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL, *frame = NULL, *sound = NULL;
+    const char *cards[2] = {NULL, NULL};
     uint32_t stack = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace = argv[++i];
@@ -141,6 +143,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input = argv[++i];
         else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
         else if (!strcmp(argv[i], "--sound") && i + 1 < argc) sound = argv[++i];
+        else if (!strcmp(argv[i], "--card") && i + 1 < argc) cards[0] = argv[++i];
+        else if (!strcmp(argv[i], "--card2") && i + 1 < argc) cards[1] = argv[++i];
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
         else exe = argv[i];
@@ -169,6 +173,8 @@ int main(int argc, char **argv) {
     if (b_addr && b_size) memset(psx_ram + (b_addr & (PSX_RAM_SIZE - 1)), 0, b_size);
     psx_devices_reset();
     if (disc && psx_cdrom_open(disc)) { perror(disc); return 1; }
+    for (unsigned slot = 0; slot < 2; slot++)
+        if (cards[slot] && psx_card_open(slot, cards[slot])) { perror(cards[slot]); return 1; }
     if (input) {
         if (load_input(input)) return 1;
         psx_frame_hook = apply_input;
@@ -224,6 +230,7 @@ int main(int argc, char **argv) {
     psx_cdrom_report(out);
     psx_mdec_report(out);
     psx_spu_report(out);
+    psx_card_report(out);
     psx_sio0_report(out);
     psx_memory_report(out);
     if (out != stdout) {

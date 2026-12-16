@@ -8,6 +8,7 @@
  * tests/mips_ref.py. HARNESS_PAD sets the buttons held on the pad in slot 1 (tests/test_runtime.py);
  * HARNESS_SOUND names a file that receives the SPU mix as raw 44.1 kHz stereo sample pairs.
  * HARNESS_DISC names a raw 2352-byte-sector disc image for the CD controller.
+ * HARNESS_CARD / HARNESS_CARD2 name memory card images for slots 1 and 2 (created formatted if missing).
  */
 #include <stdlib.h>
 #include <string.h>
@@ -130,6 +131,8 @@ int main(int argc, char **argv) {
         if (sound_capture) psx_spu_sink = sound_sink;
     }
     if (getenv("HARNESS_DISC") && psx_cdrom_open(getenv("HARNESS_DISC"))) return 1;
+    if (getenv("HARNESS_CARD") && psx_card_open(0, getenv("HARNESS_CARD"))) return 1;
+    if (getenv("HARNESS_CARD2") && psx_card_open(1, getenv("HARNESS_CARD2"))) return 1;
     for (int e = 6; e < argc; e++) {
         uint32_t entry = (uint32_t)strtoul(argv[e], NULL, 0);
         static psx_cpu cpu;

@@ -520,6 +520,113 @@ class Runtime(unittest.TestCase):
         dry = run(False, "spudry")
         self.assertEqual(peak(dry, 200, len(dry)), 0)                  # without reverb, silence after the end
 
+    def card_program(self, saving: bool) -> Asm:
+        """The card BIOS surface: init, info, a direct sector read; then either create+write+read back
+        a two-block file (saving) or reopen, verify and delete it. Results land in the window."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for i, w in enumerate([0x30307562, 0x5345543A, 0x56415354, 0x00000045]):   # "bu00:TESTSAVE"
+            a.li(T1, w); a.sw(T1, 0x40 + 4 * i, S0)
+        for i, w in enumerate([0x30307562, 0x00002A3A]):                          # "bu00:*"
+            a.li(T1, w); a.sw(T1, 0x60 + 4 * i, S0)
+        a.addiu(A0, ZERO, 1); a.jal("InitCard"); a.nop()
+        a.jal("StartCard"); a.nop()
+        a.jal("bu_init"); a.nop()
+        a.addiu(A0, ZERO, 0); a.jal("card_info"); a.nop(); a.sw(V0, 0, S0)
+        a.addiu(A0, ZERO, 0); a.jal("card_wait"); a.nop(); a.sw(V0, 4, S0)
+        a.addiu(A0, ZERO, 0); a.addiu(A1, ZERO, 0); a.addiu(A2, S0, 0x100)
+        a.jal("read_sector"); a.nop(); a.sw(V0, 8, S0)
+        a.addiu(A0, ZERO, 0); a.jal("card_wait"); a.nop(); a.sw(V0, 12, S0)
+        a.lhu(T1, 0x100, S0); a.nop(); a.sw(T1, 16, S0)                           # "MC" of sector 0
+        if saving:
+            a.addiu(T3, ZERO, 0)                                                  # payload: 256 patterned bytes
+            a.label("fill"); a.addiu(T1, T3, 0); a.sll(T1, T1, 3); a.subu(T1, T1, T3)
+            a.addiu(T1, T1, 3); a.addiu(T2, S0, 0x100); a.addu(T2, T2, T3); a.sb(T1, 0, T2)
+            a.addiu(T3, T3, 1); a.addiu(T1, ZERO, 256); a.bne(T3, T1, "fill"); a.nop()
+            a.addiu(A0, S0, 0x40); a.li(A1, 2 | (1 << 9) | (2 << 16))
+            a.jal("FileOpen"); a.nop(); a.sw(V0, 20, S0); a.addu(S2, V0, ZERO)    # create, two blocks
+            a.addu(A0, S2, ZERO); a.addiu(A1, S0, 0x100); a.addiu(A2, ZERO, 256)
+            a.jal("FileWrite"); a.nop(); a.sw(V0, 24, S0)
+            a.addu(A0, S2, ZERO); a.addiu(A1, ZERO, 0); a.addiu(A2, ZERO, 0)
+            a.jal("FileSeek"); a.nop()
+            a.addiu(T3, ZERO, 0)                                                  # clear, read back, compare
+            a.label("wipe"); a.addiu(T2, S0, 0x100); a.addu(T2, T2, T3); a.sb(ZERO, 0, T2)
+            a.addiu(T3, T3, 1); a.addiu(T1, ZERO, 256); a.bne(T3, T1, "wipe"); a.nop()
+            a.addu(A0, S2, ZERO); a.addiu(A1, S0, 0x100); a.addiu(A2, ZERO, 256)
+            a.jal("FileRead"); a.nop(); a.sw(V0, 28, S0)
+        else:
+            a.addiu(A0, S0, 0x40); a.addiu(A1, ZERO, 1)
+            a.jal("FileOpen"); a.nop(); a.sw(V0, 20, S0); a.addu(S2, V0, ZERO)    # reopen for reading
+            a.addu(A0, S2, ZERO); a.addiu(A1, S0, 0x100); a.addiu(A2, ZERO, 256)
+            a.jal("FileRead"); a.nop(); a.sw(V0, 24, S0)
+        a.addiu(T3, ZERO, 0); a.addiu(T1, ZERO, 1); a.sw(T1, 32, S0)              # compare verdict
+        a.label("cmp"); a.addiu(T1, T3, 0); a.sll(T1, T1, 3); a.subu(T1, T1, T3); a.addiu(T1, T1, 3)
+        a.andi(T1, T1, 0xFF); a.addiu(T2, S0, 0x100); a.addu(T2, T2, T3); a.lbu(T2, 0, T2); a.nop()
+        a.beq(T1, T2, "cmp_ok"); a.nop(); a.sw(ZERO, 32, S0)
+        a.label("cmp_ok"); a.addiu(T3, T3, 1); a.addiu(T1, ZERO, 256); a.bne(T3, T1, "cmp"); a.nop()
+        a.addu(A0, S2, ZERO); a.jal("FileClose"); a.nop(); a.sw(V0, 36, S0)
+        if not saving:
+            a.addiu(A0, S0, 0x40); a.jal("FileDelete"); a.nop(); a.sw(V0, 40, S0)
+            a.addiu(A0, S0, 0x40); a.addiu(A1, ZERO, 1)
+            a.jal("FileOpen"); a.nop(); a.sw(V0, 44, S0)                          # deleted: no open
+        a.addiu(A0, S0, 0x60); a.addiu(A1, S0, 0x80)
+        a.jal("firstfile"); a.nop(); a.sw(V0, 48, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        bios_stub(a, "InitCard", 0xB0, 0x4A)
+        bios_stub(a, "StartCard", 0xB0, 0x4B)
+        bios_stub(a, "bu_init", 0xA0, 0x70)
+        bios_stub(a, "card_info", 0xA0, 0xAB)
+        bios_stub(a, "card_wait", 0xB0, 0x5D)
+        bios_stub(a, "read_sector", 0xB0, 0x4F)
+        bios_stub(a, "FileOpen", 0xB0, 0x32)
+        bios_stub(a, "FileSeek", 0xB0, 0x33)
+        bios_stub(a, "FileRead", 0xB0, 0x34)
+        bios_stub(a, "FileWrite", 0xB0, 0x35)
+        bios_stub(a, "FileClose", 0xB0, 0x36)
+        bios_stub(a, "FileDelete", 0xB0, 0x45)
+        bios_stub(a, "firstfile", 0xB0, 0x42)
+        return a
+
+    def test_memory_card_file_round_trip(self):
+        """A formatted card in slot 1: the BIOS reports it, a file is created, written, read back,
+        listed, and (next run, same image) found again and deleted; the image matches psx-spx."""
+        card = str(self.tmp / "card.mcd")
+        env = {"HARNESS_CARD": card}
+        word = lambda ram, o: int.from_bytes(ram[o:o + 4], "little")             # noqa: E731
+
+        stop, _, ram = self.run_program(self.card_program(True), "main", "cardsave", env=env)
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        self.assertEqual([word(ram, o) for o in (0, 4, 8, 12)], [1, 1, 1, 1])    # info/wait/sector/wait
+        self.assertEqual(ram[16:18], b"MC")
+        self.assertNotEqual(word(ram, 20), 0xFFFFFFFF)                            # created
+        self.assertEqual([word(ram, o) for o in (24, 28, 32, 48)], [256, 256, 1, DATA + 0x80])
+        self.assertEqual(ram[0x80:0x8A], b"TESTSAVE\x00\x00")                     # firstfile: name
+        self.assertEqual([word(ram, 0x94), word(ram, 0x98), word(ram, 0xA0)], [0x50, 0x4000, 64])
+
+        image = Path(card).read_bytes()                                           # psx-spx's data format
+        self.assertEqual(len(image), 0x20000)
+        self.assertEqual(image[0:2], b"MC")
+        self.assertEqual(image[0x7F], 0x0E)
+        directory = image[0x80:0x100]                                             # frame 1: the file's head
+        self.assertEqual([int.from_bytes(directory[o:o + 4], "little") for o in (0, 4)], [0x51, 0x4000])
+        self.assertEqual(int.from_bytes(directory[8:10], "little"), 1)            # next: block 2
+        self.assertEqual(directory[0x0A:0x12], b"TESTSAVE")
+        checksum = 0
+        for byte in directory[:0x7F]:
+            checksum ^= byte
+        self.assertEqual(directory[0x7F], checksum)
+        self.assertEqual(int.from_bytes(image[0x100:0x104], "little"), 0x53)      # frame 2: last block
+        self.assertEqual(image[0x2000:0x2100], bytes(((i * 7 + 3) & 0xFF) for i in range(256)))
+
+        stop, _, ram = self.run_program(self.card_program(False), "main", "cardload", env=env)
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        self.assertNotEqual(word(ram, 20), 0xFFFFFFFF)                            # reopened
+        self.assertEqual([word(ram, o) for o in (24, 32, 40)], [256, 1, 1])       # read back, deleted
+        self.assertEqual(word(ram, 44), 0xFFFFFFFF)                               # and no longer opens
+        self.assertEqual(word(ram, 0x94), 0xA0)                                   # listed as deleted
+
     def test_pad_read_on_the_controller_port(self):
         """The pad read in its digital mode, as the libraries do it: 01 42 00 00 00, /ACK after all but the last."""
         a = Asm(BASE)

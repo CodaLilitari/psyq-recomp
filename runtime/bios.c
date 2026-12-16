@@ -25,7 +25,8 @@ typedef struct bios_name { char table; uint8_t number; const char *name; } bios_
 
 static const bios_name names[] = {
     {'A', 0x00, "FileOpen"}, {'A', 0x01, "FileSeek"}, {'A', 0x02, "FileRead"}, {'A', 0x03, "FileWrite"},
-    {'A', 0x04, "FileClose"}, {'A', 0x06, "exit"}, {'A', 0x0E, "abs"}, {'A', 0x10, "atoi"},
+    {'A', 0x04, "FileClose"}, {'A', 0x06, "exit"}, {'A', 0x08, "FileGetc"}, {'A', 0x09, "FilePutc"},
+    {'A', 0x0E, "abs"}, {'A', 0x10, "atoi"},
     {'A', 0x13, "SaveState"}, {'A', 0x14, "RestoreState"}, {'A', 0x15, "strcat"}, {'A', 0x16, "strncat"},
     {'A', 0x17, "strcmp"}, {'A', 0x18, "strncmp"}, {'A', 0x19, "strcpy"}, {'A', 0x1A, "strncpy"},
     {'A', 0x1B, "strlen"}, {'A', 0x1C, "index"}, {'A', 0x1D, "rindex"}, {'A', 0x1E, "strchr"},
@@ -39,7 +40,8 @@ static const bios_name names[] = {
     {'A', 0x48, "SendGP1Command"}, {'A', 0x49, "GPU_cw"}, {'A', 0x4A, "GPU_cwp"}, {'A', 0x4D, "GetGPUStatus"},
     {'A', 0x4E, "gpu_sync"}, {'A', 0x51, "LoadAndExecute"}, {'A', 0x70, "_bu_init"}, {'A', 0x71, "CdInit"},
     {'A', 0x72, "CdRemove"}, {'A', 0xA0, "WarmBoot"}, {'A', 0xA1, "SystemErrorBootOrDiskFailure"},
-    {'A', 0xAB, "_card_info"}, {'A', 0xAC, "_card_load"},
+    {'A', 0xAB, "_card_info"}, {'A', 0xAC, "_card_load"}, {'A', 0xAD, "set_card_auto_format"},
+    {'A', 0xAF, "card_write_test"},
     {'B', 0x00, "alloc_kernel_memory"}, {'B', 0x01, "free_kernel_memory"}, {'B', 0x02, "init_timer"},
     {'B', 0x03, "get_timer"}, {'B', 0x04, "enable_timer_irq"}, {'B', 0x05, "disable_timer_irq"},
     {'B', 0x06, "restart_timer"}, {'B', 0x07, "DeliverEvent"}, {'B', 0x08, "OpenEvent"}, {'B', 0x09, "CloseEvent"},
@@ -50,12 +52,14 @@ static const bios_name names[] = {
     {'B', 0x17, "ReturnFromException"}, {'B', 0x18, "SetDefaultExitFromException"},
     {'B', 0x19, "SetCustomExitFromException"}, {'B', 0x20, "UnDeliverEvent"},
     {'B', 0x32, "FileOpen"}, {'B', 0x33, "FileSeek"}, {'B', 0x34, "FileRead"}, {'B', 0x35, "FileWrite"},
-    {'B', 0x36, "FileClose"}, {'B', 0x3D, "std_out_putchar"}, {'B', 0x3F, "std_out_puts"},
+    {'B', 0x36, "FileClose"}, {'B', 0x3A, "FileGetc"}, {'B', 0x3B, "FilePutc"},
+    {'B', 0x3D, "std_out_putchar"}, {'B', 0x3F, "std_out_puts"},
     {'B', 0x40, "chdir"}, {'B', 0x41, "FormatDevice"}, {'B', 0x42, "firstfile"}, {'B', 0x43, "nextfile"},
-    {'B', 0x44, "FileRename"}, {'B', 0x45, "FileDelete"}, {'B', 0x47, "AddDevice"},
+    {'B', 0x44, "FileRename"}, {'B', 0x45, "FileDelete"}, {'B', 0x46, "FileUndelete"}, {'B', 0x47, "AddDevice"},
     {'B', 0x4A, "InitCard"}, {'B', 0x4B, "StartCard"}, {'B', 0x4C, "StopCard"},
     {'B', 0x4E, "write_card_sector"}, {'B', 0x4F, "read_card_sector"}, {'B', 0x50, "allow_new_card"},
-    {'B', 0x54, "GetLastError"}, {'B', 0x56, "GetC0Table"}, {'B', 0x57, "GetB0Table"},
+    {'B', 0x54, "GetLastError"}, {'B', 0x55, "GetLastFileError"}, {'B', 0x56, "GetC0Table"}, {'B', 0x57, "GetB0Table"},
+    {'B', 0x59, "testdevice"},
     {'B', 0x5B, "ChangeClearPad"}, {'B', 0x5C, "_card_status"}, {'B', 0x5D, "_card_wait"},
     {'C', 0x00, "EnqueueTimerAndVblankIrqs"}, {'C', 0x01, "EnqueueSyscallHandler"}, {'C', 0x02, "SysEnqIntRP"},
     {'C', 0x03, "SysDeqIntRP"}, {'C', 0x07, "InstallExceptionHandlers"}, {'C', 0x08, "SysInitMemory"},
@@ -243,19 +247,194 @@ static uint32_t clear_pad = 1, clear_rcnt[4] = {1, 1, 1, 1};
 static uint32_t rand_state = 1;
 static uint32_t pad_buffers[4];
 
-/* ---- memory cards (psx-spx, "BIOS Memory Card Functions" and the event table) ------------------
- * No card is inserted in either slot. The BIOS works its card commands from its vblank handler once
- * StartCard has run; with no card the transfer gets no /ACK, and the BIOS delivers the timeout event,
- * spec 0100h: on SwCARD (F4000001h) for _card_info and _card_load, on HwCARD (F0000011h) for sector
- * reads and writes. _card_status then reports 11h, failed/timeout. */
-enum { SW_CARD = 0xF4000001u, HW_CARD = 0xF0000011u, CARD_TIMEOUT = 0x0100u };
-static int card_started;
-static uint32_t card_job[2];             /* the event class to time out at the next vblank, or 0 */
-static uint32_t card_state[2] = {1, 1};  /* what _card_status reports: 01h ready, 11h timed out */
+/* ---- memory cards (psx-spx, "BIOS Memory Card Functions", "BIOS File Functions" and the event
+ * summary). The BIOS works its card commands from its vblank handler once StartCard has run: a
+ * command queues a job here, the next vblank does the transfer and delivers the event (spec 0004h
+ * done, 0100h timeout when there is no card, 2000h for an unformatted card) on SwCARD (F4000001h)
+ * for _card_info/_card_load or HwCARD (F0000011h) for sector reads and writes. Cards themselves
+ * are card.c's images, inserted only when a front end opens one; with none, every job times out
+ * exactly as before. Synchronous file reads and writes copy at once (the hardware spends frames
+ * on them); asynchronous ones copy at once too and deliver the file handle's event (class = fd,
+ * spec 0004h) at the next vblank. */
+enum { SW_CARD = 0xF4000001u, HW_CARD = 0xF0000011u, CARD_DONE = 0x0004u, CARD_TIMEOUT = 0x0100u,
+       CARD_NEW = 0x2000u };
+enum { JOB_EVENT, JOB_READ, JOB_WRITE };
+typedef struct { uint32_t cls, spec, buffer; int op; unsigned sector; } card_job;
+static int card_started, card_auto_format;
+static card_job card_jobs[2];
+static uint32_t card_state[2] = {1, 1};  /* _card_status: 01 ready, 02/04/08 busy, 11 timed out */
 
-static void card_request(unsigned slot, uint32_t cls) {
-    card_job[slot & 1] = cls;
-    card_state[slot & 1] = cls == SW_CARD ? 0x08u : 0x02u;    /* busy (info), busy (sector) */
+static void card_queue(unsigned slot, uint32_t cls, int op, unsigned sector, uint32_t buffer) {
+    slot &= 1u;
+    uint32_t spec;
+    if (!psx_card_present(slot)) spec = CARD_TIMEOUT;
+    else if (op == JOB_EVENT && !psx_card_formatted(slot)) {
+        if (card_auto_format) { psx_card_format(slot); spec = CARD_DONE; }
+        else spec = CARD_NEW;
+    } else spec = CARD_DONE;
+    card_jobs[slot] = (card_job){cls, spec, buffer, op, sector};
+    card_state[slot] = cls == (uint32_t)SW_CARD ? 0x08u : (op == JOB_WRITE ? 0x04u : 0x02u);
+}
+
+static void card_run_job(psx_cpu *c, unsigned slot, uint32_t pc) {
+    card_job job = card_jobs[slot];
+    if (!job.cls) return;
+    card_jobs[slot].cls = 0;
+    if (job.spec == CARD_DONE && job.op != JOB_EVENT) {
+        uint8_t sector[128];
+        if (job.op == JOB_READ) {
+            psx_card_sector_read(slot, job.sector, sector);
+            psx_guest_write(job.buffer, sector, sizeof sector);
+        } else {
+            psx_guest_read(job.buffer, sector, sizeof sector);
+            psx_card_sector_write(slot, job.sector, sector);
+        }
+    }
+    card_state[slot] = job.spec == CARD_TIMEOUT ? 0x11u : 0x01u;
+    psx_trace_event(pc, "memory card slot %u: event %08x,%04x", slot + 1, job.cls, job.spec);
+    c->r[29] = 0x8000EFF0u;   /* EXCEPTION_STACK, declared with the interrupt machinery below */
+    deliver_event(c, job.cls, job.spec, pc);
+}
+
+/* ---- files on memory cards (the bu devices) ------------------------------------------------------ */
+typedef struct {
+    int used, slot, async, async_done;
+    psx_card_entry file;
+    uint32_t pos, error;
+} bufile;
+static bufile bu_files[16];
+static uint32_t file_last_error;
+static struct { int slot, next; char pattern[32]; } file_search;
+
+/* "bu00:name" / "bu10:name" to a slot and the name after the colon, or -1 for another device. */
+static int bu_parse(const char *text, const char **name) {
+    if (strncmp(text, "bu00:", 5) == 0) { *name = text + 5; return 0; }
+    if (strncmp(text, "bu10:", 5) == 0) { *name = text + 5; return 1; }
+    return -1;
+}
+
+static bufile *bu_fd(uint32_t fd) {
+    return fd < 16 && bu_files[fd].used ? &bu_files[fd] : NULL;
+}
+
+static int32_t bu_open(const char *text, uint32_t mode) {
+    const char *name;
+    int slot = bu_parse(text, &name);
+    if (slot < 0) { file_last_error = 0x13; return -1; }
+    if (!psx_card_present((unsigned)slot) || !psx_card_formatted((unsigned)slot)) {
+        file_last_error = 0x10;
+        return -1;
+    }
+    if (mode & 0x200u) {                                        /* create, size in blocks above */
+        unsigned blocks = mode >> 16;
+        int err = blocks ? psx_card_create((unsigned)slot, name, blocks) : 0x10;
+        if (err) { file_last_error = (uint32_t)err; return -1; }
+    }
+    psx_card_entry entry;
+    if (!psx_card_lookup((unsigned)slot, name, &entry) || entry.deleted) {
+        file_last_error = 0x02;
+        return -1;
+    }
+    for (unsigned i = 0; i < 16; i++) {
+        if (bu_files[i].used) continue;
+        bu_files[i] = (bufile){1, slot, (mode & 0x8000u) != 0, 0, entry, 0, 0};
+        return (int32_t)i;
+    }
+    file_last_error = 0x18;
+    return -1;
+}
+
+static int32_t bu_transfer(bufile *f, uint32_t guest, uint32_t length, int write) {
+    uint8_t buffer[0x2000];
+    uint32_t total = 0;
+    while (total < length) {
+        uint32_t step = length - total > sizeof buffer ? sizeof buffer : length - total;
+        uint32_t moved;
+        if (write) {
+            psx_guest_read(guest + total, buffer, step);
+            moved = psx_card_file_write((unsigned)f->slot, &f->file, f->pos, buffer, step);
+        } else {
+            moved = psx_card_file_read((unsigned)f->slot, &f->file, f->pos, buffer, step);
+            psx_guest_write(guest + total, buffer, moved);
+        }
+        f->pos += moved;
+        total += moved;
+        if (moved < step) break;
+    }
+    if (f->async) f->async_done = 1;
+    return (int32_t)total;
+}
+
+/* The file functions, shared by the A and B tables. Only the bu devices exist here; anything else
+ * is an unknown device (error 13h), as a card-less FileOpen was before. */
+static int32_t file_open(uint32_t name_at, uint32_t mode, char *detail, size_t detail_size) {
+    char text[64];
+    psx_guest_string(name_at, text, sizeof text);
+    snprintf(detail, detail_size, " \"%s\"", text);
+    if (!mode) { file_last_error = 0x10; return -1; }
+    return bu_open(text, mode);
+}
+
+static int32_t file_seek(uint32_t fd, uint32_t offset, uint32_t seektype) {
+    bufile *f = bu_fd(fd);
+    if (!f) { file_last_error = 0x09; return -1; }
+    int64_t pos;
+    if (seektype == 0) pos = (int32_t)offset;
+    else if (seektype == 1) pos = (int64_t)f->pos + (int32_t)offset;
+    else if (seektype == 2) pos = (int64_t)f->file.size + (int32_t)offset;
+    else { f->error = file_last_error = 0x16; return -1; }
+    f->pos = pos < 0 ? 0 : (uint32_t)pos;
+    return (int32_t)f->pos;
+}
+
+static int32_t file_read(uint32_t fd, uint32_t dst, uint32_t length) {
+    bufile *f = bu_fd(fd);
+    if (!f) { file_last_error = 0x09; return -1; }
+    return bu_transfer(f, dst, length, 0);
+}
+
+static int32_t file_write(uint32_t fd, uint32_t src, uint32_t length) {
+    bufile *f = bu_fd(fd);
+    if (!f) { file_last_error = 0x09; return -1; }
+    return bu_transfer(f, src, length, 1);
+}
+
+static int32_t file_close(uint32_t fd) {
+    bufile *f = bu_fd(fd);
+    if (!f) { file_last_error = 0x09; return -1; }
+    f->used = 0;
+    return (int32_t)fd;
+}
+
+static int32_t file_getc(uint32_t fd) {
+    bufile *f = bu_fd(fd);
+    if (!f) { file_last_error = 0x09; return -1; }
+    uint8_t ch;
+    if (!psx_card_file_read((unsigned)f->slot, &f->file, f->pos, &ch, 1)) return -1;
+    f->pos += 1;
+    return (int8_t)ch;                                  /* sign-expanded, as on hardware */
+}
+
+static int32_t file_putc(uint32_t ch, uint32_t fd) {
+    bufile *f = bu_fd(fd);
+    if (!f) { file_last_error = 0x09; return -1; }
+    uint8_t byte = (uint8_t)ch;
+    uint32_t moved = psx_card_file_write((unsigned)f->slot, &f->file, f->pos, &byte, 1);
+    f->pos += moved;
+    return moved ? 1 : -1;
+}
+
+static int bu_fill_direntry(const psx_card_entry *entry, uint32_t at) {
+    uint8_t dir[0x28];
+    memset(dir, 0, sizeof dir);
+    memcpy(dir, entry->name, strlen(entry->name));
+    uint32_t v = entry->deleted ? 0xA0u : 0x50u;
+    memcpy(dir + 0x14, &v, 4);
+    memcpy(dir + 0x18, &entry->size, 4);
+    v = (uint32_t)entry->blocks[0] * 64;
+    memcpy(dir + 0x20, &v, 4);
+    psx_guest_write(at, dir, sizeof dir);
+    return 1;
 }
 
 /* ---- the function tables in kernel RAM ------------------------------------------------------- */
@@ -299,15 +478,13 @@ static void return_from_exception(psx_cpu *c, uint32_t pc) {
 /* The BIOS's own handler for the root counters (C(00h) EnqueueTimerAndVblankIrqs, psx-spx): for
  * timers 0-2 and the vblank (counter 3) it acknowledges the interrupt unless ChangeClearRCnt said not
  * to, and delivers the counter's event (class F2000000h + n, spec 0002h, EvSpINT). */
-static void card_timeouts(psx_cpu *c, uint32_t pc) {
-    for (unsigned slot = 0; slot < 2; slot++) {
-        uint32_t cls = card_job[slot];
-        if (!cls) continue;
-        card_job[slot] = 0;
-        card_state[slot] = 0x11u;
-        psx_trace_event(pc, "memory card slot %u: no card, timeout event %08x,%04x", slot + 1, cls, CARD_TIMEOUT);
+static void card_jobs_run(psx_cpu *c, uint32_t pc) {
+    for (unsigned slot = 0; slot < 2; slot++) card_run_job(c, slot, pc);
+    for (unsigned fd = 0; fd < 16; fd++) {
+        if (!bu_files[fd].used || !bu_files[fd].async_done) continue;
+        bu_files[fd].async_done = 0;
         c->r[29] = EXCEPTION_STACK;
-        deliver_event(c, cls, CARD_TIMEOUT, pc);
+        deliver_event(c, fd, CARD_DONE, pc);                    /* the file handle's event class is the fd */
     }
 }
 
@@ -338,7 +515,7 @@ void psx_bios_interrupt(psx_cpu *c, uint32_t pc) {
     psx_trace_event(pc, "interrupt: %s (I_STAT %03x, I_MASK %03x)", names, psx_i_stat, psx_i_mask);
     if (setjmp(exception_jump) == 0) {
         root_counters(c, pc);
-        if ((pending & (1u << IRQ_VBLANK)) && card_started) card_timeouts(c, pc);
+        if ((pending & (1u << IRQ_VBLANK)) && card_started) card_jobs_run(c, pc);
         for (unsigned priority = 0; priority < 4; priority++) {
             for (unsigned i = 0; i < chain_used[priority]; i++) {
                 uint32_t entry = chains[priority][i];
@@ -397,6 +574,13 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
 
     if (table == 'A') {
         switch (number) {
+        case 0x00: RET(file_open(a0, a1, detail, sizeof detail)); break;
+        case 0x01: RET(file_seek(a0, a1, a2)); break;
+        case 0x02: RET(file_read(a0, a1, a2)); break;
+        case 0x03: RET(file_write(a0, a1, a2)); break;
+        case 0x04: RET(file_close(a0)); break;
+        case 0x08: RET(file_getc(a0)); break;
+        case 0x09: RET(file_putc(a0, a1)); break;
         case 0x13: { /* SaveState(buf): setjmp */
             write32(a0 + 0, c->r[31]); write32(a0 + 4, c->r[29]); write32(a0 + 8, c->r[30]);
             for (int i = 0; i < 8; i++) write32(a0 + 12 + 4u * (uint32_t)i, c->r[16 + i]);
@@ -477,9 +661,11 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         }
         case 0x70: break;                      /* _bu_init: the BIOS's own memory card setup; nothing to set up */
         case 0xAB: case 0xAC:                  /* _card_info(port), _card_load(port): answered at the next vblank */
-            card_request((a0 >> 4) & 1u, SW_CARD);
+            card_queue((a0 >> 4) & 1u, SW_CARD, JOB_EVENT, 0, 0);
             RET(1);
             break;
+        case 0xAD: { int old = card_auto_format; card_auto_format = a0 != 0; RET(old); break; }
+        case 0xAF: RET(1); break;              /* card_write_test: no card-changed flag in the model */
         case 0x72: break;                      /* CdRemove: takes the BIOS's CD handlers off the chains; none here */
         case 0xA0:
             psx_stop(PSX_STOP_EXIT, pc, "WarmBoot: the program asked to restart the console");
@@ -534,13 +720,86 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
                     events[i].status = EV_BUSY;
             break;
         }
-        case 0x32: /* FileOpen(name, mode): no memory card, no BIOS CD file system */
-            psx_guest_string(a0, detail + 2, sizeof detail - 2);
-            detail[0] = ' '; detail[1] = '"';
-            strncat(detail, "\": no device", sizeof detail - strlen(detail) - 1);
-            RET(0xFFFFFFFFu);
+        case 0x32: RET(file_open(a0, a1, detail, sizeof detail)); break;
+        case 0x33: RET(file_seek(a0, a1, a2)); break;
+        case 0x34: RET(file_read(a0, a1, a2)); break;
+        case 0x35: RET(file_write(a0, a1, a2)); break;
+        case 0x36: RET(file_close(a0)); break;
+        case 0x3A: RET(file_getc(a0)); break;
+        case 0x3B: RET(file_putc(a0, a1)); break;
+        case 0x40: { /* chdir(name): cards have no directories; the device name stays in every name */
+            char text[64];
+            psx_guest_string(a0, text, sizeof text);
+            const char *rest;
+            RET(bu_parse(text, &rest) >= 0 || strncmp(text, "cdrom:", 6) == 0);
             break;
-        case 0x33: case 0x34: case 0x35: case 0x36: RET(0xFFFFFFFFu); break;
+        }
+        case 0x41: { /* FormatDevice(devicename) */
+            char text[64];
+            psx_guest_string(a0, text, sizeof text);
+            const char *rest;
+            int slot = bu_parse(text, &rest);
+            if (slot < 0) { file_last_error = 0x13; RET(0); break; }
+            if (!psx_card_present((unsigned)slot)) { file_last_error = 0x10; RET(0); break; }
+            psx_card_format((unsigned)slot);
+            for (unsigned i = 0; i < 16; i++)
+                if (bu_files[i].used && bu_files[i].slot == slot) bu_files[i].used = 0;
+            RET(1);
+            break;
+        }
+        case 0x42: { /* firstfile(filename, direntry) */
+            char text[64];
+            psx_guest_string(a0, text, sizeof text);
+            const char *pattern;
+            int slot = bu_parse(text, &pattern);
+            psx_card_entry entry;
+            int next = 0;
+            if (slot >= 0 && psx_card_formatted((unsigned)slot))
+                next = psx_card_scan((unsigned)slot, pattern, 1, &entry);
+            if (!next) { RET(0); break; }
+            file_search.slot = slot;
+            file_search.next = next;
+            snprintf(file_search.pattern, sizeof file_search.pattern, "%s", pattern);
+            bu_fill_direntry(&entry, a1);
+            RET(a1);
+            break;
+        }
+        case 0x43: { /* nextfile(direntry) */
+            psx_card_entry entry;
+            int next = psx_card_scan((unsigned)file_search.slot, file_search.pattern, file_search.next, &entry);
+            if (!next) { RET(0); break; }
+            file_search.next = next;
+            bu_fill_direntry(&entry, a0);
+            RET(a0);
+            break;
+        }
+        case 0x44: { /* FileRename(old, new) */
+            char from_text[64], to_text[64];
+            psx_guest_string(a0, from_text, sizeof from_text);
+            psx_guest_string(a1, to_text, sizeof to_text);
+            const char *from, *to;
+            int slot_from = bu_parse(from_text, &from), slot_to = bu_parse(to_text, &to);
+            if (slot_from < 0 || slot_to < 0) { file_last_error = 0x13; RET(0); break; }
+            if (slot_from != slot_to) { file_last_error = 0x12; RET(0); break; }
+            if (!psx_card_formatted((unsigned)slot_from)) { file_last_error = 0x10; RET(0); break; }
+            int err = psx_card_rename((unsigned)slot_from, from, to);
+            if (err) file_last_error = (uint32_t)err;
+            RET(err == 0);
+            break;
+        }
+        case 0x45: case 0x46: { /* FileDelete(name), FileUndelete(name) */
+            char text[64];
+            psx_guest_string(a0, text, sizeof text);
+            const char *name;
+            int slot = bu_parse(text, &name);
+            if (slot < 0) { file_last_error = 0x13; RET(0); break; }
+            if (!psx_card_formatted((unsigned)slot)) { file_last_error = 0x10; RET(0); break; }
+            int err = number == 0x45 ? psx_card_delete((unsigned)slot, name)
+                                     : psx_card_undelete((unsigned)slot, name);
+            if (err) file_last_error = (uint32_t)err;
+            RET(err == 0);
+            break;
+        }
         case 0x3F: { /* std_out_puts */
             char s[512];
             psx_guest_string(a0, s, sizeof s);
@@ -548,20 +807,27 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             output_char(pc, '\n');
             break;
         }
-        case 0x41: RET(0); break;              /* FormatDevice: no card */
-        case 0x42: case 0x43: RET(0); break;   /* firstfile, nextfile: no files */
-        case 0x45: RET(0); break;              /* FileDelete */
-        case 0x4A: card_started = 0; card_job[0] = card_job[1] = 0; break;   /* InitCard(pad_enable) */
+        case 0x4A: card_started = 0; card_jobs[0].cls = card_jobs[1].cls = 0; break;   /* InitCard */
         case 0x4B: card_started = 1; break;    /* StartCard: card commands run at vblank from now on */
         case 0x4C: card_started = 0; break;    /* StopCard */
         case 0x4E: case 0x4F:                  /* write_card_sector, read_card_sector(port, sector, buffer) */
             if (a1 > 0x3FFu) { RET(0); break; }
-            card_request((a0 >> 4) & 1u, HW_CARD);
+            card_queue((a0 >> 4) & 1u, HW_CARD, number == 0x4E ? JOB_WRITE : JOB_READ, a1, a2);
             RET(1);
             break;
+        case 0x54: RET(file_last_error); break;                 /* GetLastError */
+        case 0x55: RET(bu_fd(a0) ? bu_fd(a0)->error : 0xFFFFFFFFu); break;   /* GetLastFileError(fd) */
+        case 0x59: { /* testdevice(devicename) */
+            char text[64];
+            psx_guest_string(a0, text, sizeof text);
+            const char *rest;
+            RET(bu_parse(text, &rest) >= 0 || strncmp(text, "cdrom:", 6) == 0 ||
+                strncmp(text, "tty:", 4) == 0);
+            break;
+        }
         case 0x5C: RET(card_state[a0 & 1u]); break;   /* _card_status(slot) */
-        case 0x5D:                             /* _card_wait(slot): no vblank needed to fail with no card */
-            if (card_job[a0 & 1u]) { card_job[a0 & 1u] = 0; card_state[a0 & 1u] = 0x11u; }
+        case 0x5D:                             /* _card_wait(slot): run the pending job out */
+            card_run_job(c, a0 & 1u, pc);
             RET(card_state[a0 & 1u]);
             break;
         case 0x50: break;                      /* allow_new_card */
@@ -623,8 +889,12 @@ void psx_bios_init(psx_cpu *c) {
     custom_exit = 0;
     rand_state = 1;
     card_started = 0;
-    card_job[0] = card_job[1] = 0;
+    card_auto_format = 0;
+    card_jobs[0].cls = card_jobs[1].cls = 0;
     card_state[0] = card_state[1] = 1;
+    memset(bu_files, 0, sizeof bu_files);
+    file_last_error = 0;
+    file_search.next = 0;
     output_used = 0;
     psx_register_native(0xA0, vector);
     psx_register_native(0xB0, vector);

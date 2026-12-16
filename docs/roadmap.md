@@ -36,6 +36,7 @@ Each phase is checked against a game before the next starts. The first game is *
 - Next: library identification for the first game, and a second PSY-Q game to start the signature sets.
 - Device models from psx-spx, as deep as the first game needs: interrupt controller, timers, DMA, CD controller (reads from the image; XA audio), GPU (commands into a CPU renderer for checks and a GPU renderer for play), controller port, SPU, MDEC. RecompOne's runtime is the design reference ([prior-art.md](prior-art.md#recompone-file-by-file)).
 - Done, 16 December: the play front end, after katana-recomp's (`runtime/play.c`, SDL3): window, keyboard and gamepad into `psx_pad_buttons`/`psx_pad_sticks`, the SPU mix out, frame pacing at the model's frame length; the guest runs on its own thread, so a `--frames` run through it is frame-identical to headless.
+- Done, 16 December: memory cards (`runtime/card.c`): 128 KB images in psx-spx's data format behind the BIOS card calls and the `bu00:`/`bu10:` file functions, so games can save; no card remains the default.
 - Goal: the first game boots on the baseline, from its first movie to a level, headless and in a window, with the same results on Windows and Linux.
 
 ## Phase 4: library replacements (the product)

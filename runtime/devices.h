@@ -109,6 +109,30 @@ void psx_sio0_reset(void);
 void psx_sio0_event(psx_cpu *c, uint64_t now);
 void psx_sio0_report(FILE *out);
 
+/* ---- memory cards (card.c; the BIOS file layer in bios.c works through here) -------------------- */
+int psx_card_open(unsigned slot, const char *path);    /* load a 128 KB image, or create one formatted */
+int psx_card_present(unsigned slot);
+int psx_card_formatted(unsigned slot);
+void psx_card_format(unsigned slot);
+void psx_card_sector_read(unsigned slot, unsigned sector, uint8_t dst[128]);    /* direct, no replacement */
+void psx_card_sector_write(unsigned slot, unsigned sector, const uint8_t src[128]);
+typedef struct {
+    int index;                 /* directory frame (and first block) number, 1..15 */
+    int deleted;
+    uint32_t size;
+    char name[21];
+    int blocks[15], count;     /* the file's block chain */
+} psx_card_entry;
+int psx_card_scan(unsigned slot, const char *pattern, int start, psx_card_entry *out);
+int psx_card_lookup(unsigned slot, const char *name, psx_card_entry *out);
+int psx_card_create(unsigned slot, const char *name, unsigned blocks);   /* 0, or a file error number */
+int psx_card_delete(unsigned slot, const char *name);
+int psx_card_undelete(unsigned slot, const char *name);
+int psx_card_rename(unsigned slot, const char *from, const char *to);
+uint32_t psx_card_file_read(unsigned slot, const psx_card_entry *file, uint32_t pos, uint8_t *dst, uint32_t length);
+uint32_t psx_card_file_write(unsigned slot, const psx_card_entry *file, uint32_t pos, const uint8_t *src, uint32_t length);
+void psx_card_report(FILE *out);
+
 /* ---- the BIOS's exception handling ---------------------------------------------------------- */
 void psx_bios_interrupt(psx_cpu *c, uint32_t pc);      /* an interrupt, as the BIOS handles it */
 int psx_bios_in_exception(void);

@@ -2,7 +2,7 @@
  *
  *     play GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] [--report FILE]
  *                   [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]
- *                   [--scale N] [--mute] [--unthrottled]
+ *                   [--scale N] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd]
  *
  * The guest runs on its own thread (the same load and start as headless.c); the SDL thread owns the
  * window and the pad. Each vblank the guest thread snapshots the display area for the window, takes
@@ -115,6 +115,7 @@ static psx_stop_kind guest_stop = PSX_STOP_NONE;
 static int scripted, muted, unthrottled;
 static uint64_t pace_epoch;                      /* SDL ticks (ns) at frame 0 */
 static const char *arg_exe, *arg_disc, *arg_input, *arg_trace;
+static const char *arg_cards[2];
 static uint32_t arg_stack;
 
 static void on_audio(const int16_t *stereo, unsigned pairs) {
@@ -181,6 +182,12 @@ static int SDLCALL guest_thread(void *unused) {
         SDL_SetAtomicInt(&guest_done, 1);
         return 1;
     }
+    for (unsigned slot = 0; slot < 2; slot++)
+        if (arg_cards[slot] && psx_card_open(slot, arg_cards[slot])) {
+            perror(arg_cards[slot]);
+            SDL_SetAtomicInt(&guest_done, 1);
+            return 1;
+        }
     if (arg_trace) {
         psx_trace = fopen(arg_trace, "w");
         if (!psx_trace) { perror(arg_trace); SDL_SetAtomicInt(&guest_done, 1); return 1; }
@@ -264,7 +271,7 @@ static void poll_pad(void) {
 static int usage(void) {
     fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] "
                     "[--report FILE] [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] "
-                    "[--budget CYCLES] [--scale N] [--mute] [--unthrottled]\n");
+                    "[--budget CYCLES] [--scale N] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd]\n");
     return 2;
 }
 
@@ -284,6 +291,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scale = (int)number(argv[++i]);
         else if (!strcmp(argv[i], "--mute")) muted = 1;
         else if (!strcmp(argv[i], "--unthrottled")) unthrottled = 1;
+        else if (!strcmp(argv[i], "--card") && i + 1 < argc) arg_cards[0] = argv[++i];
+        else if (!strcmp(argv[i], "--card2") && i + 1 < argc) arg_cards[1] = argv[++i];
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
         else arg_exe = argv[i];
@@ -400,6 +409,7 @@ int main(int argc, char **argv) {
         psx_cdrom_report(out);
         psx_mdec_report(out);
         psx_spu_report(out);
+        psx_card_report(out);
         psx_sio0_report(out);
         psx_memory_report(out);
         if (out != stdout) fclose(out);
