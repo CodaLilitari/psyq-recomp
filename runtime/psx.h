@@ -354,6 +354,33 @@ typedef struct psx_libcd_read_wait_layout {
  * is positive; it finishes through CdReady(1, result) and answers that count. */
 void psx_libcd_read_wait(psx_cpu *c, uint32_t pc, const psx_libcd_read_wait_layout *layout);
 
+/* The read set-up's state, guest helpers and the two callbacks it installs. */
+typedef struct psx_libcd_read_setup_layout {
+    uint32_t read_state;        /* the read-state words */
+    uint32_t extra_word;        /* word whose low bit enables the third callback */
+    uint32_t sync_callback;     /* guest sync-callback registration */
+    uint32_t data_callback;     /* guest data-callback registration */
+    uint32_t extra_callback;    /* guest third-callback registration */
+    uint32_t vsync;             /* guest VSync entry */
+    uint32_t get_status;        /* guest status getter */
+    uint32_t get_mode;          /* guest saved-mode getter */
+    uint32_t get_setloc;        /* guest saved-Setloc address */
+    uint32_t control;           /* guest plain CdControl send */
+    uint32_t control_no_result; /* guest CdControl send without a result */
+    uint32_t pos_to_int;        /* guest position conversion */
+    uint32_t interrupt_clear;   /* guest interrupt-clear entry */
+    uint32_t data_read_callback;  /* callback installed for read data */
+    uint32_t extra_read_callback; /* callback installed for sector counting */
+} psx_libcd_read_setup_layout;
+
+/* libcd's read set-up (restart): clears the callbacks, and on a busy status
+ * byte (its 0x10 bit) sends Getstat, restamps the start and answers -1. When
+ * asked to restart it pauses and resends the saved Setloc. It then clears the
+ * interrupts, resends Setmode unless the read state's mode already matches on
+ * a fresh start, installs the read callbacks, sends ReadN, and answers the
+ * sector count it left remaining, else -1. Its two warning prints are skipped. */
+void psx_libcd_read_setup(psx_cpu *c, uint32_t pc, const psx_libcd_read_setup_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

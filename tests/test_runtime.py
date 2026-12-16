@@ -1003,6 +1003,109 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x114), word(0x118)), (0, 2000))               # left by the restart
         self.assertEqual(uword(0x19C), DATA + 0x8C)        # last CdReady result pointer
 
+    def test_native_libcd_read_setup(self):
+        """The native read set-up (emitter override): starts ReadN on fresh and
+        restarted reads, installs the read callbacks, and answers -1 when the
+        drive is busy or the Setloc or Setmode send fails."""
+        a = Asm(BASE)
+
+        def stub(label, count, last=None, answer=None):
+            a.label(label)
+            a.li(T0, DATA); a.lw(T1, count, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, count, T0)
+            if last is not None:
+                a.sw(A0, last, T0)
+            if answer is None:
+                a.addu(V0, ZERO, ZERO)
+            else:
+                a.lw(V0, answer, T0)
+            a.jr(RA); a.nop()
+
+        stub("sync_stub", 0x148, last=0x174)
+        stub("data_stub", 0x14C, last=0x178)
+        stub("extra_stub", 0x150, last=0x17C)
+        stub("vsync_stub", 0x154, answer=0x134)
+        stub("status_stub", 0x158, answer=0x130)
+        stub("mode_stub", 0x168, answer=0x138)
+        stub("clear_stub", 0x170)
+        a.label("setloc_stub")
+        a.li(T0, DATA); a.lw(T1, 0x164, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x164, T0)
+        a.li(V0, DATA + 0xF4); a.jr(RA); a.nop()
+        stub("pos_stub", 0x16C, last=0x188, answer=0x144)
+        a.label("plain_stub")                              # logs commands; answers per command
+        a.li(T0, DATA); a.lw(T2, 0x15C, T0); a.nop(); a.addiu(T1, T2, 1); a.sw(T1, 0x15C, T0)
+        a.addiu(T3, T0, 0x18C); a.addu(T3, T3, T2); a.sb(A0, 0, T3)
+        a.addiu(T2, ZERO, 2); a.beq(A0, T2, "plain_setloc"); a.nop()
+        a.addiu(T2, ZERO, 14); a.beq(A0, T2, "plain_setmode"); a.nop()
+        a.addiu(V0, ZERO, 1); a.jr(RA); a.nop()
+        a.label("plain_setloc"); a.sw(A1, 0x180, T0); a.lw(V0, 0x13C, T0); a.jr(RA); a.nop()
+        a.label("plain_setmode"); a.lbu(T1, 0, A1); a.nop(); a.sw(T1, 0x184, T0)
+        a.lw(V0, 0x140, T0); a.jr(RA); a.nop()
+        a.label("noresult_stub")
+        a.li(T0, DATA); a.lw(T2, 0x160, T0); a.nop(); a.addiu(T1, T2, 1); a.sw(T1, 0x160, T0)
+        a.addiu(T3, T0, 0x194); a.addu(T3, T3, T2); a.sb(A0, 0, T3)
+        a.addiu(V0, ZERO, 1); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, name in ((0x19C, "sync_stub"), (0x1A0, "data_stub"), (0x1A4, "extra_stub"),
+                           (0x1A8, "vsync_stub"), (0x1AC, "status_stub"), (0x1B0, "plain_stub"),
+                           (0x1B4, "noresult_stub"), (0x1B8, "setloc_stub"), (0x1BC, "mode_stub"),
+                           (0x1C0, "pos_stub"), (0x1C4, "clear_stub")):
+            a.li(T1, a.labels[name]); a.sw(T1, slot, S0)
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x198, S0)          # third callback enabled
+
+        def set_case(total, mode, status, now, saved, setloc_ok, setmode_ok):
+            for offset, value in ((0x100, total), (0x104, DATA + 0xF0), (0x108, 0x5555),
+                                  (0x10C, mode), (0x110, 512), (0x114, 99), (0x118, 0),
+                                  (0x11C, 55), (0x120, 0), (0x130, status), (0x134, now),
+                                  (0x138, saved), (0x13C, setloc_ok), (0x140, setmode_ok),
+                                  (0x144, 1234)):
+                a.li(T1, value); a.sw(T1, offset, S0)
+
+        def snap(out, offset):
+            a.lw(T1, offset, S0); a.nop(); a.sw(T1, out, S0)
+
+        set_case(7, 0xA0, 0, 100, 0xA0, 1, 1)              # fresh start, mode already saved
+        a.addiu(A0, ZERO, 0); a.jal("setup"); a.nop(); a.sw(V0, 0, S0)
+        for out, offset in ((0x20, 0x108), (0x24, 0x114), (0x28, 0x118), (0x2C, 0x120),
+                            (0x30, 0x15C), (0x34, 0x160)):
+            snap(out, offset)
+        set_case(8, 0x80, 0, 100, 0xA0, 1, 1)              # restart: Pause, Setloc, Setmode
+        a.addiu(A0, ZERO, 1); a.jal("setup"); a.nop(); a.sw(V0, 4, S0)
+        for out, offset in ((0x40, 0x178), (0x44, 0x17C), (0x48, 0x180), (0x4C, 0x184),
+                            (0x50, 0x108), (0x54, 0x114)):
+            snap(out, offset)
+        set_case(9, 0x80, 0, 100, 0xA0, 0, 1)              # restart Setloc fails
+        a.addiu(A0, ZERO, 1); a.jal("setup"); a.nop(); a.sw(V0, 8, S0); snap(0x60, 0x114)
+        set_case(3, 0xA0, 0x10, 64, 0xA0, 1, 1)            # busy status: Getstat and out
+        a.addiu(A0, ZERO, 0); a.jal("setup"); a.nop(); a.sw(V0, 0xC, S0)
+        snap(0x64, 0x11C); snap(0x68, 0x114)
+        set_case(6, 0x80, 0, 100, 0xA0, 1, 0)              # Setmode fails
+        a.addiu(A0, ZERO, 0); a.jal("setup"); a.nop(); a.sw(V0, 0x10, S0); snap(0x6C, 0x114)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("setup"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdreadsetup", overrides={"setup": "harness_cd_read_setup"},
+            roots=["sync_stub", "data_stub", "extra_stub", "vsync_stub", "status_stub",
+                   "plain_stub", "noresult_stub", "setloc_stub", "mode_stub", "pos_stub",
+                   "clear_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0), word(4), word(8), word(0xC), word(0x10)), (7, 8, -1, -1, -1))
+        self.assertEqual((uword(0x20), word(0x24), word(0x28), word(0x2C), word(0x30), word(0x34)),
+                         (DATA + 0xF0, 7, 100, 1234, 0, 1))
+        self.assertEqual((uword(0x40), uword(0x44), uword(0x48), word(0x4C)),
+                         (DATA + 0x1D0, DATA + 0x1D4, DATA + 0xF4, 0x80))      # installed callbacks
+        self.assertEqual((uword(0x50), word(0x54), word(0x60), word(0x64), word(0x68), word(0x6C)),
+                         (DATA + 0xF0, 8, -1, 64, -1, -1))
+        self.assertEqual((word(0x148), word(0x14C), word(0x150), word(0x154), word(0x158),
+                          word(0x15C), word(0x160), word(0x164), word(0x168), word(0x16C),
+                          word(0x170)), (5, 7, 7, 4, 5, 6, 3, 4, 3, 2, 3))
+        self.assertEqual(ram[0x18C:0x192], bytes([9, 2, 14, 9, 2, 14]))       # plain sends in order
+        self.assertEqual(ram[0x194:0x197], bytes([6, 6, 1]))                  # ReadN, ReadN, Getstat
+        self.assertEqual(uword(0x188), DATA + 0xF4)        # position conversion input
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

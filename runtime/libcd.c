@@ -902,3 +902,106 @@ void psx_libcd_read_wait(psx_cpu *c, uint32_t pc, const psx_libcd_read_wait_layo
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- the read set-up over the guest sends and read callbacks -------------------------------- */
+
+void psx_libcd_read_setup(psx_cpu *c, uint32_t pc, const psx_libcd_read_setup_layout *l) {
+    uint32_t restart = c->r[4];
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t state = l->read_state;
+    uint32_t value = 0xFFFFFFFFu;
+    c->cycles += 12;
+    c->r[29] = saved_sp - 40u;   /* the guest frame holds the Setmode byte below */
+    uint32_t mode_byte = c->r[29] + 16u;
+    guest_call(c, pc, l->sync_callback, 0, 0);
+    c->cycles += 2;
+    guest_call(c, pc, l->data_callback, 0, 0);
+    c->cycles += 10;
+    if (psx_lw(c, l->extra_word, pc) & 1u) {
+        c->cycles += 2;
+        guest_call(c, pc, l->extra_callback, 0, 0);
+    }
+    c->cycles += 2;
+    uint32_t status = guest_call(c, pc, l->get_status, 0, 0);
+    c->cycles += 3;
+    if (status & 0x10u) {
+        c->cycles += 2;
+        uint32_t now = guest_call(c, pc, l->vsync, 0xFFFFFFFFu, 0);
+        c->cycles += 3;
+        if ((now & 0x3Fu) == 0) c->cycles += 4;   /* the warning print */
+        c->cycles += 2;
+        guest_call4(c, pc, l->control_no_result, 1, 0, 0, 0);   /* Getstat */
+        c->cycles += 2;
+        now = guest_call(c, pc, l->vsync, 0xFFFFFFFFu, 0);
+        c->cycles += 14;
+        psx_sw(c, state + 28u, now, pc);
+        psx_sw(c, state + 20u, 0xFFFFFFFFu, pc);
+        goto done;
+    }
+    c->cycles += 2;
+    if (restart != 0) {
+        c->cycles += 3;   /* the warning print */
+        c->cycles += 4;
+        guest_call4(c, pc, l->control, 9, 0, 0, 0);   /* Pause; the answer is dropped */
+        c->cycles += 2;
+        uint32_t setloc = guest_call(c, pc, l->get_setloc, 0, 0);
+        c->cycles += 4;
+        uint32_t sent = guest_call4(c, pc, l->control, 2, setloc, 0, 0);
+        c->cycles += 2;
+        if (sent == 0) {
+            c->cycles += 12;
+            psx_sw(c, state + 20u, 0xFFFFFFFFu, pc);
+            goto done;
+        }
+    }
+    c->cycles += 2;
+    guest_call(c, pc, l->interrupt_clear, 0, 0);
+    c->cycles += 12;
+    uint32_t desired_mode = psx_lw(c, state + 12u, pc);
+    psx_sb(c, mode_byte, desired_mode, pc);
+    uint32_t saved_mode = guest_call(c, pc, l->get_mode, 0, 0);
+    desired_mode &= 0xFFu;
+    c->cycles += 2;
+    int send_mode = desired_mode != saved_mode;
+    if (!send_mode) {
+        c->cycles += 2;
+        if (restart != 0) send_mode = 1;
+    }
+    if (send_mode) {
+        c->cycles += 3;
+        uint32_t sent = guest_call4(c, pc, l->control, 14, mode_byte, 0, 0);
+        c->cycles += 2;
+        if (sent == 0) {
+            c->cycles += 12;
+            psx_sw(c, state + 20u, 0xFFFFFFFFu, pc);
+            goto done;
+        }
+    }
+    c->cycles += 2;
+    uint32_t setloc = guest_call(c, pc, l->get_setloc, 0, 0);
+    c->cycles += 2;
+    uint32_t start_sector = guest_call(c, pc, l->pos_to_int, setloc, 0);
+    c->cycles += 7;
+    psx_sw(c, state + 32u, start_sector, pc);
+    guest_call(c, pc, l->data_callback, l->data_read_callback, 0);
+    c->cycles += 10;
+    if (psx_lw(c, l->extra_word, pc) & 1u) {
+        c->cycles += 3;
+        guest_call(c, pc, l->extra_callback, l->extra_read_callback, 0);
+        c->cycles += 1;
+    }
+    c->cycles += 9;
+    psx_sw(c, state + 8u, psx_lw(c, state + 4u, pc), pc);
+    guest_call4(c, pc, l->control_no_result, 6, 0, 0, 0);   /* ReadN */
+    c->cycles += 9;
+    psx_sw(c, state + 20u, psx_lw(c, state, pc), pc);
+    uint32_t now = guest_call(c, pc, l->vsync, 0xFFFFFFFFu, 0);
+    c->cycles += 7;
+    psx_sw(c, state + 24u, now, pc);
+    value = psx_lw(c, state + 20u, pc);
+done:
+    c->cycles += 22;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}
