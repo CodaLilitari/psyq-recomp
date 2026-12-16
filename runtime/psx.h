@@ -544,6 +544,35 @@ typedef struct psx_libcd_stream_reset_layout {
  * the halfword at state+4. */
 void psx_libcd_stream_reset(psx_cpu *c, uint32_t pc, const psx_libcd_stream_reset_layout *layout);
 
+/* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
+typedef struct psx_libcd_stream_handler_layout {
+    uint32_t state;              /* the streaming state words */
+    uint32_t start_flag_word;    /* word recording the streaming start's mode bit */
+    uint32_t entry_word;         /* word holding the current ring entry pointer */
+    uint32_t user_callback_word; /* word holding the caller's streaming callback */
+    uint32_t status_word;        /* word receiving the handler's status codes */
+    uint32_t cd_index_word;      /* word holding the CD index/status port address */
+    uint32_t cd_data_word;       /* word holding the CD data port address */
+    uint32_t cd_port3_word;      /* word holding the CD port-3 address */
+    uint32_t delay_word;         /* word holding the first delay register address */
+    uint32_t delay2_word;        /* word holding the second delay register address */
+    uint32_t dma_busy_word;      /* word holding the CD DMA channel control address */
+    uint32_t dma_done_word;      /* word holding the address polled for DMA completion */
+    uint32_t data_wait;          /* guest data-ready wait (mode, result) */
+    uint32_t dma_start;          /* guest DMA start (channel, dest, ?, words, stack ctrl/flag) */
+    uint32_t sector_count;       /* guest streaming sector-count callback */
+} psx_libcd_stream_handler_layout;
+
+/* libcd's streaming data handler, called through the data callback when a
+ * streamed sector arrives: waits for the sector header, moves it into the
+ * current ring entry (by DMA, or by copying words when the state's sector
+ * pointer word is set), checks it against the stream state, then moves the
+ * sector's 504 data words the same way and marks the entry. Mismatches and
+ * a full ring drop the sector with a status code in the layout's status
+ * word; some paths call the user callback or the sector-count callback. */
+void psx_libcd_stream_handler(psx_cpu *c, uint32_t pc,
+                              const psx_libcd_stream_handler_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {

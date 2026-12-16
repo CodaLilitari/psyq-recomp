@@ -1675,6 +1675,121 @@ class Runtime(unittest.TestCase):
                           word(0xA8), word(0xAC), word(0xC4)), (0, 0xAAAA0000, 0, 0, 0, 0, 0, 0))
         self.assertEqual((word(0x1A4), word(0x1A8), word(0x1AC)), (2, 0, 0))
 
+    def test_native_libcd_stream_handler(self):
+        """The native streaming data handler (emitter override): early exits
+        for a pending sector, a not-ready wait, a flagged result and an
+        occupied ring entry; a DMA header fetch that then fails its tag
+        check (status 5); a first sector in copy mode that marks its entry
+        and calls the user callback (status 8); and a last sector in copy
+        mode that copies its 504 data words, marks the entry 3 and calls
+        the sector-count callback (status 10)."""
+        a = Asm(BASE)
+        a.label("wait_stub")
+        a.li(T0, DATA)
+        a.lw(T1, 0x148, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x148, T0)
+        a.lw(T1, 0x144, T0); a.nop(); a.sb(T1, 0, A1)
+        a.lw(V0, 0x140, T0); a.nop(); a.jr(RA); a.nop()
+        a.label("dma_stub")
+        a.li(T0, DATA)
+        a.sw(A0, 0x160, T0); a.sw(A1, 0x164, T0); a.sw(A2, 0x168, T0); a.sw(A3, 0x16C, T0)
+        a.lw(T1, 16, SP); a.nop(); a.sw(T1, 0x170, T0)
+        a.lw(T1, 20, SP); a.nop(); a.sw(T1, 0x174, T0)
+        a.lw(T1, 0x14C, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x14C, T0)
+        a.addiu(V0, ZERO, 0); a.jr(RA); a.nop()
+        a.label("count_stub")
+        a.li(T0, DATA)
+        a.lw(T1, 0x150, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x150, T0)
+        a.jr(RA); a.nop()
+        a.label("cb_stub")
+        a.li(T0, DATA)
+        a.lw(T1, 0x154, T0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x154, T0)
+        a.sw(A0, 0x158, T0)
+        a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+
+        def setw(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        def snap(out, off):
+            a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0)
+
+        for off, val in ((0x110, DATA + 0x340), (0x114, DATA + 0x344), (0x118, DATA + 0x348),
+                         (0x11C, DATA + 0x34C), (0x120, DATA + 0x350), (0x124, DATA + 0x354),
+                         (0x128, DATA + 0x358), (0x130, a.labels["wait_stub"]),
+                         (0x134, a.labels["dma_stub"]), (0x138, a.labels["count_stub"]),
+                         (0x108, a.labels["cb_stub"])):
+            setw(off, val)
+
+        def reset_state():
+            for off in range(0x80, 0xC8, 4):
+                a.sw(ZERO, off, S0)
+            for off in (0x400, 0x420, 0x440, 0x460):
+                a.sw(ZERO, off, S0)
+            setw(0xC0, DATA + 0x400); setw(0xC4, 4); setw(0x98, 7); setw(0x10C, 0x1234)
+            a.sw(ZERO, 0x100, S0); a.sw(ZERO, 0x140, S0); a.sw(ZERO, 0x144, S0)
+            setw(0x344, 0xABABABAB)
+            a.sw(ZERO, 0x354, S0); a.sw(ZERO, 0x358, S0)
+
+        def fill_sector(base, idx, total, count, tag):
+            a.li(T2, base)
+            setw_ = lambda val, off: (a.li(T1, val), a.sw(T1, off, T2))  # noqa: E731
+            setw_(0x1C000160, 0); setw_((total << 16) | idx, 4); setw_(count, 8)
+            for off in (12, 16, 20, 24, 28):
+                a.sw(ZERO, off, T2)
+            a.addiu(T2, T2, 32); a.addiu(T3, ZERO, 0); a.li(T1, 504)
+            a.label("fill" + tag)
+            a.addiu(T0, T3, 0x1000); a.sw(T0, 0, T2); a.addiu(T2, T2, 4); a.addiu(T3, T3, 1)
+            a.sltu(T0, T3, T1); a.bne(T0, ZERO, "fill" + tag); a.nop()
+
+        reset_state(); setw(0x9C, 1)                       # pending already set
+        a.jal("handler"); a.nop(); snap(0x00, 0x10C)
+        reset_state(); setw(0x140, 5)                      # wait answers 5
+        a.jal("handler"); a.nop(); snap(0x04, 0x10C)
+        reset_state(); setw(0x144, 4)                      # result byte bit 2
+        a.jal("handler"); a.nop(); snap(0x08, 0x10C)
+        reset_state(); setw(0x400, 9)                      # ring entry occupied
+        a.jal("handler"); a.nop(); snap(0x0C, 0x10C)
+        reset_state(); setw(0x100, 1)                      # DMA header, bad tag
+        a.jal("handler"); a.nop(); snap(0x78, 0x10C)
+        reset_state()                                      # first sector, copy mode
+        fill_sector(DATA + 0x2000, 0, 5, 3, "a")
+        setw(0xB0, DATA + 0x2000)
+        a.jal("handler"); a.nop()
+        snap(0x10, 0x10C); snap(0x14, 0xA0); snap(0x18, 0x80); snap(0x1C, 0xB8)
+        snap(0x20, 0x400); snap(0x24, 0x41C)
+        reset_state()                                      # last sector, copy mode
+        fill_sector(DATA + 0x2000, 1, 2, 3, "b")
+        setw(0xB0, DATA + 0x2000); setw(0x84, 1); setw(0x80, 3); setw(0x90, 0xBEEF)
+        a.jal("handler"); a.nop()
+        snap(0x30, 0x10C); snap(0x40, 0x400)
+        snap(0x48, 0x480); snap(0x4C, 0x484); snap(0x50, 0x480 + 4 * 503)
+        snap(0x68, 0x34C); snap(0x6C, 0x350)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("handler"); a.jr(RA); a.nop()              # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "cdstreamhandler", overrides={"handler": "harness_cd_stream_handler"},
+            roots=["wait_stub", "dma_stub", "count_stub", "cb_stub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0x00), word(0x04), word(0x08), word(0x0C), word(0x78)),
+                         (0x1234, 0x1234, 3, 4, 5))
+        self.assertEqual((word(0x160), uword(0x164), word(0x168), word(0x16C),
+                          hex(uword(0x170)), word(0x174)),
+                         (3, DATA + 0x400, 0, 8, "0x11000000", 0))
+        self.assertEqual((word(0x10), word(0x14), word(0x18), word(0x1C), uword(0x20), uword(0x24)),
+                         (8, 1, 3, 1, 0x1C000001, 0xABABABAB))
+        self.assertEqual((word(0x154), uword(0x158)), (1, DATA + 0x400))
+        self.assertEqual((word(0x30), uword(0x40), word(0x48), word(0x4C), word(0x50)),
+                         (10, 0x1C000003, 0x1000, 0x1001, 0x11F7))
+        self.assertEqual((hex(uword(0x68)), word(0x6C)), ("0x21020843", 4901))
+        self.assertEqual((word(0xA4), word(0x9C), word(0x98), word(0xA0), word(0x80),
+                          word(0x84), uword(0xBC)),
+                         (1, 1, 0xBEEF, 1, 0, 0, DATA + 0x480))
+        self.assertEqual((word(0x148), word(0x14C), word(0x150)), (6, 1, 1))
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

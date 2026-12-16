@@ -1421,3 +1421,366 @@ void psx_libcd_stream_reset(psx_cpu *c, uint32_t pc, const psx_libcd_stream_rese
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- the streaming data handler ---------------------------------------------------------------- */
+
+/* The handler's word copy (dest, source, words), used instead of a DMA when
+ * the state's sector pointer word (state+48) is set: the sector words are
+ * taken from that pointer plus state+32 sectors of 2048 bytes. */
+static void stream_copy_words(psx_cpu *c, uint32_t pc, uint32_t dest, uint32_t source, uint32_t words) {
+    c->cycles += 2;
+    for (uint32_t i = 0; i < words; i++) {
+        c->cycles += 12;
+        psx_sw(c, dest + i * 4u, psx_lw(c, source + i * 4u, pc), pc);
+        if (i + 1u < words) loop_check(c, pc);
+    }
+    c->cycles += 2;
+}
+
+/* The ring clear the reset also calls as a guest helper: clears the first
+ * word of count ring entries starting at first. */
+static void stream_clear_entries(psx_cpu *c, uint32_t pc, uint32_t state, uint32_t first, uint32_t count) {
+    c->cycles += 2;
+    for (uint32_t i = 0; i < count; i++) {
+        c->cycles += 14;
+        psx_sw(c, psx_lw(c, state + 64u, pc) + ((first + i) << 5), 0, pc);
+        if (i + 1u < count) loop_check(c, pc);
+    }
+    c->cycles += 2;
+}
+
+/* One of the handler's repeated endings: when the state's sector pointer
+ * word is set, its sector counter (state+32) advances; then the status
+ * code is stored. The cycle charges are the guest blocks for the load and
+ * compare (compare_cycles, usually 9; 0 where the preceding block already
+ * charged it), the increment (12) and the store (4). */
+static void stream_status(psx_cpu *c, uint32_t pc, const psx_libcd_stream_handler_layout *l,
+                          uint32_t code, uint32_t compare_cycles) {
+    uint32_t state = l->state;
+    c->cycles += compare_cycles;
+    if (psx_lw(c, state + 48u, pc) != 0) {
+        c->cycles += 12;
+        psx_sw(c, state + 32u, psx_lw(c, state + 32u, pc) + 1u, pc);
+    }
+    c->cycles += 4;
+    psx_sw(c, l->status_word, code, pc);
+}
+
+void psx_libcd_stream_handler(psx_cpu *c, uint32_t pc, const psx_libcd_stream_handler_layout *l) {
+    uint32_t state = l->state;
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t frame = saved_sp - 64u;
+    uint32_t entry, value;
+    c->r[29] = frame;
+    c->cycles += 11;
+    psx_sw(c, frame + 56u, saved_ra, pc);
+    if (psx_lw(c, state + 28u, pc) == 1u) goto done;   /* a sector is already pending */
+    c->cycles += 9;
+    if (psx_lw(c, state + 8u, pc) != 0) {
+        c->cycles += 16;
+        if ((psx_lw(c, psx_lw(c, l->dma_busy_word, pc), pc) & 0x01000000u) != 0) {
+            c->cycles += 10;
+            psx_sw(c, state + 12u, 1, pc);
+            if (psx_lw(c, state + 48u, pc) != 0) {
+                c->cycles += 11;
+                psx_sw(c, state + 32u, psx_lw(c, state + 32u, pc) + 1u, pc);
+            }
+            c->cycles += 4;
+            psx_sw(c, l->status_word, 1, pc);
+            goto done;
+        }
+    }
+    c->cycles += 2;
+    value = guest_call(c, pc, l->data_wait, 1, frame + 48u);
+    c->cycles += 3;
+    if (value == 5u) goto done;
+    c->cycles += 23;
+    if ((psx_lbu(c, frame + 48u, pc) & 4u) != 0) {
+        c->cycles += 4;
+        psx_sw(c, l->status_word, 3, pc);
+        goto done;
+    }
+    c->cycles += 25;
+    entry = psx_lw(c, state + 64u, pc) + (psx_lw(c, state + 36u, pc) << 5);
+    psx_sw(c, l->entry_word, entry, pc);
+    if (psx_lhu(c, entry, pc) != 0) {   /* the ring entry is still occupied */
+        stream_status(c, pc, l, 4, 9);
+        goto done;
+    }
+    c->cycles += 63;
+    psx_sb(c, psx_lw(c, l->cd_index_word, pc), 0, pc);
+    psx_sb(c, psx_lw(c, l->cd_port3_word, pc), 0, pc);
+    psx_sb(c, psx_lw(c, l->cd_index_word, pc), 0, pc);
+    psx_sb(c, psx_lw(c, l->cd_port3_word, pc), 0x80, pc);
+    psx_sw(c, psx_lw(c, l->delay_word, pc), 0x00020943u, pc);
+    psx_sw(c, psx_lw(c, l->delay2_word, pc), 4899, pc);
+    if (psx_lw(c, l->start_flag_word, pc) == 0) {
+        c->cycles += 1;
+        for (uint32_t i = 0; i < 4u; i++) {   /* the four sector-header bytes */
+            c->cycles += 18;
+            psx_sb(c, frame + 40u + i, psx_lbu(c, psx_lw(c, l->cd_data_word, pc), pc), pc);
+            if (i < 3u) loop_check(c, pc);
+        }
+        c->cycles += 8;
+        uint32_t data_port = psx_lw(c, l->cd_data_word, pc);
+        for (uint32_t i = 0; i < 8u; i++) {   /* eight more bytes are read and dropped */
+            c->cycles += 9;
+            (void)psx_lbu(c, data_port, pc);
+            if (i < 7u) loop_check(c, pc);
+        }
+    }
+    c->cycles += 9;
+    if (psx_lw(c, state + 48u, pc) != 0) {
+        c->cycles += 17;
+        uint32_t source = psx_lw(c, state + 48u, pc) + (psx_lw(c, state + 32u, pc) << 11);
+        stream_copy_words(c, pc, psx_lw(c, l->entry_word, pc), source, 8);
+        c->cycles += 2;
+    } else {
+        c->cycles += 16;
+        psx_sw(c, frame + 16u, 0x11000000u, pc);
+        psx_sw(c, frame + 20u, 0, pc);
+        psx_sw(c, frame + 24u, 0, pc);
+        guest_call4(c, pc, l->dma_start, 3, psx_lw(c, l->entry_word, pc), 0, 8);
+    }
+    c->cycles += 16;
+    {
+        uint32_t done_port = psx_lw(c, l->dma_done_word, pc);
+        if ((psx_lw(c, done_port, pc) & 0x01000000u) != 0) {
+            c->cycles += 1;
+            for (;;) {
+                c->cycles += 9;
+                if ((psx_lw(c, done_port, pc) & 0x01000000u) == 0) break;
+                loop_check(c, pc);
+            }
+        }
+    }
+    c->cycles += 49;
+    entry = psx_lw(c, l->entry_word, pc);
+    {
+        uint32_t header = psx_lwl(c, frame + 43u, 0, pc);
+        header = psx_lwr(c, frame + 40u, header, pc);
+        psx_swl(c, entry + 31u, header, pc);
+        psx_swr(c, entry + 28u, header, pc);
+    }
+    psx_sw(c, psx_lw(c, l->delay_word, pc), 0x00020843u, pc);
+    psx_sw(c, psx_lw(c, l->delay2_word, pc), 4901, pc);
+    if (psx_lw(c, state + 56u, pc) == 1u) {
+        c->cycles += 9;
+        uint32_t wanted = psx_lw(c, state + 20u, pc);
+        if (wanted != 0) {
+            c->cycles += 15;
+            if (wanted == psx_lhu(c, psx_lw(c, l->entry_word, pc) + 8u, pc)) {
+                c->cycles += 3;
+                psx_sw(c, state + 56u, 0, pc);
+            } else {
+                c->cycles += 11;
+                psx_sh(c, psx_lw(c, l->entry_word, pc), 0, pc);
+                if (psx_lw(c, state + 48u, pc) != 0) {
+                    c->cycles += 12;
+                    psx_sw(c, state + 32u, psx_lw(c, state + 32u, pc) + 1u, pc);
+                }
+                goto done;
+            }
+        }
+    }
+    c->cycles += 15;
+    entry = psx_lw(c, l->entry_word, pc);
+    if (psx_lhu(c, entry, pc) != 352u ||
+        ((psx_lhu(c, entry + 2u, pc) >> 10) & 31u) != psx_lw(c, state + 24u, pc)) {
+        if (psx_lhu(c, entry, pc) == 352u) c->cycles += 15;   /* the second compare's block */
+        c->cycles += 9;
+        if (psx_lw(c, state + 48u, pc) != 0) {
+            c->cycles += 4;
+            psx_sw(c, state + 32u, 0, pc);
+        } else {
+            c->cycles += 5;
+        }
+        c->cycles += 13;
+        psx_sw(c, l->status_word, 5, pc);
+        psx_sh(c, psx_lw(c, l->entry_word, pc), 0, pc);
+        goto done;
+    }
+    c->cycles += 15;
+    c->cycles += 14;
+    if ((int32_t)psx_lh(c, state + 4u, pc) != (int32_t)psx_lhu(c, entry + 4u, pc)) {
+        goto drop6;
+    }
+    c->cycles += 9;
+    if (psx_lw(c, state, pc) != 0) {
+        c->cycles += 8;
+        if (psx_lw(c, state, pc) != psx_lhu(c, entry + 8u, pc)) {
+            goto drop6;
+        }
+    }
+    goto header_ok;
+drop6:
+    c->cycles += 20;
+    {
+        uint32_t first = psx_lw(c, state + 40u, pc);
+        uint32_t count = psx_lw(c, state + 36u, pc) - first;
+        psx_sw(c, state, 0, pc);
+        psx_sh(c, state + 4u, 0, pc);
+        stream_clear_entries(c, pc, state, first, count);
+    }
+    c->cycles += 26;
+    psx_sw(c, state + 36u, psx_lw(c, state + 40u, pc), pc);
+    psx_sh(c, psx_lw(c, l->entry_word, pc), 0, pc);
+    stream_status(c, pc, l, 6, 0);
+    goto done;
+header_ok:;
+    c->cycles += 15;
+    entry = psx_lw(c, l->entry_word, pc);
+    if (psx_lhu(c, entry + 4u, pc) != 0) {
+        value = 10;
+        goto data_phase;
+    }
+    c->cycles += 20;
+    {
+        uint32_t count = psx_lhu(c, entry + 8u, pc);
+        uint32_t limit = psx_lw(c, state + 52u, pc);
+        psx_sh(c, state + 4u, 0, pc);
+        psx_sw(c, state, count, pc);
+        if (limit != 0) c->cycles += 2;
+        if (limit != 0 && count >= limit) {
+            c->cycles += 20;
+            uint32_t first = psx_lw(c, state + 40u, pc);
+            uint32_t span = psx_lw(c, state + 36u, pc) - first;
+            psx_sw(c, state, 0, pc);
+            psx_sh(c, state + 4u, 0, pc);
+            stream_clear_entries(c, pc, state, first, span);
+            c->cycles += 28;
+            psx_sw(c, state + 36u, psx_lw(c, state + 40u, pc), pc);
+            psx_sh(c, psx_lw(c, l->entry_word, pc), 0, pc);
+            psx_sw(c, state + 56u, 1, pc);
+            uint32_t callback = psx_lw(c, l->user_callback_word, pc);
+            if (callback != 0) {
+                c->cycles += 2;
+                guest_call(c, pc, callback, first, span);
+            }
+            stream_status(c, pc, l, 7, 9);
+            goto done;
+        }
+    }
+    c->cycles += 28;
+    {
+        entry = psx_lw(c, l->entry_word, pc);
+        uint32_t room = psx_lw(c, state + 68u, pc) - psx_lw(c, state + 36u, pc) - 1u;
+        if (room >= psx_lhu(c, entry + 6u, pc)) {
+            goto ring_full;
+        }
+    }
+    c->cycles += 9;
+    if (psx_lw(c, state + 52u, pc) != 0) {
+        c->cycles += 15;
+        if (psx_lh(c, psx_lw(c, state + 64u, pc), pc) != 0) {
+            c->cycles += 11;
+            psx_sh(c, entry, 0, pc);
+            stream_status(c, pc, l, 9, 0);
+            goto done;
+        }
+        c->cycles += 18;
+        psx_sh(c, entry, 1, pc);
+        {
+            uint32_t ring = psx_lw(c, state + 64u, pc);
+            uint32_t from = psx_lw(c, l->entry_word, pc);
+            psx_sw(c, state + 36u, 0, pc);
+            for (uint32_t i = 0; i < 8u; i++) {
+                c->cycles += 12;
+                psx_sw(c, ring + i * 4u, psx_lw(c, from + i * 4u, pc), pc);
+                if (i < 7u) loop_check(c, pc);
+            }
+        }
+        c->cycles += 9;
+        psx_sw(c, l->entry_word, psx_lw(c, state + 64u, pc), pc);
+        goto ring_full;
+    }
+    c->cycles += 13;
+    psx_sh(c, entry, 1, pc);
+    psx_sw(c, state + 56u, 1, pc);
+    {
+        uint32_t callback = psx_lw(c, l->user_callback_word, pc);
+        if (callback != 0) {
+            c->cycles += 2;
+            guest_call(c, pc, callback, entry, c->r[5]);
+        }
+    }
+    stream_status(c, pc, l, 8, 9);
+    goto done;
+ring_full:
+    c->cycles += 10;
+    psx_sw(c, state + 40u, psx_lw(c, state + 36u, pc), pc);
+    value = 10;
+data_phase:;
+    uint32_t ctrl;
+    c->cycles += 48;
+    psx_sw(c, l->status_word, value, pc);
+    psx_sh(c, state + 4u, psx_lhu(c, state + 4u, pc) + 1u, pc);
+    {
+        uint32_t dest = psx_lw(c, state + 64u, pc) + (psx_lw(c, state + 68u, pc) << 5) +
+                        psx_lw(c, state + 36u, pc) * 2016u;
+        psx_sw(c, state + 60u, dest, pc);
+    }
+    if (psx_lw(c, state + 8u, pc) == 0) {
+        c->cycles += 12;
+        psx_sw(c, psx_lw(c, l->delay_word, pc), 0x21020843u, pc);
+        ctrl = 0x11400100u;
+    } else {
+        c->cycles += 20;
+        psx_sw(c, psx_lw(c, l->delay_word, pc), 0x00020943u, pc);
+        psx_sw(c, psx_lw(c, l->delay2_word, pc), 4899, pc);
+        ctrl = 0x11000000u;
+    }
+    c->cycles += 20;
+    entry = psx_lw(c, l->entry_word, pc);
+    if (psx_lhu(c, entry + 6u, pc) - 1u == psx_lhu(c, entry + 4u, pc)) {
+        c->cycles += 11;
+        psx_sw(c, state + 28u, 1, pc);
+        if (psx_lw(c, state + 48u, pc) != 0) {
+            c->cycles += 17;
+            uint32_t source = psx_lw(c, state + 48u, pc) + (psx_lw(c, state + 32u, pc) << 11) + 32u;
+            stream_copy_words(c, pc, psx_lw(c, state + 60u, pc), source, 504);
+            c->cycles += 12;
+            psx_sw(c, state + 32u, psx_lw(c, state + 32u, pc) + 1u, pc);
+        } else {
+            c->cycles += 16;
+            psx_sw(c, frame + 16u, ctrl, pc);
+            psx_sw(c, frame + 20u, 1, pc);
+            psx_sw(c, frame + 24u, 0, pc);
+            guest_call4(c, pc, l->dma_start, 3, psx_lw(c, state + 60u, pc), 0, 504);
+        }
+        c->cycles += 16;
+        psx_sw(c, state + 24u, psx_lw(c, state + 16u, pc), pc);
+        psx_sh(c, state + 4u, 0, pc);
+        psx_sw(c, state, 0, pc);
+    } else {
+        c->cycles += 9;
+        if (psx_lw(c, state + 48u, pc) != 0) {
+            c->cycles += 17;
+            uint32_t source = psx_lw(c, state + 48u, pc) + (psx_lw(c, state + 32u, pc) << 11) + 32u;
+            stream_copy_words(c, pc, psx_lw(c, state + 60u, pc), source, 504);
+            c->cycles += 12;
+            psx_sw(c, state + 32u, psx_lw(c, state + 32u, pc) + 1u, pc);
+        } else {
+            c->cycles += 16;
+            psx_sw(c, frame + 16u, ctrl, pc);
+            psx_sw(c, frame + 20u, 0, pc);
+            psx_sw(c, frame + 24u, 0, pc);
+            guest_call4(c, pc, l->dma_start, 3, psx_lw(c, state + 60u, pc), 0, 504);
+        }
+    }
+    c->cycles += 35;
+    psx_sw(c, psx_lw(c, l->delay2_word, pc), 4901, pc);
+    psx_sh(c, psx_lw(c, l->entry_word, pc), 3, pc);
+    psx_sw(c, state + 36u, psx_lw(c, state + 36u, pc) + 1u, pc);
+    if (psx_lw(c, state + 48u, pc) != 0) {
+        c->cycles += 9;
+        if (psx_lw(c, state + 28u, pc) != 0) {
+            c->cycles += 2;
+            guest_call(c, pc, l->sector_count, c->r[4], c->r[5]);
+        }
+    }
+done:
+    c->cycles += 8;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+}
