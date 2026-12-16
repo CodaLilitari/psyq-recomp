@@ -23,7 +23,7 @@ enum {
 /* ---- the scheduler -------------------------------------------------------------------------- */
 typedef enum {
     PSX_EVENT_VBLANK, PSX_EVENT_TIMER0, PSX_EVENT_TIMER1, PSX_EVENT_TIMER2, PSX_EVENT_CDROM, PSX_EVENT_SIO0,
-    PSX_EVENT_CHECK, PSX_EVENT_COUNT
+    PSX_EVENT_SPU, PSX_EVENT_CHECK, PSX_EVENT_COUNT
 } psx_event_id;
 
 void psx_schedule(psx_event_id id, uint64_t when);     /* UINT64_MAX cancels */
@@ -81,6 +81,10 @@ void psx_spu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_spu_reset(void);
 void psx_spu_dma_write(const uint8_t *data, uint32_t bytes);  /* DMA4 into sound RAM */
 void psx_spu_dma_read(uint8_t *out, uint32_t bytes);
+void psx_spu_event(psx_cpu *c, uint64_t when);
+void psx_spu_cd_samples(const int16_t *stereo, unsigned pairs, unsigned rate);   /* XA from the CD model */
+void psx_spu_report(FILE *out);
+extern void (*psx_spu_sink)(const int16_t *stereo, unsigned pairs);             /* 44.1 kHz output, if set */
 uint32_t psx_mdec_read(psx_cpu *c, uint32_t physical, int size);
 void psx_mdec_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_mdec_reset(void);

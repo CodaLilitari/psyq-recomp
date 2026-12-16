@@ -5,7 +5,8 @@
  * REGS is a file of 32 hexadecimal words. For each ENTRY the RAM is cleared, IMAGE loaded at
  * BASE, the registers set, and the function run; then one line "entry stop pc", one line of
  * r0..r31 hi lo, and one line of the RAM window in hex. tests/test_emit.py compares these with
- * tests/mips_ref.py. HARNESS_PAD sets the buttons held on the pad in slot 1 (tests/test_runtime.py).
+ * tests/mips_ref.py. HARNESS_PAD sets the buttons held on the pad in slot 1 (tests/test_runtime.py);
+ * HARNESS_SOUND names a file that receives the SPU mix as raw 44.1 kHz stereo sample pairs.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -97,6 +98,12 @@ void harness_fiber_dispatch(psx_cpu *c) {
     fiber_current = FIBER_MAIN;
 }
 
+/* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
+static FILE *sound_capture;
+static void sound_sink(const int16_t *stereo, unsigned pairs) {
+    if (sound_capture) fwrite(stereo, sizeof(int16_t) * 2, pairs, sound_capture);
+}
+
 int main(int argc, char **argv) {
     if (argc < 7) return 2;
     FILE *f = fopen(argv[1], "rb");
@@ -117,6 +124,10 @@ int main(int argc, char **argv) {
     psx_register_overlays(recomp_overlays, recomp_overlay_count);
     psx_poll_threshold = UINT64_MAX;
     if (getenv("HARNESS_TRACE")) psx_trace = fopen(getenv("HARNESS_TRACE"), "w");
+    if (getenv("HARNESS_SOUND")) {
+        sound_capture = fopen(getenv("HARNESS_SOUND"), "wb");
+        if (sound_capture) psx_spu_sink = sound_sink;
+    }
     for (int e = 6; e < argc; e++) {
         uint32_t entry = (uint32_t)strtoul(argv[e], NULL, 0);
         static psx_cpu cpu;

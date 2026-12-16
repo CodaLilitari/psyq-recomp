@@ -346,6 +346,81 @@ class Runtime(unittest.TestCase):
         self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
         self.assertEqual(ram, pixel.to_bytes(2, "little") * 256)
 
+    # SPU register offsets from 0x1F800000, and the ADPCM sample every block below decodes to.
+    SPU_V0_VOL_L, SPU_V0_PITCH, SPU_V0_START, SPU_V0_ADSR, SPU_V0_ENVX = 0x1C00, 0x1C04, 0x1C06, 0x1C08, 0x1C0C
+    SPU_MAIN_L, SPU_MAIN_R, SPU_KON, SPU_ENDX, SPU_IRQ_ADDR = 0x1D80, 0x1D82, 0x1D88, 0x1D9C, 0x1DA4
+    SPU_TRANSFER, SPU_CNT, SPU_MAIN_CUR_L, SPU_V0_VOL_CUR_L = 0x1DA6, 0x1DAA, 0x1DB8, 0x1E00
+
+    def spu_program(self, flags: int) -> Asm:
+        """Two flat ADPCM blocks (every sample 0x7000) up by DMA4, voice 0 keyed on, then a long spin.
+        Block 2 carries the loop flags given, so it either loops (3) or ends muted (1)."""
+        a = Asm(BASE)
+        a.label("main")
+        a.lui(T0, 0x1F80)
+        a.li(S0, DATA)
+        for i, w in enumerate([0x77770000, 0x77777777, 0x77777777, 0x77777777,
+                               0x77770000 | (flags << 8), 0x77777777, 0x77777777, 0x77777777]):
+            a.li(T1, w); a.sw(T1, 0x100 + 4 * i, S0)                  # byte 0: shift/filter 0; byte 1: flags
+        a.addiu(T1, ZERO, 0x200); a.sh(T1, self.SPU_TRANSFER, T0)     # sound RAM byte 0x1000
+        a.li(T1, -1); a.sw(T1, 0x10F0, T0)                            # DPCR: everything enabled
+        a.li(T1, DATA + 0x100); a.sw(T1, 0x10C0, T0)                  # DMA4 from the blocks
+        a.addiu(T1, ZERO, 8); a.sw(T1, 0x10C4, T0)
+        a.li(T1, 0x11000001); a.sw(T1, 0x10C8, T0)
+        a.li(T1, 0x3FFF); a.sh(T1, self.SPU_MAIN_L, T0); a.sh(T1, self.SPU_MAIN_R, T0)
+        a.sh(T1, self.SPU_V0_VOL_L, T0); a.sh(T1, self.SPU_V0_VOL_L + 2, T0)
+        a.li(T1, 0x1000); a.sh(T1, self.SPU_V0_PITCH, T0)             # pitch 1.0
+        a.addiu(T1, ZERO, 0x200); a.sh(T1, self.SPU_V0_START, T0)
+        a.addiu(T1, ZERO, 0x200); a.sh(T1, self.SPU_IRQ_ADDR, T0)     # IRQ when the start block is read
+        a.addiu(T1, ZERO, 0x0047); a.sh(T1, self.SPU_V0_ADSR, T0)     # fast attack, decay to sustain 0x4000
+        a.li(T1, 0x1F00); a.sh(T1, self.SPU_V0_ADSR + 2, T0)          # sustain holds (slowest shift)
+        a.li(T1, 0xC040); a.sh(T1, self.SPU_CNT, T0)                  # on, unmuted, IRQ enabled
+        a.addiu(T1, ZERO, 1); a.sh(T1, self.SPU_KON, T0)              # key on voice 0
+        a.li(T3, 1000000)
+        a.label("spin"); a.addiu(T3, T3, -1); a.bne(T3, ZERO, "spin"); a.nop()
+        for i, off in enumerate([self.SPU_ENDX, self.SPU_V0_ENVX, self.SPU_V0_VOL_CUR_L, self.SPU_MAIN_CUR_L]):
+            a.lhu(T1, off, T0); a.nop(); a.sh(T1, 2 * i, S0)
+        a.lhu(T1, 0x1070, T0); a.nop(); a.sh(T1, 8, S0)               # I_STAT
+        a.jr(RA); a.nop()
+        return a
+
+    def sound_pairs(self, name: str) -> list[tuple[int, int]]:
+        raw = (self.tmp / name / "sound.raw").read_bytes()
+        return [(int.from_bytes(raw[i:i + 2], "little", signed=True),
+                 int.from_bytes(raw[i + 2:i + 4], "little", signed=True)) for i in range(0, len(raw) - 3, 4)]
+
+    def test_spu_voice_key_on_loops_and_sounds(self):
+        """A looping voice comes up, holds its envelope, sets ENDX and the SPU IRQ, and reaches the mix."""
+        a = self.spu_program(3)                                        # block 2: loop end + repeat
+        sound = str(self.tmp / "spuloop" / "sound.raw")
+        stop, _, ram = self.run_program(a, "main", "spuloop", env={"HARNESS_SOUND": sound})
+        half = lambda o: int.from_bytes(ram[o:o + 2], "little")        # noqa: E731
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        self.assertEqual(half(0) & 1, 1)                               # ENDX: the loop-end block was passed
+        self.assertTrue(0x3B00 <= half(2) <= 0x4100)                   # ENVX: decayed to the sustain level
+        self.assertEqual(half(4), 0x7FFE)                              # current voice volume (0x3FFF doubled)
+        self.assertEqual(half(6), 0x7FFE)                              # current main volume
+        self.assertNotEqual(half(8) & (1 << 9), 0)                     # IRQ9 from the IRQ address
+        pairs = self.sound_pairs("spuloop")
+        self.assertGreater(len(pairs), 1500)
+        self.assertLess(abs(pairs[0][0]), 0x100)                       # envelope still closed at the start
+        for left, right in pairs[100:]:
+            self.assertEqual(left, right)                              # one voice, equal volumes
+        self.assertTrue(0x2E00 <= pairs[1000][0] <= 0x4200)            # 0x7000 at about half envelope
+
+    def test_spu_voice_end_and_mute(self):
+        """An end block without repeat silences the voice: ENDX stays, ENVX goes to zero, output stops."""
+        a = self.spu_program(1)                                        # block 2: loop end, no repeat
+        sound = str(self.tmp / "spuend" / "sound.raw")
+        stop, _, ram = self.run_program(a, "main", "spuend", env={"HARNESS_SOUND": sound})
+        half = lambda o: int.from_bytes(ram[o:o + 2], "little")        # noqa: E731
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        self.assertEqual(half(0) & 1, 1)                               # ENDX stays until the next key on
+        self.assertEqual(half(2), 0)                                   # ENVX: muted by the end block
+        pairs = self.sound_pairs("spuend")
+        self.assertGreater(len(pairs), 1500)
+        self.assertNotEqual(pairs[20][0], 0)                           # it sounded before the end
+        self.assertTrue(all(left == 0 and right == 0 for left, right in pairs[200:]))
+
     def test_pad_read_on_the_controller_port(self):
         """The pad read in its digital mode, as the libraries do it: 01 42 00 00 00, /ACK after all but the last."""
         a = Asm(BASE)

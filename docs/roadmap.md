@@ -29,7 +29,9 @@ Each phase is checked against a game before the next starts. The first game is *
 - Done, 16 December: the GTE commands from psx-spx's GTE chapter — every listed opcode, with 44-bit saturation to FLAG and the perspective division done the hardware's (UNR) way.
 - Done, 16 December: VRAM — the memory transfer commands and the quick fill land halfword by halfword, and a run can write its display area out (`--frame`).
 - Done, 16 December: the GPU's primitives in a CPU renderer — polygons, lines and rectangles, flat, gouraud and textured, with the drawing area and offset, texture windows, semi-transparency, dithering and the mask bit.
-- Next, in the order the game asks for them: the MDEC, the SPU's voices and mixer, XA audio.
+- Done, 16 December: the MDEC — macroblock decoding from psx-spx, so *Special Forces*' movies have pictures (and byte-sized writes to the DMA registers, which the movie code's DMA callback arming needed).
+- Done, 16 December: the SPU's voices and mixer — ADPCM, envelopes, sweeps, noise, capture buffers and the IRQ address, with the mix out through `psx_spu_sink`. Reverb is still to do.
+- Next, in the order the game asks for them: XA audio, SPU reverb.
 - Device models from psx-spx, as deep as the first game needs: interrupt controller, timers, DMA, CD controller (reads from the image; XA audio), GPU (commands into a CPU renderer for checks and a GPU renderer for play), controller port, SPU, MDEC. RecompOne's runtime is the design reference ([prior-art.md](prior-art.md#recompone-file-by-file)).
 - The play front end from katana-recomp: window, controls and bindings (the keyboard feeding `psx_pad_buttons`), frame pacing.
 - Goal: the first game boots on the baseline, from its first movie to a level, headless and in a window, with the same results on Windows and Linux.

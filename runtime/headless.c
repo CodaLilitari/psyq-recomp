@@ -1,9 +1,11 @@
-/* psyq-recomp runtime: run a recompiled PS-X EXE with no window and no sound.
+/* psyq-recomp runtime: run a recompiled PS-X EXE with no window.
  *
  *     headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] [--report FILE]
- *                       [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]
+ *                       [--frame FILE.ppm] [--sound FILE.wav] [--stack ADDR] [--waits N] [--frames N]
+ *                       [--budget CYCLES]
  *
  * --frame writes the display area as a binary PPM when the run ends, for looking at it.
+ * --sound writes the SPU mix as a 44.1 kHz WAV while the run goes, for listening to it.
  *
  * Loads the executable's text into RAM as the BIOS's Exec would (psx-spx, "Executable Files"),
  * sets the registers, and calls the entry point's recompiled function, over the baseline's device
@@ -98,14 +100,35 @@ static void apply_input(uint64_t frame) {
     psx_pad_buttons[0] = buttons;
 }
 
+/* ---- --sound: the SPU mix as a WAV, written while the run goes ---------------------------------- */
+static FILE *sound_file;
+static uint64_t sound_pairs;
+static void sound_write(const int16_t *stereo, unsigned pairs) {
+    if (sound_file) { fwrite(stereo, sizeof(int16_t) * 2, pairs, sound_file); sound_pairs += pairs; }
+}
+static void put_u16(FILE *f, uint32_t v) { fputc((int)v, f); fputc((int)(v >> 8), f); }
+static void put_u32(FILE *f, uint32_t v) { put_u16(f, v); put_u16(f, v >> 16); }
+static void sound_finish(void) {                 /* RIFF header, filled in once the length is known */
+    if (!sound_file) return;
+    uint32_t data = (uint32_t)(sound_pairs * 4);
+    fseek(sound_file, 0, SEEK_SET);
+    fputs("RIFF", sound_file); put_u32(sound_file, 36 + data); fputs("WAVEfmt ", sound_file);
+    put_u32(sound_file, 16); put_u16(sound_file, 1); put_u16(sound_file, 2); put_u32(sound_file, 44100);
+    put_u32(sound_file, 44100 * 4); put_u16(sound_file, 4); put_u16(sound_file, 16);
+    fputs("data", sound_file); put_u32(sound_file, data);
+    fclose(sound_file);
+    sound_file = NULL;
+}
+
 static int usage(void) {
     fprintf(stderr, "usage: headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] "
-                    "[--report FILE] [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
+                    "[--report FILE] [--frame FILE.ppm] [--sound FILE.wav] [--stack ADDR] [--waits N] "
+                    "[--frames N] [--budget CYCLES]\n");
     return 2;
 }
 
 int main(int argc, char **argv) {
-    const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL, *frame = NULL;
+    const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL, *frame = NULL, *sound = NULL;
     uint32_t stack = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace = argv[++i];
@@ -117,6 +140,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--disc") && i + 1 < argc) disc = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input = argv[++i];
         else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
+        else if (!strcmp(argv[i], "--sound") && i + 1 < argc) sound = argv[++i];
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
         else exe = argv[i];
@@ -170,7 +194,14 @@ int main(int argc, char **argv) {
     psx_trace_event(0, "start: %s entry %08x, text %08x+%x, gp %08x, sp %08x, SR %08x, %u functions, disc %s", exe,
                     pc0, t_addr, t_size, gp0, stack, c->cop0[COP0_SR], recomp_function_count, disc ? disc : "none");
 
+    if (sound) {
+        sound_file = fopen(sound, "wb");
+        if (!sound_file) { perror(sound); return 1; }
+        fseek(sound_file, 44, SEEK_SET);             /* header filled in by sound_finish */
+        psx_spu_sink = sound_write;
+    }
     psx_stop_kind stop = psx_run_from(c, pc0);
+    sound_finish();
     if (frame) {
         FILE *ppm = fopen(frame, "wb");
         if (!ppm) { perror(frame); return 1; }
@@ -192,6 +223,7 @@ int main(int argc, char **argv) {
     psx_gpu_report(out);
     psx_cdrom_report(out);
     psx_mdec_report(out);
+    psx_spu_report(out);
     psx_sio0_report(out);
     psx_memory_report(out);
     if (out != stdout) {
