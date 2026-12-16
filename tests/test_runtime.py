@@ -1871,7 +1871,9 @@ class Runtime(unittest.TestCase):
         entry on (32, 64, 256) stores the same SXY2, IR0 and flags the GTE
         reads back, and answers the depth 256 >> 2. The depth FIFO reader
         then stores (0, 0, 0, 256), and the two depth-queue setters land
-        in control registers 27 and 28."""
+        in control registers 27 and 28. The matrix getter reads the
+        identity and translation back, and the given-matrix apply with a
+        twice-identity matrix doubles the vector into halfwords."""
         a = Asm(BASE)
         a.label("main")
         a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
@@ -1880,6 +1882,9 @@ class Runtime(unittest.TestCase):
             a.li(T1, v); a.sw(T1, 0x80 + 4 * i, S0)
         a.li(A0, DATA + 0x80); a.jal("setrot"); a.nop()
         a.li(A0, DATA + 0x80); a.jal("settrans"); a.nop()
+        a.li(A0, DATA + 0x100); a.jal("getmat"); a.nop()
+        for i in range(8):
+            a.lw(T1, 0x100 + 4 * i, S0); a.nop(); a.sw(T1, 0x4C + 4 * i, S0)
         a.li(T1, 10 | (20 << 16)); a.sw(T1, 0xC0, S0)
         a.li(T1, 30); a.sw(T1, 0xC4, S0)
         a.li(A0, DATA + 0xC0); a.li(A1, DATA + 0xC8); a.li(A2, DATA + 0xD4)
@@ -1887,8 +1892,15 @@ class Runtime(unittest.TestCase):
         for i in range(3):
             a.lw(T1, 0xC8 + 4 * i, S0); a.nop(); a.sw(T1, 0x04 + 4 * i, S0)
         a.lw(T1, 0xD4, S0); a.nop(); a.sw(T1, 0x10, S0)
+        for i, v in enumerate((0x2000, 0, 0x2000, 0, 0x2000)):   # twice-identity matrix
+            a.li(T1, v); a.sw(T1, 0xA0 + 4 * i, S0)
+        a.li(A0, DATA + 0xA0); a.li(A1, DATA + 0xC0); a.li(A2, DATA + 0x120)
+        a.jal("applyshort"); a.nop(); a.sw(V0, 0x78, S0)
+        for i in range(3):
+            a.lh(T1, 0x120 + 2 * i, S0); a.nop(); a.sw(T1, 0x6C + 4 * i, S0)
         for i in range(3):                                    # clear the translation
             a.sw(ZERO, 0x94 + 4 * i, S0)
+        a.li(A0, DATA + 0x80); a.jal("setrot"); a.nop()
         a.li(A0, DATA + 0x80); a.jal("settrans"); a.nop()
         a.addiu(A0, ZERO, 0); a.addiu(A1, ZERO, 0); a.jal("geomoff"); a.nop()
         a.addiu(A0, ZERO, 256); a.jal("geomscr"); a.nop()
@@ -1912,7 +1924,7 @@ class Runtime(unittest.TestCase):
         a.cfc2(T1, 28); a.nop(); a.sw(T1, 0x48, S0)
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
         for name in ("setrot", "settrans", "geomoff", "geomscr", "applyrot", "rtpers",
-                     "depths", "deptha", "depthb"):
+                     "depths", "deptha", "depthb", "getmat", "applyshort"):
             a.label(name); a.jr(RA); a.nop()                  # native (tests/harness.c)
         stop, _, ram = self.run_program(
             a, "main", "gteapply", overrides={"setrot": "harness_gte_set_rot",
@@ -1923,7 +1935,9 @@ class Runtime(unittest.TestCase):
                                               "rtpers": "harness_gte_rot_trans_pers",
                                               "depths": "harness_gte_store_depths",
                                               "deptha": "harness_gte_set_depth_a",
-                                              "depthb": "harness_gte_set_depth_b"})
+                                              "depthb": "harness_gte_set_depth_b",
+                                              "getmat": "harness_gte_get_matrix",
+                                              "applyshort": "harness_gte_apply_matrix_short"})
         self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
         word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
         uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
@@ -1934,6 +1948,10 @@ class Runtime(unittest.TestCase):
                          (uword(0x18), uword(0x1C), uword(0x20)))
         self.assertEqual(tuple(word(0x34 + 4 * i) for i in range(4)), (0, 0, 0, 256))
         self.assertEqual((word(0x44), word(0x48)), (-8, 0x1000))
+        self.assertEqual(tuple(uword(0x4C + 4 * i) for i in range(8)),
+                         (0x1000, 0, 0x1000, 0, 0x1000, 100, 200, 300))
+        self.assertEqual((tuple(word(0x6C + 4 * i) for i in range(3)), uword(0x78)),
+                         ((20, 40, 60), DATA + 0x120))
 
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last

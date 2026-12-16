@@ -619,6 +619,16 @@ void psx_libgte_normalize_long_to_short(psx_cpu *c, uint32_t pc,
  * projected depth shifted down 2 is the answer. */
 void psx_libgte_rot_trans_pers(psx_cpu *c, uint32_t pc);
 
+/* libgte's matrix getter (matrix): GTE control registers 0..7 copied to
+ * the structure (the rotation matrix's packed words, then the translation). */
+void psx_libgte_get_matrix(psx_cpu *c, uint32_t pc);
+
+/* libgte's apply-matrix entry with the matrix given (matrix, vector, out):
+ * installs the matrix as the rotation matrix, multiplies the packed short
+ * vector by it with no translation (MVMVA, 12-bit fraction shift), stores
+ * the saturated results as halfwords at out, and answers out. */
+void psx_libgte_apply_matrix_short(psx_cpu *c, uint32_t pc);
+
 /* libgte's depth-queue coefficient setters (value): the argument into GTE
  * control register 27 (DQA) or 28 (DQB). */
 void psx_libgte_set_depth_a(psx_cpu *c, uint32_t pc);

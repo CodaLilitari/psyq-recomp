@@ -176,6 +176,29 @@ void psx_libgte_rot_trans_pers(psx_cpu *c, uint32_t pc) {
     c->r[2] = (uint32_t)((int32_t)depth >> 2);
 }
 
+/* The matrix getter: GTE control registers 0..7 (the rotation matrix's five
+ * packed words and the translation vector) copied to the structure at a0. */
+void psx_libgte_get_matrix(psx_cpu *c, uint32_t pc) {
+    uint32_t at = c->r[4];
+    c->cycles += 26;
+    for (int i = 0; i < 8; i++) psx_sw(c, at + (uint32_t)i * 4u, gte_read_ctrl(c, i), pc);
+}
+
+/* The apply-matrix entry with the matrix given: the five packed words at a0
+ * are installed as the rotation matrix, the packed short vector at a1 is
+ * multiplied by it with no translation (MVMVA, 12-bit fraction shift), and
+ * the saturated results land as halfwords at a2, which is also the answer. */
+void psx_libgte_apply_matrix_short(psx_cpu *c, uint32_t pc) {
+    uint32_t mat = c->r[4], in = c->r[5], out = c->r[6];
+    c->cycles += 61;
+    for (int i = 0; i < 5; i++) gte_write_ctrl(c, i, psx_lw(c, mat + (uint32_t)i * 4u, pc));
+    gte_write_data(c, 0, psx_lw(c, in, pc));
+    gte_write_data(c, 1, psx_lw(c, in + 4u, pc));
+    gte_command(c, 0x0486012u, pc);   /* MVMVA: rotation matrix, V0, no translation, shift 12 */
+    for (int i = 0; i < 3; i++) psx_sh(c, out + (uint32_t)i * 2u, gte_read_data(c, 9 + i), pc);
+    c->r[2] = out;
+}
+
 /* The depth-queue coefficient setters: the argument straight into the GTE
  * control register (27 for DQA, 28 for DQB), three cycles each. */
 void psx_libgte_set_depth_a(psx_cpu *c, uint32_t pc) {
