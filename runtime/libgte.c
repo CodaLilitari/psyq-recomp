@@ -717,6 +717,159 @@ void psx_libgte_subdiv_packet(psx_cpu *c, uint32_t pc) {
     c->r[4] = packet + 24u;
 }
 
+/* One level of the quad subdivision: the frame is the work area at a3
+ * (five vertex structures of 24 bytes, the four source pointers at +120
+ * and the saved return address at +136); depth and entry_ra travel with
+ * the recursion as the guest's registers do. */
+static void subdiv_level(psx_cpu *c, uint32_t pc, uint32_t frame, uint32_t depth, uint32_t entry_ra) {
+    uint32_t context = c->r[5];
+    uint32_t vert[4], z[4];
+    int i;
+    c->cycles += 45;
+    for (i = 0; i < 4; i++) vert[i] = psx_lw(c, frame + 120u + 4u * (uint32_t)i, pc);
+    uint32_t half_h = (uint32_t)((int32_t)gte_read_ctrl(c, 26) >> 1);
+    for (i = 0; i < 4; i++) z[i] = psx_lw(c, vert[i] + 20u, pc);
+    for (i = 0; i < 4; i++) {
+        if (z[i] >= half_h) break;
+        if (i < 3) c->cycles += 2;
+    }
+    if (i == 4) { c->cycles += 3; c->r[2] = c->r[4]; return; }
+    c->cycles += 38;
+    int32_t ofx = (int32_t)gte_read_ctrl(c, 24) >> 16;
+    uint32_t half_w = psx_lw(c, context + 4u, pc) >> 1;
+    uint32_t half_ht = psx_lw(c, context + 8u, pc) >> 1;
+    int32_t sx[4], sy[4];
+    for (i = 0; i < 4; i++) sx[i] = (int32_t)psx_lh(c, vert[i] + 16u, pc);
+    int32_t bound = (int32_t)((uint32_t)ofx + half_w);
+    for (i = 0; i < 4; i++) {
+        if (!(bound < sx[i])) break;
+        if (i < 3) c->cycles += 2;
+    }
+    if (i == 4) { c->cycles += 3; c->r[2] = c->r[4]; return; }
+    c->cycles += 4;
+    bound = (int32_t)((uint32_t)ofx - half_w);
+    for (i = 0; i < 4; i++) {
+        if (!(sx[i] < bound)) break;
+        if (i < 3) c->cycles += 2;
+    }
+    if (i == 4) { c->cycles += 3; c->r[2] = c->r[4]; return; }
+    c->cycles += 26;
+    int32_t ofy = (int32_t)gte_read_ctrl(c, 25) >> 16;
+    for (i = 0; i < 4; i++) sy[i] = (int32_t)psx_lh(c, vert[i] + 18u, pc);
+    bound = (int32_t)((uint32_t)ofy + half_ht);
+    for (i = 0; i < 4; i++) {
+        if (!(bound < sy[i])) break;
+        if (i < 3) c->cycles += 2;
+    }
+    if (i == 4) { c->cycles += 3; c->r[2] = c->r[4]; return; }
+    c->cycles += 4;
+    bound = (int32_t)((uint32_t)ofy - half_ht);
+    for (i = 0; i < 4; i++) {
+        if (!(sy[i] < bound)) break;
+        if (i < 3) c->cycles += 2;
+    }
+    if (i == 4) { c->cycles += 3; c->r[2] = c->r[4]; return; }
+    c->cycles += 279;
+    /* The five midpoints: M01 at +0, M02 at +24, M31 at +48, M32 at +72
+     * and the centre at +96, each the component-wise average of two
+     * vertices, transformed in two RTPT runs part-way through. */
+    int32_t p[4][3], m[5][3];
+    for (i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) p[i][j] = (int32_t)psx_lh(c, vert[i] + 2u * (uint32_t)j, pc);
+    for (i = 0; i < 2; i++)
+        for (int j = 0; j < 3; j++) {
+            m[i][j] = (p[0][j] + p[1 + i][j]) >> 1;
+            psx_sh(c, frame + 24u * (uint32_t)i + 2u * (uint32_t)j, (uint32_t)m[i][j], pc);
+        }
+    gte_write_data(c, 0, psx_lw(c, frame, pc));
+    gte_write_data(c, 1, psx_lw(c, frame + 4u, pc));
+    gte_write_data(c, 2, psx_lw(c, frame + 24u, pc));
+    gte_write_data(c, 3, psx_lw(c, frame + 28u, pc));
+    gte_command(c, 0x0280030u, pc);   /* RTPT on M01, M02 and V2 as left */
+    for (int j = 0; j < 3; j++) p[3][j] = (int32_t)psx_lh(c, vert[3] + 2u * (uint32_t)j, pc);
+    for (int j = 0; j < 3; j++) {
+        m[3][j] = (p[3][j] + p[2][j]) >> 1;
+        psx_sh(c, frame + 72u + 2u * (uint32_t)j, (uint32_t)m[3][j], pc);
+    }
+    for (int j = 0; j < 3; j++) p[1][j] = (int32_t)psx_lh(c, vert[1] + 2u * (uint32_t)j, pc);
+    for (int j = 0; j < 3; j++) {
+        m[2][j] = (p[3][j] + p[1][j]) >> 1;
+        psx_sh(c, frame + 48u + 2u * (uint32_t)j, (uint32_t)m[2][j], pc);
+    }
+    for (int j = 0; j < 3; j++) {
+        m[4][j] = (m[0][j] + m[3][j]) >> 1;
+        psx_sh(c, frame + 96u + 2u * (uint32_t)j, (uint32_t)m[4][j], pc);
+    }
+    psx_sw(c, frame + 16u, gte_read_data(c, 12), pc);
+    psx_sw(c, frame + 40u, gte_read_data(c, 13), pc);
+    psx_sw(c, frame + 20u, gte_read_data(c, 17), pc);
+    psx_sw(c, frame + 44u, gte_read_data(c, 18), pc);
+    gte_write_data(c, 0, psx_lw(c, frame + 48u, pc));
+    gte_write_data(c, 1, psx_lw(c, frame + 52u, pc));
+    gte_write_data(c, 2, psx_lw(c, frame + 72u, pc));
+    gte_write_data(c, 3, psx_lw(c, frame + 76u, pc));
+    gte_write_data(c, 4, psx_lw(c, frame + 96u, pc));
+    gte_write_data(c, 5, psx_lw(c, frame + 100u, pc));
+    gte_command(c, 0x0280030u, pc);   /* RTPT on M31, M32 and the centre */
+    depth += 1u;
+    if (psx_lw(c, context, pc) == depth) {
+        c->cycles += 17;
+        psx_sw(c, frame + 64u, gte_read_data(c, 12), pc);
+        psx_sw(c, frame + 88u, gte_read_data(c, 13), pc);
+        psx_sw(c, frame + 112u, gte_read_data(c, 14), pc);
+        static const uint8_t leaf[4][4] = {{0, 0, 24, 96}, {1, 48, 0, 96},
+                                           {2, 24, 72, 96}, {3, 72, 48, 96}};
+        for (i = 0; i < 4; i++) {
+            if (i) c->cycles += 10;
+            c->r[8] = vert[leaf[i][0]];
+            c->r[9] = frame + leaf[i][1];
+            c->r[10] = frame + leaf[i][2];
+            c->r[11] = frame + leaf[i][3];
+            psx_libgte_subdiv_packet(c, pc);
+        }
+        c->cycles += 4;
+    } else {
+        uint32_t child = frame + 140u;
+        static const uint8_t sub[4][3] = {{0, 24, 96}, {48, 0, 96}, {24, 72, 96}, {72, 48, 96}};
+        static const uint32_t rets[4] = {0x390u, 0x3B8u, 0x3E0u, 0x408u};
+        c->cycles += 33;
+        psx_sw(c, child + 136u, entry_ra, pc);
+        psx_sw(c, child + 120u, vert[0], pc);
+        psx_sw(c, child + 124u, frame + sub[0][0], pc);
+        psx_sw(c, child + 128u, frame + sub[0][1], pc);
+        psx_sw(c, child + 132u, frame + sub[0][2], pc);
+        psx_sw(c, frame + 64u, gte_read_data(c, 12), pc);
+        psx_sw(c, frame + 88u, gte_read_data(c, 13), pc);
+        psx_sw(c, frame + 112u, gte_read_data(c, 14), pc);
+        psx_sw(c, frame + 68u, gte_read_data(c, 17), pc);
+        psx_sw(c, frame + 92u, gte_read_data(c, 18), pc);
+        psx_sw(c, frame + 116u, gte_read_data(c, 19), pc);
+        subdiv_level(c, pc, child, depth, pc + rets[0]);
+        for (i = 1; i < 4; i++) {
+            c->cycles += 18;
+            psx_sw(c, child + 120u, vert[i], pc);
+            psx_sw(c, child + 124u, frame + sub[i][0], pc);
+            psx_sw(c, child + 128u, frame + sub[i][1], pc);
+            psx_sw(c, child + 132u, frame + sub[i][2], pc);
+            subdiv_level(c, pc, child, depth, pc + rets[i]);
+        }
+        c->cycles += 7;
+    }
+    c->cycles += 3;
+    c->r[2] = c->r[4];
+}
+
+/* The quad subdivision: unless the four vertices a3's pointer table names
+ * are all nearer than half the projection plane or all outside one side
+ * of the screen bounds in a1, split the quad at its edge midpoints and
+ * centre and either emit four packets (at the depth a1's first word
+ * names) or recurse on the four sub-quads in the next 140-byte frame of
+ * the work area. It answers the packet cursor a0, advanced past whatever
+ * was emitted. */
+void psx_libgte_subdiv_quad(psx_cpu *c, uint32_t pc) {
+    subdiv_level(c, pc, c->r[7], c->r[6], c->r[31]);
+}
+
 /* The geometry init: parks the return address in the layout's word, runs the
  * guest helper (the library's own set-up, still guest code), enables COP2 in
  * the COP0 status register, and loads the default geometry state: ZSF3 341,

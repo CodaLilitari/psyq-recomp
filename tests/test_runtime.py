@@ -2280,6 +2280,83 @@ class Runtime(unittest.TestCase):
                           0x33333333, 0x44444444, 0x55555555))
         self.assertEqual(uword(0x1C), (DATA + 0x40) & 0xFFFFFF)
 
+    def test_native_libgte_subdiv_quad(self):
+        """The quad subdivision on the (0,0),(16,0),(0,16),(16,16) quad at
+        z 256 under the identity matrix: at depth 2 it recurses once and
+        emits sixteen packets (the first sub-quad's first packet and the
+        saved return address in the child frame checked); at depth 1 it
+        emits the four midpoint packets directly; with all depths under
+        half the projection plane, or all points past one screen side, it
+        answers the cursor untouched."""
+        CTXW = 0x00C0FFEE
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        gte_set(a, {}, {0: 0x1000, 1: 0, 2: 0x1000, 3: 0, 4: 0x1000,
+                        5: 0, 6: 0, 7: 0, 24: 0, 25: 0, 26: 256, 27: 0, 28: 0, 30: 0})
+        for i, (x, y) in enumerate(((0, 0), (16, 0), (0, 16), (16, 16))):
+            v = 0x400 + 0x20 * i
+            a.li(T1, x | (y << 16)); a.sw(T1, v, S0)
+            a.li(T1, 256); a.sw(T1, v + 4, S0)
+            a.li(T1, x | (y << 16)); a.sw(T1, v + 16, S0)   # screen point as transformed
+            a.li(T1, 256); a.sw(T1, v + 20, S0)
+            a.li(T1, DATA + v); a.sw(T1, 0x600 + 120 + 4 * i, S0)
+        a.li(T1, 200); a.sw(T1, 0x504, S0); a.sw(T1, 0x508, S0)
+        a.li(T1, CTXW); a.sw(T1, 0x510, S0)
+        a.li(T1, DATA + 0x520); a.sw(T1, 0x514, S0)
+        # depth 2: recurse once, sixteen packets at DATA
+        a.li(T1, 2); a.sw(T1, 0x500, S0)
+        a.li(T1, 0x00ABCDEF); a.sw(T1, 0x520, S0)
+        a.li(A0, DATA); a.li(A1, DATA + 0x500); a.addiu(A2, ZERO, 0); a.li(A3, DATA + 0x600)
+        a.jal("subdiv"); a.nop()
+        a.label("ret1"); a.sw(V0, 0x1C0, S0)
+        for i in range(6):
+            a.lw(T1, 4 * i, S0); a.nop(); a.sw(T1, 0x1C4 + 4 * i, S0)
+        a.lw(T1, 0x520, S0); a.nop(); a.sw(T1, 0x1DC, S0)
+        a.lw(T1, 360, S0); a.nop(); a.sw(T1, 0x1E0, S0)
+        a.lw(T1, 0x600 + 140 + 136, S0); a.nop(); a.sw(T1, 0x1E4, S0)
+        # depth 1: four packets at DATA
+        a.li(T1, 1); a.sw(T1, 0x500, S0)
+        a.li(T1, 0x00ABCDEF); a.sw(T1, 0x520, S0)
+        a.li(A0, DATA); a.li(A1, DATA + 0x500); a.addiu(A2, ZERO, 0); a.li(A3, DATA + 0x600)
+        a.jal("subdiv"); a.nop(); a.sw(V0, 0x1E8, S0)
+        a.lw(T1, 0x520, S0); a.nop(); a.sw(T1, 0x1EC, S0)
+        # near: all depths 10 -> untouched cursor
+        for i in range(4):
+            a.li(T1, 10); a.sw(T1, 0x400 + 0x20 * i + 20, S0)
+        a.li(T1, 0xDEADBEEF); a.sw(T1, 0x60, S0)
+        a.li(A0, DATA + 0x60); a.li(A1, DATA + 0x500); a.addiu(A2, ZERO, 0); a.li(A3, DATA + 0x600)
+        a.jal("subdiv"); a.nop(); a.sw(V0, 0x1F0, S0)
+        # off-screen: depths back, all screen x 500 -> untouched cursor
+        for i in range(4):
+            a.li(T1, 256); a.sw(T1, 0x400 + 0x20 * i + 20, S0)
+            a.li(T1, 500); a.sw(T1, 0x400 + 0x20 * i + 16, S0)
+        a.li(T1, 0xDEADBEEF); a.sw(T1, 0x64, S0)
+        a.li(A0, DATA + 0x64); a.li(A1, DATA + 0x500); a.addiu(A2, ZERO, 0); a.li(A3, DATA + 0x600)
+        a.jal("subdiv"); a.nop(); a.sw(V0, 0x1F4, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("subdiv"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "gtesubdiv", overrides={"subdiv": "harness_gte_subdiv_quad"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        masked = lambda o: (DATA + o) & 0xFFFFFF  # noqa: E731
+        pkt = lambda b, old, w2, w3, w4, w5: (0x05000000 | old, CTXW, w2, w3, w4, w5)  # noqa: E731
+        self.assertEqual(uword(0x1C0), DATA + 384)
+        self.assertEqual(tuple(uword(0x1C4 + 4 * i) for i in range(6)),
+                         pkt(0, 0x00ABCDEF, 0, 4, 0x40000, 0x40004))
+        self.assertEqual((uword(0x1DC), uword(0x1E0), uword(0x1E4)),
+                         (masked(360), 0x05000000 | masked(336), a.labels["ret1"]))
+        leaf = (pkt(0, 0x00ABCDEF, 0, 8, 0x80000, 0x80008)
+                + pkt(24, masked(0), 0x10, 0x80010, 8, 0x80008)
+                + pkt(48, masked(24), 0x100000, 0x80000, 0x100008, 0x80008)
+                + pkt(72, masked(48), 0x100010, 0x100008, 0x80010, 0x80008))
+        self.assertEqual(tuple(uword(4 * i) for i in range(24)), leaf)
+        self.assertEqual((uword(0x1E8), uword(0x1EC)), (DATA + 96, masked(72)))
+        self.assertEqual((uword(0x1F0), uword(0x60)), (DATA + 0x60, 0xDEADBEEF))
+        self.assertEqual((uword(0x1F4), uword(0x64)), (DATA + 0x64, 0xDEADBEEF))
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

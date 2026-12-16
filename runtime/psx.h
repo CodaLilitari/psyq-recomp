@@ -710,6 +710,14 @@ void psx_libgte_arctan(psx_cpu *c, uint32_t pc, const psx_libgte_atan_layout *la
  * linked at the head a1+20 points to; a0 ends past the packet. */
 void psx_libgte_subdiv_packet(psx_cpu *c, uint32_t pc);
 
+/* The quad subdivision over the work area at a3 (source pointers at +120):
+ * early-outs when all four vertices are nearer than half the projection
+ * plane or all outside one screen side (bounds at a1+4/a1+8), midpoint
+ * split with two RTPT runs, four packets through the leaf above at the
+ * depth a1's first word names, else recursion into the next 140-byte
+ * frame. Answers the advanced packet cursor. */
+void psx_libgte_subdiv_quad(psx_cpu *c, uint32_t pc);
+
 /* libgte's matrix getter (matrix): GTE control registers 0..7 copied to
  * the structure (the rotation matrix's packed words, then the translation). */
 void psx_libgte_get_matrix(psx_cpu *c, uint32_t pc);
