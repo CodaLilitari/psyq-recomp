@@ -1005,3 +1005,40 @@ done:
     c->r[31] = saved_ra;
     c->r[2] = value;
 }
+
+/* ---- the sector-count callback over the guest registrations ------------------------------- */
+
+void psx_libcd_sector_count(psx_cpu *c, uint32_t pc, const psx_libcd_sector_count_layout *l) {
+    uint32_t saved_sp = c->r[29], saved_ra = c->r[31];
+    uint32_t state = l->read_state;
+    c->cycles += 47;
+    psx_sw(c, state + 8u, psx_lw(c, state + 8u, pc) + (psx_lw(c, state + 16u, pc) << 2), pc);
+    psx_sw(c, state + 20u, psx_lw(c, state + 20u, pc) - 1u, pc);
+    psx_sw(c, state + 32u, psx_lw(c, state + 32u, pc) + 1u, pc);
+    uint32_t value = psx_lw(c, state + 20u, pc);
+    if (value == 0) {
+        c->cycles += 7;
+        guest_call(c, pc, l->data_callback, psx_lw(c, state + 40u, pc), 0);
+        c->cycles += 10;
+        if (psx_lw(c, l->extra_word, pc) & 1u) {
+            c->cycles += 7;
+            guest_call(c, pc, l->extra_callback, psx_lw(c, state + 44u, pc), 0);
+            c->cycles += 1;
+        }
+        c->cycles += 3;
+        guest_call4(c, pc, l->control_blocking, 9, 0, 0, 0);   /* Pause; the answer is dropped */
+        c->cycles += 7;
+        guest_call(c, pc, l->sync_callback, psx_lw(c, state + 36u, pc), 0);
+        c->cycles += 9;
+        uint32_t completion = psx_lw(c, l->completion_word, pc);
+        value = completion;
+        if (completion != 0) {
+            c->cycles += 7;
+            value = guest_call(c, pc, completion, 2, psx_lw(c, state + 48u, pc));
+        }
+    }
+    c->cycles += 12;
+    c->r[29] = saved_sp;
+    c->r[31] = saved_ra;
+    c->r[2] = value;
+}

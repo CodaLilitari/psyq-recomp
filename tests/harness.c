@@ -239,6 +239,14 @@ void harness_cd_read_setup(psx_cpu *c) {
     l.interrupt_clear = psx_lw(c, 0x801001C4u, 0);
     psx_libcd_read_setup(c, 0, &l);
 }
+void harness_cd_sector_count(psx_cpu *c) {
+    psx_libcd_sector_count_layout l = {0x80100100u, 0x80100198u, 0x8010019Cu, 0, 0, 0, 0};
+    l.sync_callback = psx_lw(c, 0x801001A0u, 0);
+    l.data_callback = psx_lw(c, 0x801001A4u, 0);
+    l.extra_callback = psx_lw(c, 0x801001A8u, 0);
+    l.control_blocking = psx_lw(c, 0x801001ACu, 0);
+    psx_libcd_sector_count(c, 0, &l);
+}
 
 /* The CdControl test's layout: status byte in the window, flag table outside it,
  * CD_cw/CD_sync stub addresses in words the program fills. */

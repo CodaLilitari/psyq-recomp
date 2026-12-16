@@ -381,6 +381,25 @@ typedef struct psx_libcd_read_setup_layout {
  * sector count it left remaining, else -1. Its two warning prints are skipped. */
 void psx_libcd_read_setup(psx_cpu *c, uint32_t pc, const psx_libcd_read_setup_layout *layout);
 
+/* The sector-count callback's read state, callback words and guest helpers. */
+typedef struct psx_libcd_sector_count_layout {
+    uint32_t read_state;       /* the read-state words */
+    uint32_t extra_word;       /* word whose low bit enables the third callback */
+    uint32_t completion_word;  /* word holding the completion callback */
+    uint32_t sync_callback;    /* guest sync-callback registration */
+    uint32_t data_callback;    /* guest data-callback registration */
+    uint32_t extra_callback;   /* guest third-callback registration */
+    uint32_t control_blocking; /* guest blocking CdControl send */
+} psx_libcd_sector_count_layout;
+
+/* libcd's sector-count callback: advances the current destination by the
+ * sector word count, counts one sector off the remaining count and advances
+ * the current sector. While sectors remain it answers that count. At zero it
+ * restores the saved data, third (when enabled) and sync callbacks, pauses,
+ * and calls the completion callback, when one is installed, with the result
+ * pointer the data callback saved in the read state. */
+void psx_libcd_sector_count(psx_cpu *c, uint32_t pc, const psx_libcd_sector_count_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
