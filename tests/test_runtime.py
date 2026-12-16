@@ -1863,6 +1863,62 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x4C), word(0x50), word(0x54), word(0x58)), (25, 0, 5120, 0))
         self.assertEqual((word(0x5C), word(0x60), word(0x64)), (3072, 4096, 0))
 
+    def test_native_libgte_apply_and_rot_trans_pers(self):
+        """The apply-matrix and one-vertex perspective entries: with an
+        identity rotation matrix and translation (100, 200, 300), applying
+        the matrix to (10, 20, 30) stores the long results (110, 220, 330)
+        and clean flags; with no translation and H = 256, the perspective
+        entry on (32, 64, 256) stores the same SXY2, IR0 and flags the GTE
+        reads back, and answers the depth 256 >> 2."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for i, v in enumerate((0x1000, 0, 0x1000, 0, 0x1000, 100, 200, 300)):   # identity + translation
+            a.li(T1, v); a.sw(T1, 0x80 + 4 * i, S0)
+        a.li(A0, DATA + 0x80); a.jal("setrot"); a.nop()
+        a.li(A0, DATA + 0x80); a.jal("settrans"); a.nop()
+        a.li(T1, 10 | (20 << 16)); a.sw(T1, 0xC0, S0)
+        a.li(T1, 30); a.sw(T1, 0xC4, S0)
+        a.li(A0, DATA + 0xC0); a.li(A1, DATA + 0xC8); a.li(A2, DATA + 0xD4)
+        a.jal("applyrot"); a.nop(); a.sw(V0, 0x00, S0)
+        for i in range(3):
+            a.lw(T1, 0xC8 + 4 * i, S0); a.nop(); a.sw(T1, 0x04 + 4 * i, S0)
+        a.lw(T1, 0xD4, S0); a.nop(); a.sw(T1, 0x10, S0)
+        for i in range(3):                                    # clear the translation
+            a.sw(ZERO, 0x94 + 4 * i, S0)
+        a.li(A0, DATA + 0x80); a.jal("settrans"); a.nop()
+        a.addiu(A0, ZERO, 0); a.addiu(A1, ZERO, 0); a.jal("geomoff"); a.nop()
+        a.addiu(A0, ZERO, 256); a.jal("geomscr"); a.nop()
+        a.li(T1, 32 | (64 << 16)); a.sw(T1, 0xC0, S0)
+        a.li(T1, 256); a.sw(T1, 0xC4, S0)
+        a.li(A0, DATA + 0xC0); a.li(A1, DATA + 0xE0); a.li(A2, DATA + 0xE4); a.li(A3, DATA + 0xE8)
+        a.jal("rtpers"); a.nop(); a.sw(V0, 0x14, S0)
+        a.mfc2(T1, 14); a.nop(); a.sw(T1, 0x18, S0)           # SXY2 read back
+        a.mfc2(T1, 8); a.nop(); a.sw(T1, 0x1C, S0)            # IR0 read back
+        a.cfc2(T1, 31); a.nop(); a.sw(T1, 0x20, S0)           # FLAG read back
+        a.mfc2(T1, 19); a.nop(); a.sw(T1, 0x24, S0)           # SZ3 read back
+        for i, off in enumerate((0xE0, 0xE4, 0xE8)):
+            a.lw(T1, off, S0); a.nop(); a.sw(T1, 0x28 + 4 * i, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        for name in ("setrot", "settrans", "geomoff", "geomscr", "applyrot", "rtpers"):
+            a.label(name); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        stop, _, ram = self.run_program(
+            a, "main", "gteapply", overrides={"setrot": "harness_gte_set_rot",
+                                              "settrans": "harness_gte_set_trans",
+                                              "geomoff": "harness_gte_geom_offset",
+                                              "geomscr": "harness_gte_geom_screen",
+                                              "applyrot": "harness_gte_apply_rot_trans",
+                                              "rtpers": "harness_gte_rot_trans_pers"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0x00), word(0x04), word(0x08), word(0x0C), uword(0x10)),
+                         (0, 110, 220, 330, 0))
+        self.assertEqual((word(0x14), word(0x24)), (64, 256))
+        self.assertEqual((uword(0x28), uword(0x2C), uword(0x30)),
+                         (uword(0x18), uword(0x1C), uword(0x20)))
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

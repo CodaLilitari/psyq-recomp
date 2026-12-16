@@ -308,6 +308,8 @@ void harness_gte_sqrt(psx_cpu *c) { psx_libgte_square_root0(c, 0, &harness_gte_t
 void harness_gte_normalize_long(psx_cpu *c) { psx_libgte_normalize_long(c, 0, &harness_gte_tables); }
 void harness_gte_normalize_short(psx_cpu *c) { psx_libgte_normalize_short(c, 0, &harness_gte_tables); }
 void harness_gte_normalize_lts(psx_cpu *c) { psx_libgte_normalize_long_to_short(c, 0, &harness_gte_tables); }
+void harness_gte_rot_trans_pers(psx_cpu *c) { psx_libgte_rot_trans_pers(c, 0); }
+void harness_gte_apply_rot_trans(psx_cpu *c) { psx_libgte_apply_rot_trans(c, 0); }
 void harness_cd_stream_handler(psx_cpu *c) {
     psx_libcd_stream_handler_layout l = {0x80100080u, 0x80100100u, 0x80100104u, 0x80100108u,
                                          0x8010010Cu, 0x80100110u, 0x80100114u, 0x80100118u,

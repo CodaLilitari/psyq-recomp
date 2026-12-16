@@ -157,3 +157,39 @@ void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables
     psx_sh(c, out + 2u, y, pc);
     psx_sh(c, out + 4u, z, pc);
 }
+
+/* The one-vertex rotate, translate and perspective entry: the packed short
+ * vector at a0 goes into V0, RTPS runs, and the new screen point (SXY2), the
+ * interpolation factor (IR0) and the GTE flags land at a1, a2 and a3. It
+ * answers the projected depth (SZ3) shifted down 2. */
+void psx_libgte_rot_trans_pers(psx_cpu *c, uint32_t pc) {
+    uint32_t in = c->r[4], sxy = c->r[5], ir0 = c->r[6], flag = c->r[7];
+    c->cycles += 36;
+    gte_write_data(c, 0, psx_lw(c, in, pc));
+    gte_write_data(c, 1, psx_lw(c, in + 4u, pc));
+    gte_command(c, 0x0180001u, pc);   /* RTPS */
+    psx_sw(c, sxy, gte_read_data(c, 14), pc);
+    psx_sw(c, ir0, gte_read_data(c, 8), pc);
+    uint32_t flags = gte_read_ctrl(c, 31);
+    uint32_t depth = gte_read_data(c, 19);
+    psx_sw(c, flag, flags, pc);
+    c->r[2] = (uint32_t)((int32_t)depth >> 2);
+}
+
+/* The apply-matrix entry, long form: the packed short vector at a0 goes into
+ * V0 and is multiplied by the rotation matrix with the translation vector
+ * added (MVMVA with the 12-bit fraction shift). The three MAC results land
+ * as words at a1 and the GTE flags at a2; it answers the flags. */
+void psx_libgte_apply_rot_trans(psx_cpu *c, uint32_t pc) {
+    uint32_t in = c->r[4], out = c->r[5], flag = c->r[6];
+    c->cycles += 29;
+    gte_write_data(c, 0, psx_lw(c, in, pc));
+    gte_write_data(c, 1, psx_lw(c, in + 4u, pc));
+    gte_command(c, 0x0480012u, pc);   /* MVMVA: rotation matrix, V0, translation, shift 12 */
+    psx_sw(c, out, gte_read_data(c, 25), pc);
+    psx_sw(c, out + 4u, gte_read_data(c, 26), pc);
+    psx_sw(c, out + 8u, gte_read_data(c, 27), pc);
+    uint32_t flags = gte_read_ctrl(c, 31);
+    psx_sw(c, flag, flags, pc);
+    c->r[2] = flags;
+}

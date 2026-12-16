@@ -613,6 +613,18 @@ void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables
 void psx_libgte_normalize_long_to_short(psx_cpu *c, uint32_t pc,
                                         const psx_libgte_tables_layout *layout);
 
+/* libgte's one-vertex rotate, translate and perspective (vector, sxy, ir0,
+ * flag): the packed short vector runs through RTPS; the new screen point,
+ * interpolation factor and GTE flags land at the three outputs, and the
+ * projected depth shifted down 2 is the answer. */
+void psx_libgte_rot_trans_pers(psx_cpu *c, uint32_t pc);
+
+/* libgte's apply-matrix entry, long form (vector, out, flag): the packed
+ * short vector is multiplied by the rotation matrix with the translation
+ * added (MVMVA, 12-bit fraction shift); the three MAC results land as words
+ * at out, the GTE flags at flag, and the flags are the answer. */
+void psx_libgte_apply_rot_trans(psx_cpu *c, uint32_t pc);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
