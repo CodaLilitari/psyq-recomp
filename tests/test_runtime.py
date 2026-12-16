@@ -260,6 +260,40 @@ class Runtime(unittest.TestCase):
         self.assertEqual(ram[48:51], bytes([0x00, 0x02, 0x00]))
         self.assertEqual(word(24), -150)
 
+    def test_native_libcd_mix(self):
+        """The native CdMix (emitter override): writes the volume registers through the
+        register-address words and returns 1, leaving the command machinery (index,
+        parameter FIFO, responses) exactly as a following Setmode expects to find it."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for i, port in enumerate((0x1F801800, 0x1F801801, 0x1F801802, 0x1F801803)):
+            a.li(T1, port); a.sw(T1, 0x70 + 4 * i, S0)     # the layout words
+        a.li(T1, 0x40302010); a.sw(T1, 0x60, S0)           # the four volume bytes
+        a.li(A0, DATA + 0x60); a.jal("mix"); a.nop()
+        a.sw(V0, 0, S0)
+        a.lui(T0, 0x1F80)                                  # Setmode must still answer correctly
+        a.sb(ZERO, 0x1800, T0)
+        a.addiu(T1, ZERO, 0x40); a.sb(T1, 0x1802, T0)
+        a.addiu(T1, ZERO, 0x0E); a.sb(T1, 0x1801, T0)
+        a.jal("cdwait"); a.nop(); a.sw(V0, 4, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("cdwait")
+        a.lui(T0, 0x1F80)
+        a.addiu(T1, ZERO, 1); a.sb(T1, 0x1800, T0)
+        a.label("cdwait_poll"); a.lbu(T1, 0x1803, T0); a.nop()
+        a.andi(T1, T1, 0x1F); a.beq(T1, ZERO, "cdwait_poll"); a.nop()
+        a.lbu(V0, 0x1801, T0)
+        a.addiu(T1, ZERO, 0x1F); a.sb(T1, 0x1803, T0)
+        a.jr(RA); a.nop()
+        a.label("mix"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        stop, _, ram = self.run_program(a, "main", "cdmix", overrides={"mix": "harness_cd_mix"})
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        self.assertEqual(word(0), 1)                       # CdMix returns 1
+        self.assertEqual(word(4), 0x2)                     # Setmode answered: motor on
+
     def test_timer_target_interrupt_and_counter(self):
         """Timer 2 at system clock / 8 with an interrupt at its target, repeating."""
         a = Asm(BASE)

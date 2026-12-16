@@ -114,6 +114,11 @@ void harness_vsync(psx_cpu *c) {
 /* ---- the libcd test's conversions (tests/test_runtime.py) ---------------------------------------- */
 void harness_pos_to_int(psx_cpu *c) { psx_libcd_pos_to_int(c, 0); }
 void harness_int_to_pos(psx_cpu *c) { psx_libcd_int_to_pos(c, 0); }
+void harness_cd_mix(psx_cpu *c) {
+    /* The register-address words live in the test's RAM window at DATA+0x70.. */
+    static const psx_libcd_mix_layout layout = {0x80100070u, 0x80100074u, 0x80100078u, 0x8010007Cu};
+    psx_libcd_mix(c, 0, &layout);
+}
 
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;

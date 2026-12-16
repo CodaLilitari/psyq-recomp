@@ -120,6 +120,20 @@ void psx_libetc_vsync(psx_cpu *c, uint32_t pc, const psx_libetc_vsync_layout *la
 void psx_libcd_pos_to_int(psx_cpu *c, uint32_t pc);
 void psx_libcd_int_to_pos(psx_cpu *c, uint32_t pc);
 
+/* libcd CdMix's register-address words (in the guest's library data area): each holds
+ * the address of one CD controller port, 1F801800h..03h in some order. */
+typedef struct psx_libcd_mix_layout {
+    uint32_t port0_word;   /* index/status port (1F801800h) */
+    uint32_t port1_word;   /* command port (1F801801h) */
+    uint32_t port2_word;   /* data port (1F801802h) */
+    uint32_t port3_word;   /* 1F801803h */
+} psx_libcd_mix_layout;
+
+/* libcd CdMix(atv) in a0, 1 in v0: the four volume bytes to the controller's volume
+ * registers — index 2, left volumes, index 3, right volumes, apply. The port addresses
+ * are read from the layout words each call, as the library does. */
+void psx_libcd_mix(psx_cpu *c, uint32_t pc, const psx_libcd_mix_layout *layout);
+
 /* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
  * misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
