@@ -1,13 +1,18 @@
 /* psyq-recomp runtime: run a recompiled PS-X EXE with no window and no sound.
  *
- *     headless GAME.EXE [--disc GAME.BIN] [--trace FILE] [--trace-reads] [--report FILE] [--stack ADDR]
- *                       [--waits N] [--frames N] [--budget CYCLES]
+ *     headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] [--report FILE]
+ *                       [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]
  *
  * Loads the executable's text into RAM as the BIOS's Exec would (psx-spx, "Executable Files"),
  * sets the registers, and calls the entry point's recompiled function, over the baseline's device
  * models (devices.h). The run stops at the first wait on something not modelled (or after --waits
  * more), at a BIOS function or GTE command not written yet, at an error, after --frames frames, or
  * when the program ends; the report says which, and where.
+ *
+ * --input FILE scripts the pad in slot 1 by frame, so runs that need buttons stay repeatable. Each line
+ * is FRAME BUTTON[+BUTTON...] [FRAMES]: the buttons are held from that vblank for FRAMES frames (6 if
+ * not given); '#' starts a comment. Buttons: select l3 r3 start up right down left l2 r2 l1 r1
+ * triangle circle cross square. A window build will feed psx_pad_buttons from the keyboard instead.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -16,17 +21,89 @@
 
 extern const psx_function recomp_functions[];
 extern const unsigned recomp_function_count;
+extern const psx_overlay *const recomp_overlays[];      /* recomp_overlays.c, written by psxrecomp.py */
+extern const unsigned recomp_overlay_count;
 
 static uint32_t number(const char *text) { return (uint32_t)strtoul(text, NULL, 0); }
 
+/* ---- --input: the pad's buttons, by frame ----------------------------------------------------- */
+typedef struct held { uint64_t first, frames; uint16_t buttons; } held;
+static held script[1024];
+static unsigned script_count;
+
+static const struct { const char *name; uint16_t bit; } button_names[] = {
+    {"select", PSX_PAD_SELECT}, {"l3", PSX_PAD_L3}, {"r3", PSX_PAD_R3}, {"start", PSX_PAD_START},
+    {"up", PSX_PAD_UP}, {"right", PSX_PAD_RIGHT}, {"down", PSX_PAD_DOWN}, {"left", PSX_PAD_LEFT},
+    {"l2", PSX_PAD_L2}, {"r2", PSX_PAD_R2}, {"l1", PSX_PAD_L1}, {"r1", PSX_PAD_R1},
+    {"triangle", PSX_PAD_TRIANGLE}, {"circle", PSX_PAD_CIRCLE}, {"cross", PSX_PAD_CROSS},
+    {"square", PSX_PAD_SQUARE},
+};
+
+static int button_bit(const char *word, size_t length) {
+    for (size_t i = 0; i < sizeof button_names / sizeof button_names[0]; i++) {
+        const char *name = button_names[i].name;
+        if (strlen(name) != length) continue;
+        size_t k = 0;
+        while (k < length && (word[k] | 0x20) == name[k]) k++;
+        if (k == length) return button_names[i].bit;
+    }
+    return -1;
+}
+
+static int load_input(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) { perror(path); return 1; }
+    char line[256];
+    unsigned number_of_line = 0;
+    while (fgets(line, sizeof line, f)) {
+        number_of_line++;
+        char *hash = strchr(line, '#');
+        if (hash) *hash = 0;
+        char first[32] = "", buttons[160] = "", frames[32] = "";
+        int got = sscanf(line, "%31s %159s %31s", first, buttons, frames);
+        if (got <= 0) continue;
+        if (got < 2 || script_count == sizeof script / sizeof script[0]) {
+            fprintf(stderr, "%s:%u: expected FRAME BUTTON[+BUTTON...] [FRAMES]\n", path, number_of_line);
+            fclose(f);
+            return 1;
+        }
+        held *h = &script[script_count++];
+        h->first = strtoull(first, NULL, 0);
+        h->frames = got >= 3 ? strtoull(frames, NULL, 0) : 6;
+        h->buttons = 0;
+        for (const char *p = buttons; *p;) {
+            size_t length = strcspn(p, "+");
+            int bit = button_bit(p, length);
+            if (bit < 0) {
+                fprintf(stderr, "%s:%u: unknown button '%.*s'\n", path, number_of_line, (int)length, p);
+                fclose(f);
+                return 1;
+            }
+            h->buttons |= (uint16_t)bit;
+            p += length + (p[length] == '+');
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
+static void apply_input(uint64_t frame) {
+    uint16_t buttons = 0;
+    for (unsigned i = 0; i < script_count; i++)
+        if (frame >= script[i].first && frame < script[i].first + script[i].frames) buttons |= script[i].buttons;
+    if (buttons != psx_pad_buttons[0])
+        psx_trace_event(0, "pad: buttons %04x from frame %llu", buttons, (unsigned long long)frame);
+    psx_pad_buttons[0] = buttons;
+}
+
 static int usage(void) {
-    fprintf(stderr, "usage: headless GAME.EXE [--disc GAME.BIN] [--trace FILE] [--trace-reads] [--report FILE] "
-                    "[--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
+    fprintf(stderr, "usage: headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] "
+                    "[--report FILE] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
     return 2;
 }
 
 int main(int argc, char **argv) {
-    const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL;
+    const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL;
     uint32_t stack = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace = argv[++i];
@@ -36,6 +113,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--budget") && i + 1 < argc) psx_loop_budget = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) psx_frame_budget = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--disc") && i + 1 < argc) disc = argv[++i];
+        else if (!strcmp(argv[i], "--input") && i + 1 < argc) input = argv[++i];
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
         else exe = argv[i];
@@ -64,6 +142,10 @@ int main(int argc, char **argv) {
     if (b_addr && b_size) memset(psx_ram + (b_addr & (PSX_RAM_SIZE - 1)), 0, b_size);
     psx_devices_reset();
     if (disc && psx_cdrom_open(disc)) { perror(disc); return 1; }
+    if (input) {
+        if (load_input(input)) return 1;
+        psx_frame_hook = apply_input;
+    }
 
     if (trace) {
         psx_trace = fopen(trace, "w");
@@ -79,6 +161,7 @@ int main(int argc, char **argv) {
     c->r[28] = gp0;
     c->cop0[COP0_SR] = 0x00000401u;    /* interrupts enabled, hardware interrupt line unmasked */
     psx_register_functions(recomp_functions, recomp_function_count);
+    psx_register_overlays(recomp_overlays, recomp_overlay_count);
     psx_bios_init(c);
     psx_game_init(c);
     psx_trace_event(0, "start: %s entry %08x, text %08x+%x, gp %08x, sp %08x, SR %08x, %u functions, disc %s", exe,
@@ -99,6 +182,7 @@ int main(int argc, char **argv) {
     psx_bios_report(out);
     psx_gpu_report(out);
     psx_cdrom_report(out);
+    psx_sio0_report(out);
     psx_memory_report(out);
     if (out != stdout) {
         fclose(out);

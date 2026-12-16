@@ -2,11 +2,16 @@
 """Recompile a PS-X EXE (or a raw overlay) to C11 for the psyq-recomp runtime.
 
     python -B -m recomp.psxrecomp GAME.EXE --out generated/ [--config game.json] [--base 0x80122600]
+                                  [--overlay NAME=FILE@BASE ...]
 
 Writes one C function per guest function into `recomp_NNN.c` files, `recomp_funcs.h`, the
 function table `recomp_table.c` (looked up at run time for indirect calls), and
 `recomp-report.txt`: what was found, and everything that needs a person's attention (indirect
 jumps with no table, paths that run into data, load delay hazards).
+
+Each `--overlay` recompiles a file the game loads at BASE at run time into `ovl_<name>_*` files
+with a `psx_overlay` table; `recomp_overlays.c` lists them for psx_register_overlays. The
+addresses the main program calls inside an overlay's range are among its function starts.
 
 The config (JSON) can add function starts the analysis misses and name native functions that
 replace guest functions:
@@ -80,6 +85,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base", type=lambda s: int(s, 0), help="load address of a raw overlay")
     parser.add_argument("--per-file", type=int, default=120, help="functions per generated C file")
     parser.add_argument("--no-comments", action="store_true", help="leave out the disassembly comments")
+    parser.add_argument("--overlay", action="append", default=[], metavar="NAME=FILE@BASE",
+                        help="also recompile an overlay: its name, the file as the game loads it, its load address")
     args = parser.parse_args(argv)
 
     data = Path(args.binary).read_bytes()
@@ -92,21 +99,63 @@ def main(argv: list[str] | None = None) -> int:
     options = emit.Options(overrides=overrides, comments=not args.no_comments)
     files = emit.emit_program(program, options, args.per_file)
 
+    text = report(program, options, sha256, files.pop("recomp_notes.txt"))
+    main_external = {t for f in program.functions.values() for t in f.external_calls}
+    overlay_names: list[str] = []
+    overlay_text: list[str] = []
+    for spec in args.overlay:
+        try:
+            name, rest = spec.split("=", 1)
+            path, base_text = rest.rsplit("@", 1)
+            base = int(base_text, 0)
+        except ValueError:
+            parser.error(f"--overlay {spec}: expected NAME=FILE@BASE")
+        blob = Path(path).read_bytes()
+        if len(blob) < 4:
+            overlay_text.append(f"overlay {name}: {len(blob)} bytes, nothing to recompile")
+            continue
+        ov_image = analysis.Image(base, blob)
+        given = {parse_address(r) for r in config.get("overlay_roots", {}).get(name, [])}
+        ov_program = analysis.analyse(ov_image, given)
+        # The main program's calls into the region are meant for whichever overlay is loaded; one that
+        # lands inside code this overlay already has (a delay slot, the middle of a function) is meant
+        # for another. The rest become function starts here.
+        targets = {t for t in main_external if base <= t < base + len(blob)}
+        extra = {t for t in targets - set(ov_program.entries)
+                 if t not in ov_program.code and ov_image.insn(t) is not None}
+        if extra:
+            ov_program = analysis.analyse(ov_image, given | extra)
+        ov_roots = {t for t in targets if t in ov_program.functions}
+        ov_files = emit.emit_program(ov_program, emit.Options(comments=not args.no_comments), args.per_file,
+                                     overlay=name)
+        ident = emit.overlay_id(name)
+        notes = ov_files.pop(f"ovl_{ident}_notes.txt")
+        files.update(ov_files)
+        overlay_names.append(name)
+        ov_report = report(ov_program, emit.Options(), hashlib.sha256(blob).hexdigest(), notes)
+        called = sorted(ov_roots)
+        overlay_text.append(f"overlay {name} at {base:#010x}, {len(blob)} bytes; called by the main program at "
+                            f"{', '.join(f'{t:#010x}' for t in called) or 'no address'}; "
+                            f"{len(ov_program.entries)} functions")
+        overlay_text += ["  " + line for line in ov_report.splitlines()[1:]]
+    files["recomp_overlays.c"] = emit.emit_overlay_list(overlay_names)
+    if overlay_text:
+        text += "overlays:\n" + "\n".join("  " + line for line in overlay_text) + "\n"
+
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    for old in out.glob("recomp_*.c"):
+    for old in list(out.glob("recomp_*.c")) + list(out.glob("ovl_*")):
         if old.name not in files:
             old.unlink()
-    for name, text in files.items():
-        if name == "recomp_notes.txt":
-            continue
+    for name, content in files.items():
         path = out / name
-        if not path.exists() or path.read_text(encoding="utf-8") != text:
-            path.write_text(text, encoding="utf-8", newline="\n")
-    text = report(program, options, sha256, files["recomp_notes.txt"])
+        if not path.exists() or path.read_text(encoding="utf-8") != content:
+            path.write_text(content, encoding="utf-8", newline="\n")
     (out / "recomp-report.txt").write_text(text, encoding="utf-8", newline="\n")
     print(text.splitlines()[0])
     print(text.splitlines()[2] if image.entry is not None else text.splitlines()[1])
+    if overlay_names:
+        print(f"overlays: {len(overlay_names)} recompiled ({', '.join(overlay_names)})")
     print(f"wrote {sum(1 for n in files if n.endswith('.c'))} C files to {out}")
     return 0
 

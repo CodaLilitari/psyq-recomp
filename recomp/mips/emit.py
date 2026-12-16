@@ -27,8 +27,10 @@ from .analysis import Function, Program, _constant
 HEADER = '#include "psx.h"\n'
 
 
-def fname(address: int) -> str:
-    return f"f_{address:08X}"
+def fname(address: int, prefix: str = "") -> str:
+    """The C name of the guest function at `address`; overlays put their name in `prefix`, since
+    several of them can have code at the same address."""
+    return f"f_{prefix}{address:08X}"
 
 
 def label(address: int) -> str:
@@ -69,6 +71,7 @@ def imm32(value: int) -> str:
 class Options:
     overrides: dict[int, str] = field(default_factory=dict)   # guest address -> native C function name
     comments: bool = True
+    prefix: str = ""                                          # C name prefix, for an overlay's functions
 
 
 class FunctionEmitter:
@@ -82,6 +85,9 @@ class FunctionEmitter:
         self.notes: list[str] = []
 
     # ---- helpers -------------------------------------------------------------------------------
+    def fname(self, address: int) -> str:
+        return fname(address, self.options.prefix)
+
     def line(self, text: str, indent: int = 1) -> None:
         self.out.write("    " * indent + text + "\n")
 
@@ -91,12 +97,12 @@ class FunctionEmitter:
     def call_target(self, target: int, pc: int) -> str:
         """C statement that calls the guest function at `target`."""
         if target in self.entries:
-            return f"{fname(target)}(c);"
+            return f"{self.fname(target)}(c);"
         return f"psx_call(c, {imm32(target)}, {imm32(pc)});"
 
     def goto_or_tail(self, target: int, pc: int, backward_check: bool = True) -> str:
         if target != self.func.entry and target in self.entries:
-            return f"{{ {fname(target)}(c); return; }}"
+            return f"{{ {self.fname(target)}(c); return; }}"
         if target in self.body:
             loop = f"PSX_LOOP(c, {imm32(pc)}); " if backward_check and target <= pc else ""
             return f"{{ {loop}goto {label(target)}; }}"
@@ -290,7 +296,7 @@ class FunctionEmitter:
                 out.append("switch (t) {")
                 for target in dict.fromkeys(table.targets):
                     if target != self.func.entry and target in self.entries:
-                        out.append(f"case {imm32(target)}: {fname(target)}(c); return;")
+                        out.append(f"case {imm32(target)}: {self.fname(target)}(c); return;")
                     else:
                         out.append(f"case {imm32(target)}: goto {label(target)};")
                 out.append(f"default: psx_bad_jump(c, {imm32(pc)}, t);")
@@ -310,14 +316,14 @@ class FunctionEmitter:
             need.add(succ)
             return f"goto {label(succ)};"
         if succ in self.entries:
-            return f"{fname(succ)}(c); return;"
+            return f"{self.fname(succ)}(c); return;"
         why = self.func.broken.get(succ, "runs off the end of the code")
         return f'psx_invalid(c, {imm32(succ)}, "{why}");'
 
     def emit(self) -> str:
         func, image = self.func, self.image
         entry = func.entry
-        header = f"void {fname(entry)}(psx_cpu *c) {{\n"
+        header = f"void {self.fname(entry)}(psx_cpu *c) {{\n"
         if entry in self.options.overrides:
             return header + f"    {self.options.overrides[entry]}(c);\n}}\n\n"
         body = func.body
@@ -425,36 +431,87 @@ class FunctionEmitter:
         return out.getvalue()
 
 
-def emit_program(program: Program, options: Options | None = None, per_file: int = 150) -> dict[str, str]:
-    """C sources for every function, `per_file` functions to a file, plus the function table."""
+def overlay_id(name: str) -> str:
+    """A C identifier for an overlay file name: `level10b.ovr` gives `level10b`."""
+    stem = name.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    ident = "".join(ch if ch.isalnum() else "_" for ch in stem).lower()
+    return ident if ident and not ident[0].isdigit() else "o" + ident
+
+
+def emit_program(program: Program, options: Options | None = None, per_file: int = 150,
+                 overlay: str | None = None, samples: int = 32) -> dict[str, str]:
+    """C sources for every function, `per_file` functions to a file, plus the function table.
+
+    For an overlay (`overlay` is its file name), the names get the overlay's prefix, the files are
+    `ovl_<id>_*`, and the table is a `psx_overlay` named `recomp_overlay_<id>`: its functions with the
+    first word of each, and `samples` code words spread over it, by which the runtime tells which
+    overlay is in its region at the moment."""
     options = options or Options()
+    ident = overlay_id(overlay) if overlay else ""
+    if overlay:
+        options = Options(overrides=options.overrides, comments=options.comments, prefix=ident + "_")
+    stem = f"ovl_{ident}" if overlay else "recomp"
+    name = lambda address: fname(address, options.prefix)  # noqa: E731
     files: dict[str, str] = {}
     entries = program.entries
+    guard = f"{stem.upper()}_FUNCS_H"
     decls = io.StringIO()
-    decls.write("/* Generated by psyq-recomp; do not edit. */\n#ifndef RECOMP_FUNCS_H\n#define RECOMP_FUNCS_H\n")
+    decls.write(f"/* Generated by psyq-recomp; do not edit. */\n#ifndef {guard}\n#define {guard}\n")
     decls.write(HEADER)
     for e in entries:
-        decls.write(f"void {fname(e)}(psx_cpu *c);\n")
+        decls.write(f"void {name(e)}(psx_cpu *c);\n")
     for native in sorted(set(options.overrides.values())):
         decls.write(f"void {native}(psx_cpu *c);\n")
     decls.write("#endif\n")
-    files["recomp_funcs.h"] = decls.getvalue()
+    files[f"{stem}_funcs.h"] = decls.getvalue()
     notes: list[str] = []
     for n in range(0, len(entries), per_file):
         chunk = entries[n:n + per_file]
         out = io.StringIO()
-        out.write("/* Generated by psyq-recomp; do not edit. */\n#include \"recomp_funcs.h\"\n\n")
+        out.write(f"/* Generated by psyq-recomp; do not edit. */\n#include \"{stem}_funcs.h\"\n\n")
         for e in chunk:
             emitter = FunctionEmitter(program, program.functions[e], options)
             out.write(emitter.emit())
-            notes += [f"{fname(e)}: {note}" for note in emitter.notes]
-        files[f"recomp_{n // per_file:03d}.c"] = out.getvalue()
+            notes += [f"{name(e)}: {note}" for note in emitter.notes]
+        files[f"{stem}_{n // per_file:03d}.c"] = out.getvalue()
     table = io.StringIO()
-    table.write("/* Generated by psyq-recomp; do not edit. */\n#include \"recomp_funcs.h\"\n\n")
-    table.write("const psx_function recomp_functions[] = {\n")
-    for e in entries:
-        table.write(f"    {{ 0x{e:08X}u, {fname(e)} }},\n")
-    table.write("};\nconst unsigned recomp_function_count = sizeof recomp_functions / sizeof recomp_functions[0];\n")
-    files["recomp_table.c"] = table.getvalue()
-    files["recomp_notes.txt"] = "\n".join(notes) + ("\n" if notes else "")
+    table.write(f"/* Generated by psyq-recomp; do not edit. */\n#include \"{stem}_funcs.h\"\n\n")
+    if not overlay:
+        table.write("const psx_function recomp_functions[] = {\n")
+        for e in entries:
+            table.write(f"    {{ 0x{e:08X}u, {name(e)} }},\n")
+        table.write("};\nconst unsigned recomp_function_count = sizeof recomp_functions / sizeof recomp_functions[0];\n")
+    else:
+        image = program.image
+        table.write("static const psx_overlay_function functions[] = {\n")
+        for e in entries:
+            table.write(f"    {{ 0x{e:08X}u, {name(e)}, 0x{image.word(e):08X}u }},\n")
+        table.write("};\n")
+        code = sorted(program.code)
+        picked = sorted({code[i * len(code) // samples] for i in range(samples)}) if code else []
+        table.write("static const uint32_t samples[] = {\n")
+        for a in picked:
+            table.write(f"    0x{a:08X}u, 0x{image.word(a):08X}u,\n")
+        if not picked:
+            table.write("    0u, 0u,\n")
+        table.write("};\n")
+        table.write(f"const psx_overlay recomp_overlay_{ident} = {{ \"{overlay}\", 0x{image.base:08X}u, "
+                    f"{image.end - image.base}u, functions, sizeof functions / sizeof functions[0], samples, "
+                    f"{len(picked)}u }};\n")
+    files[f"{stem}_table.c"] = table.getvalue()
+    files["recomp_notes.txt" if not overlay else f"{stem}_notes.txt"] = "\n".join(notes) + ("\n" if notes else "")
     return files
+
+
+def emit_overlay_list(overlays: list[str]) -> str:
+    """`recomp_overlays.c`: the overlays a program has, for psx_register_overlays (none is fine)."""
+    out = io.StringIO()
+    out.write("/* Generated by psyq-recomp; do not edit. */\n#include \"psx.h\"\n\n")
+    idents = [overlay_id(o) for o in overlays]
+    for ident in idents:
+        out.write(f"extern const psx_overlay recomp_overlay_{ident};\n")
+    out.write("const psx_overlay *const recomp_overlays[] = {")
+    out.write(", ".join(f"&recomp_overlay_{ident}" for ident in idents) or "0")
+    out.write("};\n")
+    out.write(f"const unsigned recomp_overlay_count = {len(idents)}u;\n")
+    return out.getvalue()

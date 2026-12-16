@@ -17,15 +17,17 @@ Each phase is checked against a game before the next starts. The first game is *
 
 - `recomp/mips/emit.py` and `recomp/psxrecomp.py`: C11 per function with branch and load delay slots, `HI`/`LO`, overflow traps, COP0 and GTE calls, and each basic block's estimated cycles; a function table for indirect calls; a report of everything that needs a look. Tested against a separate interpreter on directed and random code (`tests/test_emit.py`).
 - First game: *Special Forces*' executable, 2,131 functions and 133,727 instructions, recompiles in under two seconds to 11 MB of C, which gcc or clang builds in about 20 seconds at `-O1` on two cores.
-- Next: overlays from a per-game table (recompiled ahead of time, chosen at run time by hash); native overrides wired to `psx_register_native`; host fibers for games that switch stacks.
+- Done, 15 December: overlays, recompiled ahead of time with their own names and tables, and chosen at run time by the code in RAM (`--overlay`).
+- Next: host fibers for games that switch stacks, with native overrides of their switch functions (*Special Forces*' process kernel waits for this).
 
 ## Phase 3: runtime core and the baseline (started)
 
 - Done, 15 December: guest memory (RAM, mirrors, scratchpad, the kernel area traced), every I/O register named and traced, COP0 and `SYSCALL`, the BIOS functions *Special Forces* calls so far, the GTE register file, a headless runner that stops at the first wait on a device. *Special Forces* ran from its entry point through PSY-Q's start-up to `CdInit` waiting for the CD controller (OpenMKSF's `docs/first-run.md`).
 - Done the same evening: virtual time with deterministic events; interrupts through the BIOS's exception path (the `SysEnqIntRP` chains, the root counters' events, the custom exit, `ReturnFromException`); first models of the timers, the GPU's registers and timing, DMA, the CD controller reading the user's image, and the SPU's registers and sound RAM ([architecture](architecture.md#4-what-exists-15-december-2026)). *Special Forces* passes `CdInit` and `ResetGraph`, reads the disc's directory, its archive's table, a loading picture, its sound set and one more file, and waits on the controller port (OpenMKSF's `docs/second-run.md`).
-- Next, in the order the game asks for them: the controller port (a digital pad on port 1, no memory cards), the GTE commands from psx-spx's GTE chapter, the GPU's drawing into a CPU renderer, the SPU's voices and mixer, the MDEC.
+- Done the same night: the controller port with a digital pad, empty memory card slots answered by the BIOS's timeouts, scripted pad input for headless runs. *Special Forces* reads its pad, finds no card, streams its three opening movies and enters its game loop, where its process scheduler needs fibers (OpenMKSF's `docs/third-run.md`).
+- Next, in the order the game asks for them: host fibers, the GTE commands from psx-spx's GTE chapter, the GPU's drawing into a CPU renderer, the MDEC, the SPU's voices and mixer, XA audio.
 - Device models from psx-spx, as deep as the first game needs: interrupt controller, timers, DMA, CD controller (reads from the image; XA audio), GPU (commands into a CPU renderer for checks and a GPU renderer for play), controller port, SPU, MDEC. RecompOne's runtime is the design reference ([prior-art.md](prior-art.md#recompone-file-by-file)).
-- The play front end from katana-recomp: window, controls and bindings, frame pacing.
+- The play front end from katana-recomp: window, controls and bindings (the keyboard feeding `psx_pad_buttons`), frame pacing.
 - Goal: the first game boots on the baseline, from its first movie to a level, headless and in a window, with the same results on Windows and Linux.
 
 ## Phase 4: library replacements (the product)

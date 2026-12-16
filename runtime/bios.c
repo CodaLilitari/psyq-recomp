@@ -10,7 +10,9 @@
  * priority 0 first, then the custom exit set with SetCustomExitFromException is taken like a
  * longjmp, and ReturnFromException goes back to the interrupted code. Of the BIOS's own interrupt
  * handlers, the root counters' is here (it acknowledges timer and vblank interrupts and delivers
- * their events); the pad and memory-card handlers are not.
+ * their events), and the memory card side of its pad and card handler, for empty card slots: card
+ * commands time out at the next vblank. The BIOS's own pad reading is not here; games that read the
+ * pads themselves go through the controller port model (sio0.c).
  */
 #include <setjmp.h>
 #include <stdlib.h>
@@ -54,7 +56,7 @@ static const bios_name names[] = {
     {'B', 0x4A, "InitCard"}, {'B', 0x4B, "StartCard"}, {'B', 0x4C, "StopCard"},
     {'B', 0x4E, "write_card_sector"}, {'B', 0x4F, "read_card_sector"}, {'B', 0x50, "allow_new_card"},
     {'B', 0x54, "GetLastError"}, {'B', 0x56, "GetC0Table"}, {'B', 0x57, "GetB0Table"},
-    {'B', 0x5B, "ChangeClearPad"},
+    {'B', 0x5B, "ChangeClearPad"}, {'B', 0x5C, "_card_status"}, {'B', 0x5D, "_card_wait"},
     {'C', 0x00, "EnqueueTimerAndVblankIrqs"}, {'C', 0x01, "EnqueueSyscallHandler"}, {'C', 0x02, "SysEnqIntRP"},
     {'C', 0x03, "SysDeqIntRP"}, {'C', 0x07, "InstallExceptionHandlers"}, {'C', 0x08, "SysInitMemory"},
     {'C', 0x0A, "ChangeClearRCnt"},
@@ -241,6 +243,21 @@ static uint32_t clear_pad = 1, clear_rcnt[4] = {1, 1, 1, 1};
 static uint32_t rand_state = 1;
 static uint32_t pad_buffers[4];
 
+/* ---- memory cards (psx-spx, "BIOS Memory Card Functions" and the event table) ------------------
+ * No card is inserted in either slot. The BIOS works its card commands from its vblank handler once
+ * StartCard has run; with no card the transfer gets no /ACK, and the BIOS delivers the timeout event,
+ * spec 0100h: on SwCARD (F4000001h) for _card_info and _card_load, on HwCARD (F0000011h) for sector
+ * reads and writes. _card_status then reports 11h, failed/timeout. */
+enum { SW_CARD = 0xF4000001u, HW_CARD = 0xF0000011u, CARD_TIMEOUT = 0x0100u };
+static int card_started;
+static uint32_t card_job[2];             /* the event class to time out at the next vblank, or 0 */
+static uint32_t card_state[2] = {1, 1};  /* what _card_status reports: 01h ready, 11h timed out */
+
+static void card_request(unsigned slot, uint32_t cls) {
+    card_job[slot & 1] = cls;
+    card_state[slot & 1] = cls == SW_CARD ? 0x08u : 0x02u;    /* busy (info), busy (sector) */
+}
+
 /* ---- the function tables in kernel RAM ------------------------------------------------------- */
 /* The BIOS keeps its A, B and C tables in RAM (psx-spx: GetB0Table returns 874h, GetC0Table 674h; the
  * A table is at 200h). Some library code reads them, to call an entry directly or to check the BIOS's
@@ -282,6 +299,18 @@ static void return_from_exception(psx_cpu *c, uint32_t pc) {
 /* The BIOS's own handler for the root counters (C(00h) EnqueueTimerAndVblankIrqs, psx-spx): for
  * timers 0-2 and the vblank (counter 3) it acknowledges the interrupt unless ChangeClearRCnt said not
  * to, and delivers the counter's event (class F2000000h + n, spec 0002h, EvSpINT). */
+static void card_timeouts(psx_cpu *c, uint32_t pc) {
+    for (unsigned slot = 0; slot < 2; slot++) {
+        uint32_t cls = card_job[slot];
+        if (!cls) continue;
+        card_job[slot] = 0;
+        card_state[slot] = 0x11u;
+        psx_trace_event(pc, "memory card slot %u: no card, timeout event %08x,%04x", slot + 1, cls, CARD_TIMEOUT);
+        c->r[29] = EXCEPTION_STACK;
+        deliver_event(c, cls, CARD_TIMEOUT, pc);
+    }
+}
+
 static void root_counters(psx_cpu *c, uint32_t pc) {
     static const unsigned bits[4] = {IRQ_TIMER0, IRQ_TIMER1, IRQ_TIMER2, IRQ_VBLANK};
     for (unsigned n = 0; n < 4; n++) {
@@ -309,6 +338,7 @@ void psx_bios_interrupt(psx_cpu *c, uint32_t pc) {
     psx_trace_event(pc, "interrupt: %s (I_STAT %03x, I_MASK %03x)", names, psx_i_stat, psx_i_mask);
     if (setjmp(exception_jump) == 0) {
         root_counters(c, pc);
+        if ((pending & (1u << IRQ_VBLANK)) && card_started) card_timeouts(c, pc);
         for (unsigned priority = 0; priority < 4; priority++) {
             for (unsigned i = 0; i < chain_used[priority]; i++) {
                 uint32_t entry = chains[priority][i];
@@ -446,6 +476,10 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             break;
         }
         case 0x70: break;                      /* _bu_init: the BIOS's own memory card setup; nothing to set up */
+        case 0xAB: case 0xAC:                  /* _card_info(port), _card_load(port): answered at the next vblank */
+            card_request((a0 >> 4) & 1u, SW_CARD);
+            RET(1);
+            break;
         case 0x72: break;                      /* CdRemove: takes the BIOS's CD handlers off the chains; none here */
         case 0xA0:
             psx_stop(PSX_STOP_EXIT, pc, "WarmBoot: the program asked to restart the console");
@@ -517,7 +551,19 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         case 0x41: RET(0); break;              /* FormatDevice: no card */
         case 0x42: case 0x43: RET(0); break;   /* firstfile, nextfile: no files */
         case 0x45: RET(0); break;              /* FileDelete */
-        case 0x4A: case 0x4B: case 0x4C: break;   /* InitCard, StartCard, StopCard */
+        case 0x4A: card_started = 0; card_job[0] = card_job[1] = 0; break;   /* InitCard(pad_enable) */
+        case 0x4B: card_started = 1; break;    /* StartCard: card commands run at vblank from now on */
+        case 0x4C: card_started = 0; break;    /* StopCard */
+        case 0x4E: case 0x4F:                  /* write_card_sector, read_card_sector(port, sector, buffer) */
+            if (a1 > 0x3FFu) { RET(0); break; }
+            card_request((a0 >> 4) & 1u, HW_CARD);
+            RET(1);
+            break;
+        case 0x5C: RET(card_state[a0 & 1u]); break;   /* _card_status(slot) */
+        case 0x5D:                             /* _card_wait(slot): no vblank needed to fail with no card */
+            if (card_job[a0 & 1u]) { card_job[a0 & 1u] = 0; card_state[a0 & 1u] = 0x11u; }
+            RET(card_state[a0 & 1u]);
+            break;
         case 0x50: break;                      /* allow_new_card */
         case 0x56: RET(C0_TABLE); break;       /* GetC0Table */
         case 0x57: RET(B0_TABLE); break;       /* GetB0Table */
@@ -576,6 +622,9 @@ void psx_bios_init(psx_cpu *c) {
     heap_blocks = 0;
     custom_exit = 0;
     rand_state = 1;
+    card_started = 0;
+    card_job[0] = card_job[1] = 0;
+    card_state[0] = card_state[1] = 1;
     output_used = 0;
     psx_register_native(0xA0, vector);
     psx_register_native(0xB0, vector);

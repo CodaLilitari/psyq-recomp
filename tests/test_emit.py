@@ -25,7 +25,8 @@ from recomp.mips import analysis, emit  # noqa: E402
 BASE = 0x80010000
 DATA = 0x80100000          # RAM window compared after each run; k1 points into it
 WINDOW = 0x200
-RUNTIME = ["cpu.c", "memory.c", "bios.c", "gte.c", "time.c", "irq.c", "timers.c", "gpu.c", "dma.c", "cdrom.c", "spu.c"]
+RUNTIME = ["cpu.c", "memory.c", "bios.c", "gte.c", "time.c", "irq.c", "timers.c", "gpu.c", "dma.c", "cdrom.c", "spu.c",
+           "sio0.c"]
 STOP_EXIT, STOP_ERROR = 5, 4
 
 START_REGS = [0] * 32
@@ -69,6 +70,7 @@ class Emitted(unittest.TestCase):
         image = analysis.Image(BASE, code)
         program = analysis.analyse(image, set(addresses), use_pointers=False)
         files = emit.emit_program(program, emit.Options(), per_file=1000)
+        files["recomp_overlays.c"] = emit.emit_overlay_list([])
         work = self.tmp / name
         work.mkdir(exist_ok=True)
         sources = []

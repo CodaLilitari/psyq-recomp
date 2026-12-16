@@ -113,6 +113,7 @@ static const io_register registers[] = {
 
 /* The baseline's device models (devices.h). Registers outside them keep the inert behaviour above. */
 static const psx_device devices[] = {
+    {0x1F801040, 0x1F801050, "sio0", psx_sio0_read, psx_sio0_write},
     {0x1F801070, 0x1F801078, "irq", psx_irq_read, psx_irq_write},
     {0x1F801080, 0x1F801100, "dma", psx_dma_read, psx_dma_write},
     {0x1F801100, 0x1F801130, "timers", psx_timers_read, psx_timers_write},
@@ -135,6 +136,7 @@ void psx_devices_reset(void) {
     psx_dma_reset();
     psx_cdrom_reset();
     psx_spu_reset();
+    psx_sio0_reset();
 }
 
 static const io_register *find_register(uint32_t physical) {

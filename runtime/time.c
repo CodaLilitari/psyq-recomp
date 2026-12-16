@@ -10,6 +10,7 @@
 
 uint64_t psx_next_event;
 uint64_t psx_frames, psx_frame_budget, psx_loop_budget;
+void (*psx_frame_hook)(uint64_t frame);
 static uint64_t at[PSX_EVENT_COUNT];
 
 enum { CHECK_QUANTUM = 1 << 22 };   /* about 4.2 million cycles, an eighth of a second */
@@ -71,6 +72,7 @@ void psx_events(psx_cpu *c, uint32_t pc) {
         case PSX_EVENT_VBLANK:
             psx_gpu_vblank_event(c, when);
             psx_timers_vblank(c, when);
+            if (psx_frame_hook) psx_frame_hook(psx_frames);
             if (psx_frame_budget && psx_frames >= psx_frame_budget)
                 psx_stop(PSX_STOP_BUDGET, pc, "%llu frames run", (unsigned long long)psx_frames);
             break;
@@ -78,6 +80,7 @@ void psx_events(psx_cpu *c, uint32_t pc) {
         case PSX_EVENT_TIMER1: psx_timers_event(c, 1, when); break;
         case PSX_EVENT_TIMER2: psx_timers_event(c, 2, when); break;
         case PSX_EVENT_CDROM: psx_cdrom_event(c, when); break;
+        case PSX_EVENT_SIO0: psx_sio0_event(c, when); break;
         case PSX_EVENT_CHECK:
             at[PSX_EVENT_CHECK] = c->cycles + CHECK_QUANTUM;
             check(c, pc);

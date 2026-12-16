@@ -50,6 +50,24 @@ typedef struct psx_function {
     psx_func func;
 } psx_function;
 
+/* Code a game loads at run time, recompiled ahead of time (recomp/psxrecomp.py --overlay). Overlays
+ * can share a region of RAM; a call into one goes to the overlay whose code is there now, recognised
+ * by the first word of the function called and by sample code words spread across it. */
+typedef struct psx_overlay_function {
+    uint32_t address;
+    psx_func func;
+    uint32_t first_word;
+} psx_overlay_function;
+
+typedef struct psx_overlay {
+    const char *name;
+    uint32_t base, size;
+    const psx_overlay_function *functions;   /* sorted by address */
+    unsigned function_count;
+    const uint32_t *samples;                 /* address, word pairs, code only */
+    unsigned sample_count;
+} psx_overlay;
+
 extern uint8_t psx_ram[PSX_RAM_SIZE];
 extern int psx_cache_isolated;      /* SR.IsC: stores go to the cache, not to memory */
 extern uint64_t psx_next_event;     /* virtual time of the next device event or runtime check */

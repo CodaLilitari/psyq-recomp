@@ -22,7 +22,7 @@ enum {
 
 /* ---- the scheduler -------------------------------------------------------------------------- */
 typedef enum {
-    PSX_EVENT_VBLANK, PSX_EVENT_TIMER0, PSX_EVENT_TIMER1, PSX_EVENT_TIMER2, PSX_EVENT_CDROM,
+    PSX_EVENT_VBLANK, PSX_EVENT_TIMER0, PSX_EVENT_TIMER1, PSX_EVENT_TIMER2, PSX_EVENT_CDROM, PSX_EVENT_SIO0,
     PSX_EVENT_CHECK, PSX_EVENT_COUNT
 } psx_event_id;
 
@@ -31,6 +31,7 @@ uint64_t psx_scheduled(psx_event_id id);
 void psx_events_reset(void);
 extern uint64_t psx_frames;                            /* vblanks so far */
 extern uint64_t psx_frame_budget;                      /* stop after this many frames; 0 = none */
+extern void (*psx_frame_hook)(uint64_t frame);         /* called at each vblank: host input goes in here */
 
 /* ---- interrupt controller (psx-spx, "Interrupts") ---------------------------------------------- */
 enum { IRQ_VBLANK = 0, IRQ_GPU = 1, IRQ_CDROM = 2, IRQ_DMA = 3, IRQ_TIMER0 = 4, IRQ_TIMER1 = 5,
@@ -79,6 +80,20 @@ void psx_spu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_spu_reset(void);
 void psx_spu_dma_write(const uint8_t *data, uint32_t bytes);  /* DMA4 into sound RAM */
 void psx_spu_dma_read(uint8_t *out, uint32_t bytes);
+
+/* ---- the controller and memory card port (psx-spx, "Controllers and Memory Cards") ------------- */
+enum {   /* a standard pad's buttons, in the order it sends them (psx-spx); bits 1 and 2 only in analog mode */
+    PSX_PAD_SELECT = 1u << 0, PSX_PAD_L3 = 1u << 1, PSX_PAD_R3 = 1u << 2, PSX_PAD_START = 1u << 3,
+    PSX_PAD_UP = 1u << 4, PSX_PAD_RIGHT = 1u << 5, PSX_PAD_DOWN = 1u << 6, PSX_PAD_LEFT = 1u << 7,
+    PSX_PAD_L2 = 1u << 8, PSX_PAD_R2 = 1u << 9, PSX_PAD_L1 = 1u << 10, PSX_PAD_R1 = 1u << 11,
+    PSX_PAD_TRIANGLE = 1u << 12, PSX_PAD_CIRCLE = 1u << 13, PSX_PAD_CROSS = 1u << 14, PSX_PAD_SQUARE = 1u << 15,
+};
+extern uint16_t psx_pad_buttons[2];                    /* held now, 1 = pressed; slot 1 has a digital pad */
+uint32_t psx_sio0_read(psx_cpu *c, uint32_t physical, int size);
+void psx_sio0_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
+void psx_sio0_reset(void);
+void psx_sio0_event(psx_cpu *c, uint64_t now);
+void psx_sio0_report(FILE *out);
 
 /* ---- the BIOS's exception handling ---------------------------------------------------------- */
 void psx_bios_interrupt(psx_cpu *c, uint32_t pc);      /* an interrupt, as the BIOS handles it */

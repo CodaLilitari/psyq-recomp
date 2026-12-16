@@ -135,10 +135,16 @@ static void call_chain(char *out, size_t size) {
     char **names = backtrace_symbols(frames, n);
     if (!names) return;
     size_t used = 0;
-    for (int i = 0; i < n && used + 12 < size; i++) {
+    for (int i = 0; i < n && used + 40 < size; i++) {
         const char *f = strstr(names[i], "(f_");
         if (!f) continue;
-        used += (size_t)snprintf(out + used, size - used, "%s%.8s", used ? " < " : "", f + 3);
+        f += 3;                                   /* an overlay's functions are f_<overlay>_XXXXXXXX */
+        size_t name = strcspn(f, "+)");
+        if (name > 8 && f[name - 9] == '_')
+            used += (size_t)snprintf(out + used, size - used, "%s%.8s (%.*s)", used ? " < " : "", f + name - 8,
+                                     (int)(name - 9), f);
+        else
+            used += (size_t)snprintf(out + used, size - used, "%s%.8s", used ? " < " : "", f);
     }
     free(names);
 #else
@@ -243,6 +249,70 @@ uint32_t psx_function_owner(uint32_t address) {
     return lo ? sorted_starts[lo - 1] : 0;
 }
 
+/* ---- overlays ------------------------------------------------------------------------------- */
+static const psx_overlay *const *overlay_list;
+static unsigned overlay_list_count;
+static const psx_overlay *overlay_in_use[16];    /* the last one seen in each region, for the trace */
+static uint32_t overlay_region[16];
+static unsigned overlay_regions;
+
+void psx_register_overlays(const psx_overlay *const *overlays, unsigned count) {
+    overlay_list = overlays;
+    overlay_list_count = count;
+    overlay_regions = 0;
+}
+
+static uint32_t ram_word(uint32_t address) {
+    uint32_t v;
+    memcpy(&v, psx_ram + (address & (PSX_RAM_SIZE - 4)), 4);
+    return v;
+}
+
+static const psx_overlay_function *overlay_function(const psx_overlay *o, uint32_t address) {
+    unsigned lo = 0, hi = o->function_count;
+    while (lo < hi) {
+        unsigned mid = (lo + hi) / 2;
+        if (o->functions[mid].address < address) lo = mid + 1; else hi = mid;
+    }
+    return lo < o->function_count && o->functions[lo].address == address ? &o->functions[lo] : NULL;
+}
+
+static int overlay_present(const psx_overlay *o) {
+    for (unsigned i = 0; i < o->sample_count; i++)
+        if (ram_word(o->samples[2 * i]) != o->samples[2 * i + 1]) return 0;
+    return 1;
+}
+
+const psx_overlay *psx_overlay_loaded(uint32_t address) {
+    for (unsigned i = 0; i < overlay_list_count; i++) {
+        const psx_overlay *o = overlay_list[i];
+        if (address - o->base < o->size && overlay_present(o)) return o;
+    }
+    return NULL;
+}
+
+static psx_func overlay_lookup(uint32_t address, uint32_t pc) {
+    for (unsigned i = 0; i < overlay_list_count; i++) {
+        const psx_overlay *o = overlay_list[i];
+        if (address - o->base >= o->size) continue;
+        const psx_overlay_function *f = overlay_function(o, address);
+        if (!f || ram_word(address) != f->first_word || !overlay_present(o)) continue;
+        unsigned r = 0;
+        while (r < overlay_regions && overlay_region[r] != o->base) r++;
+        if (r == overlay_regions && r < sizeof overlay_region / sizeof overlay_region[0]) {
+            overlay_region[r] = o->base;
+            overlay_in_use[r] = NULL;
+            overlay_regions++;
+        }
+        if (r < overlay_regions && overlay_in_use[r] != o) {
+            overlay_in_use[r] = o;
+            psx_trace_event(pc, "overlay %s in use at %08x", o->name, o->base);
+        }
+        return f->func;
+    }
+    return NULL;
+}
+
 void psx_call(psx_cpu *c, uint32_t target, uint32_t pc) {
     c->pc = pc;
     /* KUSEG, KSEG0 and KSEG1 name the same code; functions are registered at their KSEG0 address. */
@@ -252,6 +322,10 @@ void psx_call(psx_cpu *c, uint32_t target, uint32_t pc) {
     if (!s) s = find_slot(physical, 0);
     if (s && s->native) { s->native(c, target, pc); return; }
     if (s && s->func) { s->func(c); return; }
+    if (physical < 0x00800000u) {
+        psx_func f = overlay_lookup(0x80000000u | (physical & (PSX_RAM_SIZE - 1)), pc);
+        if (f) { f(c); return; }
+    }
     psx_stop(PSX_STOP_ERROR, pc, "call to %08x, where no function is known (from %08x)", target, pc);
 }
 

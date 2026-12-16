@@ -40,6 +40,8 @@ uint32_t psx_function_owner(uint32_t address);   /* nearest registered function 
 /* A native function that answers calls to `address` (BIOS vectors, game overrides). */
 typedef void (*psx_native)(psx_cpu *c, uint32_t address, uint32_t pc);
 void psx_register_native(uint32_t address, psx_native native);
+void psx_register_overlays(const psx_overlay *const *overlays, unsigned count);
+const psx_overlay *psx_overlay_loaded(uint32_t address);   /* the overlay whose code is at `address` now */
 
 /* ---- memory and devices ------------------------------------------------------------------------- */
 void psx_memory_reset(void);
