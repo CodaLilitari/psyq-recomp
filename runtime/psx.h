@@ -651,6 +651,17 @@ void psx_libgte_mul_matrix_into_third(psx_cpu *c, uint32_t pc);
  * stores the recombined long results at out, which is also the answer. */
 void psx_libgte_apply_matrix_long(psx_cpu *c, uint32_t pc);
 
+/* The packed sine/cosine table libgte's rotation builder reads: the word at
+ * |angle| masked to 12 bits holds sine low, cosine high. */
+typedef struct psx_libgte_trig_layout {
+    uint32_t trig_table;  /* packed sine/cosine words */
+} psx_libgte_trig_layout;
+
+/* libgte's rotation-matrix builder (angles, matrix): three halfword angles
+ * at angles become the nine halfword elements at matrix, through the
+ * layout's table; it answers matrix. */
+void psx_libgte_rot_matrix(psx_cpu *c, uint32_t pc, const psx_libgte_trig_layout *layout);
+
 /* libgte's one-vertex rotate, translate and perspective (vector, sxy, ir0,
  * flag): the packed short vector runs through RTPS; the new screen point,
  * interpolation factor and GTE flags land at the three outputs, and the
