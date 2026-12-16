@@ -26,7 +26,7 @@ BASE = 0x80010000
 DATA = 0x80100000          # RAM window compared after each run; k1 points into it
 WINDOW = 0x200
 RUNTIME = ["cpu.c", "memory.c", "bios.c", "gte.c", "time.c", "irq.c", "timers.c", "gpu.c", "dma.c", "cdrom.c", "spu.c",
-           "sio0.c"]
+           "sio0.c", "fiber.c"]
 STOP_EXIT, STOP_ERROR = 5, 4
 
 START_REGS = [0] * 32

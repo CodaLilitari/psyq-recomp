@@ -2,7 +2,7 @@
 
 A clean-room toolkit for native PC ports of PlayStation games built with Sony's PSY-Q libraries. The plan: translate the game's own MIPS R3000A code into C ahead of time, and stop the PlayStation at the library boundary. Calls into libgpu, libgte, libcd, libspu, libpad, libetc and the rest land in native code. Models of the console's chips exist only as the baseline those replacements are checked against, and are switched off as each family is replaced. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp) and works the same way.
 
-**Status, 15 December 2026.** The disc reader, the survey tool, the recompiler (overlays included), the runtime core and the first device models of the baseline are written and tested. The first game's executable and its overlays recompile to C and run headless on virtual time, with interrupts taken through the BIOS's exception path. The game reads its files from the user's disc image, reads its pad, finds no memory card, streams its three opening movies and enters its game loop. There it stops at its own process scheduler, which switches stacks and needs host fibers, the next piece of work. Nothing is drawn or heard yet, and no library is replaced yet. [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
+**Status, 16 December 2026.** The disc reader, the survey tool, the recompiler (overlays included), the runtime core and the first device models of the baseline are written and tested. The first game's executable and its overlays recompile to C and run headless on virtual time, with interrupts taken through the BIOS's exception path. The game reads its files from the user's disc image, reads its pad, finds no memory card, streams its three opening movies and enters its game loop. There it stops at its own process scheduler. The host fibers such a scheduler needs are written (`runtime/fiber.c`, with a stop raised on a fiber leaving the run from the main fiber); the game's own scheduler overrides in OpenMKSF are next. Nothing is drawn or heard yet, and no library is replaced yet. [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
 
 **First project** · [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF), a native PC port of *Mortal Kombat: Special Forces* (PlayStation, USA). It uses this toolkit as a submodule.
 
@@ -57,6 +57,7 @@ This repository never contains disc images, files from discs, BIOS images, recom
 - **Andrei Kiralv**: project lead
 - **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt handling, the first device models, tests, documentation
 - **Vespera** (Gemini in Antigravity, by Google DeepMind): Windows build check and fixes
+- **Muse Code** (muse-wonder-full-1.0, by Meta): host fibers, a stop raised on a fiber leaving the run from the main one, tests
 
 ## License
 

@@ -11,6 +11,7 @@
 
 FILE *psx_trace;
 psx_run psx_last_run;
+int psx_stop_pending;
 
 static jmp_buf stop_jump;
 static int running;
@@ -167,11 +168,25 @@ void psx_stop(psx_stop_kind kind, uint32_t pc, const char *fmt, ...) {
         fprintf(stderr, "psx_stop outside a run: %s\n", psx_last_run.message);
         abort();
     }
+    if (psx_fiber_current() != psx_fiber_main()) {
+        /* No longjmp across stacks: hand the recorded stop to the main fiber, whose
+         * psx_fiber_switch leaves the run through psx_stop_leave. */
+        psx_stop_pending = 1;
+        psx_fiber_switch(psx_fiber_main());
+        fprintf(stderr, "psx_stop: a stopped fiber was resumed\n");
+        abort();
+    }
+    longjmp(stop_jump, 1);
+}
+
+void psx_stop_leave(void) {
+    if (!running) abort();
     longjmp(stop_jump, 1);
 }
 
 psx_stop_kind psx_run_from(psx_cpu *c, uint32_t entry) {
     memset(&psx_last_run, 0, sizeof psx_last_run);
+    psx_stop_pending = 0;
     running = 1;
     if (setjmp(stop_jump) == 0) {
         psx_call(c, entry, 0);
@@ -181,6 +196,7 @@ psx_stop_kind psx_run_from(psx_cpu *c, uint32_t entry) {
         psx_trace_event(entry, "STOP (%s): %s", psx_stop_name(PSX_STOP_EXIT), psx_last_run.message);
     }
     running = 0;
+    psx_stop_pending = 0;
     psx_trace_flush();
     return psx_last_run.stop;
 }

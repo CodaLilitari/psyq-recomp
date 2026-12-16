@@ -25,6 +25,22 @@ typedef enum {
 PSX_NORETURN void psx_stop(psx_stop_kind kind, uint32_t pc, const char *fmt, ...);
 const char *psx_stop_name(psx_stop_kind kind);
 
+/* ---- fibers: host stacks for games that switch stacks (architecture.md, section 1) ----------------
+ * A game's own cooperative threads get one host fiber each; native overrides of its switch
+ * functions switch fibers. Switching is cooperative only, so a run stays deterministic. */
+typedef struct psx_fiber psx_fiber;
+typedef void (*psx_fiber_entry)(void *arg);
+psx_fiber *psx_fiber_create(psx_fiber_entry entry, void *arg);   /* a few hundred KB of host stack */
+void psx_fiber_destroy(psx_fiber *fiber);                        /* never the main or current fiber */
+void psx_fiber_switch(psx_fiber *to);                            /* resumes here when switched back */
+psx_fiber *psx_fiber_current(void);
+psx_fiber *psx_fiber_main(void);                                 /* the thread psx_run_from runs on */
+int psx_fiber_finished(const psx_fiber *fiber);                  /* its entry has returned */
+/* psx_stop inside a fiber records the stop, sets this and switches to the main fiber; the switch
+ * back to the main fiber then leaves the run through psx_stop_leave (cpu.c). */
+extern int psx_stop_pending;
+PSX_NORETURN void psx_stop_leave(void);
+
 /* ---- logging ------------------------------------------------------------------------------------ */
 extern FILE *psx_trace;              /* every BIOS call and register access, repeats folded; may be NULL */
 extern int psx_trace_reads;          /* also write register reads to the trace (they still count as progress) */

@@ -17,7 +17,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 
-from asm import A0, A1, RA, S0, SP, T0, T1, T2, T9, V0, V1, ZERO, Asm  # noqa: E402
+from asm import A0, A1, A2, A3, RA, S0, S2, SP, T0, T1, T2, T3, T9, V0, V1, ZERO, Asm  # noqa: E402
 from recomp.mips import analysis, emit  # noqa: E402
 from cc import CC, EXE, EXTRA_FLAGS  # noqa: E402
 from test_emit import RUNTIME  # noqa: E402
@@ -49,11 +49,15 @@ class Runtime(unittest.TestCase):
             cls.objects.append(obj)
 
     def run_program(self, a: Asm, entry: str, name: str, env: dict | None = None,
-                    overlays: list[tuple[str, Asm, list[str]]] | None = None) -> tuple[int, list[int], bytes]:
+                    overlays: list[tuple[str, Asm, list[str]]] | None = None,
+                    overrides: dict[str, str] | None = None,
+                    roots: list[str] | None = None) -> tuple[int, list[int], bytes]:
         code = a.assemble()
         image = analysis.Image(BASE, code)
-        program = analysis.analyse(image, {a.labels[entry]}, use_pointers=False)
-        files = emit.emit_program(program, emit.Options(), per_file=1000)
+        starts = {a.labels[entry]} | {a.labels[r] for r in roots or []} | {a.labels[k] for k in overrides or {}}
+        program = analysis.analyse(image, starts, use_pointers=False)
+        options = emit.Options(overrides={a.labels[k]: v for k, v in (overrides or {}).items()})
+        files = emit.emit_program(program, options, per_file=1000)
         for ov_name, ov, ov_entries in overlays or []:
             ov_image = analysis.Image(ov.base, ov.assemble())
             ov_program = analysis.analyse(ov_image, {ov.labels[e] for e in ov_entries}, use_pointers=False)
@@ -260,6 +264,88 @@ class Runtime(unittest.TestCase):
         self.assertEqual([word(0), word(4), word(8)], [0x1111, 0x2222, 0x1111])
         self.assertEqual(word(0x20), 3)                               # each call went back into the main program
         self.assertIn("overlay part_b.ovr in use at 80180000", self.last_trace)
+
+    def fiber_program(self, procs: list[tuple[str, int, int, int]]) -> Asm:
+        """main hands the process entries (a0..a3, zero-terminated) to the harness's native dispatcher.
+        Each process appends its letter to a shared log three times, sleeping between turns, and leaves
+        its counter and a magic it held in s2 across every sleep in its two words of the window."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        for reg, (label, *_rest) in zip((A0, A1, A2, A3), procs):
+            a.la(reg, label)
+        for reg in (A0, A1, A2, A3)[len(procs):]:
+            a.move(reg, ZERO)
+        a.jal("dispatch"); a.nop()
+        a.li(T0, DATA); a.addiu(T1, ZERO, 1); a.sw(T1, 0x1C, T0)      # main carried on after them
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        for label, letter, slot, magic in procs:
+            a.label(label)
+            a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+            a.addiu(S0, ZERO, 0)
+            a.li(S2, magic)
+            a.label(label + "_loop")
+            a.li(T0, DATA); a.lw(T1, 0x10, T0); a.nop()               # the shared log cursor
+            a.li(T2, DATA + 0x20); a.addu(T2, T2, T1)
+            a.addiu(T3, ZERO, letter); a.sb(T3, 0, T2)
+            a.addiu(T1, T1, 1); a.sw(T1, 0x10, T0)
+            a.addiu(S0, S0, 1)
+            a.sltiu(T1, S0, 3); a.beq(T1, ZERO, label + "_done"); a.nop()
+            a.jal("sleep"); a.nop()
+            a.j(label + "_loop"); a.nop()
+            a.label(label + "_done")
+            a.li(T0, DATA); a.sw(S0, slot, T0); a.sw(S2, slot + 8, T0)
+            a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("dispatch"); a.jr(RA); a.nop()                        # native (tests/harness.c)
+        a.label("sleep"); a.jr(RA); a.nop()                           # native
+        return a
+
+    def test_processes_take_turns_on_host_fibers(self):
+        """Two guest processes on host fibers, switched by native overrides, in strict turn order."""
+        procs = [("proc_a", ord("A"), 0x00, 0xA5A5A5A5), ("proc_b", ord("B"), 0x04, 0xB5B5B5B5)]
+        a = self.fiber_program(procs)
+        stop, _, ram = self.run_program(
+            a, "main", "fibers", roots=[p[0] for p in procs],
+            overrides={"dispatch": "harness_fiber_dispatch", "sleep": "harness_fiber_yield"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-3000:])   # the program returned
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")       # noqa: E731
+        self.assertEqual(bytes(ram[0x20:0x26]), b"ABABAB")            # turns strictly alternate
+        self.assertEqual(word(0x10), 6)                               # the log cursor
+        self.assertEqual([word(0x00), word(0x04)], [3, 3])            # each ran its loop out
+        self.assertEqual([word(0x08), word(0x0C)], [0xA5A5A5A5, 0xB5B5B5B5])   # s2 survived every switch
+        self.assertEqual(word(0x1C), 1)                               # main resumed after the dispatcher
+
+    def test_a_stop_inside_a_fiber_ends_the_run(self):
+        """psx_stop on a process fiber: the run ends from the main fiber, with that stop, not a crash."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.la(A0, "good"); a.la(A1, "bad"); a.move(A2, ZERO); a.move(A3, ZERO)
+        a.jal("dispatch"); a.nop()
+        a.li(T0, DATA); a.addiu(T1, ZERO, 1); a.sw(T1, 0x1C, T0)      # never reached
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("good")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(T0, DATA); a.lw(T1, 0x10, T0); a.nop()
+        a.li(T2, DATA + 0x20); a.addu(T2, T2, T1)
+        a.addiu(T3, ZERO, ord("A")); a.sb(T3, 0, T2)
+        a.addiu(T1, T1, 1); a.sw(T1, 0x10, T0)
+        a.jal("sleep"); a.nop()                                       # hands over to "bad"
+        a.li(T0, DATA); a.addiu(T3, ZERO, ord("C")); a.sb(T3, 0x21, T0)   # never reached
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("bad")
+        a.brk()                                                       # an error stop, inside the fiber
+        a.jr(RA); a.nop()
+        a.label("dispatch"); a.jr(RA); a.nop()
+        a.label("sleep"); a.jr(RA); a.nop()
+        stop, _, ram = self.run_program(
+            a, "main", "fiber-stop", roots=["good", "bad"],
+            overrides={"dispatch": "harness_fiber_dispatch", "sleep": "harness_fiber_yield"})
+        self.assertEqual(stop, 4, self.last_stderr + self.last_trace[-3000:])   # PSX_STOP_ERROR
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")       # noqa: E731
+        self.assertEqual(bytes(ram[0x20:0x22]), b"A\0")               # good ran once, and never resumed
+        self.assertEqual(word(0x10), 1)
+        self.assertEqual(word(0x1C), 0)                               # main never carried on
 
 
 if __name__ == "__main__":

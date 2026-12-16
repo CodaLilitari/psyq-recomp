@@ -17,6 +17,86 @@ extern const unsigned recomp_function_count;
 extern const psx_overlay *const recomp_overlays[];
 extern const unsigned recomp_overlay_count;
 
+/* ---- the fiber tests' little kernel (tests/test_runtime.py) --------------------------------------
+ * Guest code calls the natives below through emitter overrides, as a game with its own process
+ * kernel does through its config. The dispatcher runs each guest process on its own psx_fiber,
+ * round-robin; the guest "sleep" yields back to it. The one psx_cpu is swapped whole at each
+ * switch, the way a real kernel's register save and restore appears to the runtime; virtual time
+ * only ever moves forward. */
+enum { FIBER_MAX_PROCS = 4, FIBER_MAIN = -1 };
+typedef struct fiber_proc {
+    psx_fiber *fiber;
+    psx_cpu saved;
+    uint32_t entry;
+    int done;
+} fiber_proc;
+
+static fiber_proc fiber_procs[FIBER_MAX_PROCS];
+static psx_cpu fiber_main_saved;
+static psx_cpu *fiber_cpu;
+static int fiber_current = FIBER_MAIN;   /* a process index, or FIBER_MAIN in the dispatcher */
+static uint64_t fiber_cycles;        /* the highest virtual time any process has reached */
+
+static void fiber_save(fiber_proc *proc) {
+    proc->saved = *fiber_cpu;
+    if (fiber_cpu->cycles > fiber_cycles) fiber_cycles = fiber_cpu->cycles;
+}
+
+static void fiber_load(const fiber_proc *proc) {
+    *fiber_cpu = proc->saved;
+    if (fiber_cpu->cycles < fiber_cycles) fiber_cpu->cycles = fiber_cycles;
+}
+
+static void fiber_proc_entry(void *arg) {
+    fiber_proc *proc = arg;
+    psx_call(fiber_cpu, proc->entry, 0);
+    fiber_save(proc);
+    proc->done = 1;
+    *fiber_cpu = fiber_main_saved;   /* the dispatcher resumes with its own registers */
+    if (fiber_cpu->cycles < fiber_cycles) fiber_cpu->cycles = fiber_cycles;
+    fiber_current = FIBER_MAIN;
+}
+
+void harness_fiber_yield(psx_cpu *c) {
+    if (fiber_current == FIBER_MAIN) return;   /* a sleep outside a process does nothing */
+    fiber_save(&fiber_procs[fiber_current]);
+    *c = fiber_main_saved;
+    if (c->cycles < fiber_cycles) c->cycles = fiber_cycles;
+    fiber_current = FIBER_MAIN;
+    psx_fiber_switch(psx_fiber_main());
+    /* resumed by the dispatcher, which has loaded this process's saved cpu back */
+}
+
+void harness_fiber_dispatch(psx_cpu *c) {
+    fiber_cpu = c;
+    fiber_main_saved = *c;
+    fiber_cycles = c->cycles;
+    unsigned count = 0;
+    for (unsigned i = 0; i < FIBER_MAX_PROCS && c->r[4 + i]; i++) {
+        fiber_proc *proc = &fiber_procs[count++];
+        proc->entry = c->r[4 + i];
+        proc->saved = *c;
+        proc->saved.r[29] = proc->saved.r[30] = 0x801FE000u - i * 0x1000u;   /* its own guest stack */
+        proc->saved.r[31] = 0;
+        proc->done = 0;
+        proc->fiber = psx_fiber_create(fiber_proc_entry, proc);
+    }
+    int remaining = (int)count;
+    while (remaining > 0) {
+        for (unsigned i = 0; i < count; i++) {
+            fiber_proc *proc = &fiber_procs[i];
+            if (proc->done) continue;
+            fiber_main_saved = *c;
+            fiber_load(proc);
+            fiber_current = (int)i;
+            psx_fiber_switch(proc->fiber);
+            if (proc->done) remaining--;
+        }
+    }
+    for (unsigned i = 0; i < count; i++) psx_fiber_destroy(fiber_procs[i].fiber);
+    fiber_current = FIBER_MAIN;
+}
+
 int main(int argc, char **argv) {
     if (argc < 7) return 2;
     FILE *f = fopen(argv[1], "rb");
