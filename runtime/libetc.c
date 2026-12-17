@@ -30,6 +30,9 @@ static uint32_t stable_read(psx_cpu *c, uint32_t pc, uint32_t pointer_word) {
 }
 
 static void wait_counter(psx_cpu *c, uint32_t pc, uint32_t counter, uint32_t target) {
+    /* If CPU interrupts are disabled (SR.IEc == 0, e.g. inside EnterCriticalSection),
+     * VBlank cannot advance the counter; return immediately as PSY-Q's timeout does. */
+    if ((c->cop0[12] & 1u) == 0u) return;
     while ((int32_t)psx_lw(c, counter, pc) < (int32_t)target)
         psx_wait_event(c, pc);
 }
