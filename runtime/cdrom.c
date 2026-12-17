@@ -125,6 +125,7 @@ static void read_sector(uint32_t lba) {
 int psx_disc_read_sector(uint32_t lba, uint8_t out[2352]) {
     memset(out, 0, 2352);
     direct_sectors_read++;
+    psx_note_progress();
     if (!disc) {
         if (!warned_no_disc) psx_trace_event(0, "CD-ROM: no disc image given (--disc); sectors read as zeros");
         warned_no_disc = 1;
