@@ -1858,6 +1858,60 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x9C), [0x42, 14, 0xE5, 16])   # attempts 0..14 plus one
         self.assertEqual(got(0xB0)[3], 16)
 
+    def test_native_channel_kick_and_handler(self):
+        """The channel kick and the interrupt handler body.
+        The kick's poll is satisfied by pointing its third
+        word store at the status byte (0x43 has bit 6). The
+        handler's status stub answers from its own count
+        planted at -6, walking every callback branch before
+        the zero that restores the kept port bits; a second
+        run exits at once."""
+        a = Asm(BASE)
+        self._record_stub(a, "status", 0x60, 0x6C)
+        self._record_stub(a, "cba", 0x74, 0x1D0)
+        self._record_stub(a, "cbb", 0x88, 0x1D4)
+        a.label("kick"); a.jr(RA); a.nop()                  # natives (tests/harness.c)
+        a.label("handler"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x190
+        for i, off in enumerate((0x140, 0x144, 0x140, 0x148, 0x14C, 0x150, 0x154, 0x158)):
+            a.li(T1, DATA + off); a.sw(T1, 0x100 + 4 * i, S0)
+        a.li(T1, 0x2000); a.sw(T1, 0x14C, S0)
+        a.li(A0, 0xAAAA0001); a.li(A1, 0x55); a.jal("kick"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        for off in (0x140, 0x144, 0x148, 0x14C, 0x150, 0x154, 0x158):
+            a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(T1, a.labels["status"]); a.sw(T1, 0x40, S0)
+        a.li(T1, a.labels["cba"]); a.sw(T1, 0x144, S0)
+        a.li(T1, a.labels["cbb"]); a.sw(T1, 0x148, S0)
+        a.li(T1, DATA + 0x15C); a.sw(T1, 0x100, S0)         # the port pointer
+        a.li(T1, 0xFE); a.sb(T1, 0x15C, S0)                 # kept bits: 2
+        a.li(T1, 0xB0); a.sb(T1, 0x140, S0)                 # state bytes
+        a.li(T1, 0xA1); a.sb(T1, 0x141, S0)
+        a.li(T1, -6); a.sw(T1, 0x6C, S0)                    # status: -5..0
+        a.li(V0, DATA + 0x15C); a.jal("handler"); a.nop()
+        a.li(T1, -1); a.sw(T1, 0x6C, S0)                    # status: 0 at once
+        a.li(V0, DATA + 0x15C); a.jal("handler"); a.nop()
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "kickhandler",
+            overrides={"kick": "harness_cd_channel_kick", "handler": "harness_cd_handler_body"},
+            roots=["status", "cba", "cbb"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        byte = lambda o: ram[o]  # noqa: E731
+        self.assertEqual(word(0x190), 0)
+        self.assertEqual([word(0x194 + 4 * i) for i in range(7)],
+                         [0x21020843, 0x80, 0x1325, 0xA000,
+                          0xAAAA0001, 0x10055, 0x11400100])
+        self.assertEqual(byte(0x15C), 2)                    # kept bits restored
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60)[2:], [0xE1, 0])          # count cell walked to 0
+        self.assertEqual(got(0x74), [0xA1, 0xAAAA, 0xE2, 4])
+        self.assertEqual(got(0x88), [0xB0, 0xBBBB, 0xE3, 3])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

@@ -1287,6 +1287,37 @@ typedef struct psx_libcd_portcycle_layout {
  * and store 0x1325 through the fourth pointer. */
 void psx_libcd_port_cycle(psx_cpu *c, uint32_t pc, const psx_libcd_portcycle_layout *layout);
 
+/* Eight words holding port and channel-register addresses,
+ * in write order (the first is also the polled status). */
+typedef struct psx_libcd_kick_layout {
+    uint32_t words[8];
+} psx_libcd_kick_layout;
+
+/* Program the channel through the eight pointers: port
+ * index 0, 0x80 to the second, 0x21020843 to the third,
+ * 0x1325 to the fourth, bit 15 set in the fifth, a0 in the
+ * sixth, a1 with bit 16 in the seventh; poll status bit 6
+ * through the first; kick 0x11400100 through the eighth,
+ * sink its read-back on the stack and answer 0. */
+void psx_libcd_channel_kick(psx_cpu *c, uint32_t pc, const psx_libcd_kick_layout *layout);
+
+/* The interrupt handler body's parts: the port pointer word,
+ * a two-byte state, the status callee, and two callback words
+ * with their second arguments, the calls with return
+ * addresses. */
+typedef struct psx_libcd_handler_layout {
+    uint32_t port0_word, state, status_fn, status_ret,
+        cb_a_word, cb_a_arg2, cb_a_ret, cb_b_word, cb_b_arg2, cb_b_ret;
+} psx_libcd_handler_layout;
+
+/* Keep the port byte's low two bits from the pointer in v0.
+ * Loop on the status callee: a zero answer restores the kept
+ * bits to the port and returns; bit 2 runs callback A on
+ * (state byte 1, its second argument) when set; bit 1 runs
+ * callback B on (state byte 0, its second) when set, and
+ * loops either way. */
+void psx_libcd_handler_body(psx_cpu *c, uint32_t pc, const psx_libcd_handler_layout *layout);
+
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {
     uint32_t state;              /* the streaming state words */

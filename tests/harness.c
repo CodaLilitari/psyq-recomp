@@ -652,6 +652,26 @@ void harness_etc_buffer_retry(psx_cpu *c) {
     layout.ret_d = 0xE6u;
     psx_libetc_buffer_retry(c, 0, &layout);
 }
+void harness_cd_channel_kick(psx_cpu *c) {
+    static const psx_libcd_kick_layout layout = {{
+        0x80100100u, 0x80100104u, 0x80100108u, 0x8010010Cu,
+        0x80100110u, 0x80100114u, 0x80100118u, 0x8010011Cu}};
+    psx_libcd_channel_kick(c, 0, &layout);
+}
+void harness_cd_handler_body(psx_cpu *c) {
+    psx_libcd_handler_layout layout;
+    layout.port0_word = 0x80100100u;
+    layout.state = 0x80100140u;
+    layout.status_fn = psx_lw(c, 0x80100040u, 0);
+    layout.status_ret = 0xE1u;
+    layout.cb_a_word = 0x80100144u;
+    layout.cb_a_arg2 = 0xAAAAu;
+    layout.cb_a_ret = 0xE2u;
+    layout.cb_b_word = 0x80100148u;
+    layout.cb_b_arg2 = 0xBBBBu;
+    layout.cb_b_ret = 0xE3u;
+    psx_libcd_handler_body(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);
