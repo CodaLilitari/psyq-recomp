@@ -5,6 +5,7 @@ Programs are assembled here, recompiled, compiled with the runtime and tests/har
 the checks are on what they leave in RAM. Needs a C11 compiler (tests/cc.py).
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -8556,6 +8557,245 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x04), 0x80808080)
         # Slot 1 buffer (DATA+0x30): disconnected FF 00
         self.assertEqual(ram[0x30:0x32], b"\xff\x00")
+
+    @staticmethod
+    def _make_raw_sector(lba: int, user_data: bytes = b"", submode: int = 0x08, coding: int = 0) -> bytes:
+        sec = bytearray(2352)
+        sec[0:12] = b"\x00" + b"\xff" * 10 + b"\x00"
+        total = lba + 150
+        bcd = lambda v: ((v // 10) << 4) | (v % 10)  # noqa: E731
+        sec[12] = bcd(total // 4500)
+        sec[13] = bcd((total // 75) % 60)
+        sec[14] = bcd(total % 75)
+        sec[15] = 2  # Mode 2
+        # XA subheader (2 copies of 4 bytes at 16..23)
+        sub = bytes([1, 0, submode, coding])
+        sec[16:20] = sub
+        sec[20:24] = sub
+        sec[24:24 + len(user_data)] = user_data
+        return bytes(sec)
+
+    @staticmethod
+    def _iso_dir_record(name: bytes, lba: int, size: int, is_dir: bool = False) -> bytes:
+        nlen = len(name)
+        rlen = 33 + nlen + (1 if (33 + nlen) % 2 else 0)
+        rec = bytearray(rlen)
+        rec[0] = rlen
+        rec[2:6] = lba.to_bytes(4, "little")
+        rec[6:10] = lba.to_bytes(4, "big")
+        rec[10:14] = size.to_bytes(4, "little")
+        rec[14:18] = size.to_bytes(4, "big")
+        rec[25] = 0x02 if is_dir else 0x00
+        rec[32] = nlen
+        rec[33:33 + nlen] = name
+        return bytes(rec)
+
+    def test_direct_libcd_iso_and_sector_reads_with_cdrom_disabled(self):
+        """Direct-disc libcd handles ISO 9660 search, whole-sector ReadN, GetlocP+Sync, and CdReadFile with cdrom disabled."""
+        disc_path = self.tmp / "direct_iso.bin"
+        sectors = [self._make_raw_sector(i) for i in range(24)]
+        # Primary Volume Descriptor at LBA 16 pointing to root dir at LBA 18
+        pvd = bytearray(2048)
+        pvd[0] = 1
+        pvd[1:6] = b"CD001"
+        root_rec = self._iso_dir_record(b"\x00", 18, 2048, is_dir=True)
+        pvd[156:156 + len(root_rec)] = root_rec
+        sectors[16] = self._make_raw_sector(16, bytes(pvd))
+        # Root dir at LBA 18 containing subdirectory DATA at LBA 19
+        root_dir = self._iso_dir_record(b"\x00", 18, 2048, True) + self._iso_dir_record(b"DATA", 19, 2048, True)
+        sectors[18] = self._make_raw_sector(18, root_dir)
+        # DATA dir at LBA 19 containing HELLO.BIN;1 at LBA 20, size 2500
+        data_dir = self._iso_dir_record(b"\x00", 19, 2048, True) + self._iso_dir_record(b"HELLO.BIN;1", 20, 2500, False)
+        sectors[19] = self._make_raw_sector(19, data_dir)
+        payload0 = b"OPENMKSF_DIRECT_CD_SECTOR0" + bytes(range(256))
+        payload1 = b"SECTOR1_TAIL"
+        sectors[20] = self._make_raw_sector(20, payload0)
+        sectors[21] = self._make_raw_sector(21, payload1)
+        disc_path.write_bytes(b"".join(sectors))
+
+        a = Asm(BASE)
+        stubs = ("cd_init", "cd_search", "cd_pos2int", "cd_ctrl", "cd_ctrlf", "cd_ctrlb",
+                 "cd_sync", "cd_ready", "cd_getsec", "cd_readfile", "cd_readsync")
+        for s in stubs:
+            a.label(s); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        # Write path string "\\DATA\\HELLO.BIN;1\0" at DATA+0x00
+        path_bytes = b"\\DATA\\HELLO.BIN;1\x00"
+        for i, b in enumerate(path_bytes):
+            a.li(T0, b); a.sb(T0, i, S0)
+        # CdInit()
+        a.jal("cd_init"); a.nop()
+        # CdSearchFile(DATA+0x40, DATA+0x00) -> v0
+        a.addiu(A0, S0, 0x40); a.addu(A1, S0, ZERO)
+        a.jal("cd_search"); a.nop(); a.sw(V0, 0x80, S0)
+        # CdPosToInt(DATA+0x40) -> LBA 20
+        a.addiu(A0, S0, 0x40); a.jal("cd_pos2int"); a.nop(); a.sw(V0, 0x84, S0)
+        # CdControlB(CdlSetmode=0x0E, &0xA0, 0)  [2x + whole sector]
+        a.li(T0, 0xA0); a.sb(T0, 0x60, S0)
+        a.li(A0, 0x0E); a.addiu(A1, S0, 0x60); a.li(A2, 0)
+        a.jal("cd_ctrlb"); a.nop()
+        # CdControl(CdlReadN=0x06, DATA+0x40, 0)
+        a.li(A0, 0x06); a.addiu(A1, S0, 0x40); a.li(A2, 0)
+        a.jal("cd_ctrl"); a.nop()
+        # CdReady(0, 0)
+        a.li(A0, 0); a.li(A1, 0); a.jal("cd_ready"); a.nop(); a.sw(V0, 0x88, S0)
+        # CdGetSector(DATA+0x2000, 515)  [12-byte header+subhdr + 2048 bytes]
+        a.li(A0, DATA + 0x2000); a.li(A1, 515); a.jal("cd_getsec"); a.nop()
+        # CdPosToInt(DATA+0x2000) -> LBA 20 from whole-sector header
+        a.li(A0, DATA + 0x2000); a.jal("cd_pos2int"); a.nop(); a.sw(V0, 0x8C, S0)
+        # Copy first 16 bytes of whole-sector payload (DATA+0x200C) into DATA+0x100
+        a.li(T0, DATA + 0x200C)
+        for off in (0, 4, 8, 12):
+            a.lw(T1, off, T0); a.nop(); a.sw(T1, 0x100 + off, S0)
+        # CdControlF(CdlGetlocP=0x11, 0) then CdSync(0, DATA+0x68)
+        a.li(A0, 0x11); a.li(A1, 0); a.jal("cd_ctrlf"); a.nop()
+        a.li(A0, 0); a.addiu(A1, S0, 0x68); a.jal("cd_sync"); a.nop(); a.sw(V0, 0x90, S0)
+        # CdControlB(CdlPause=0x09, 0, 0)
+        a.li(A0, 0x09); a.li(A1, 0); a.li(A2, 0); a.jal("cd_ctrlb"); a.nop()
+        # CdReadFile("\\DATA\\HELLO.BIN;1", DATA+0x3000, 4096) + CdReadSync(0, DATA+0x74)
+        a.addu(A0, S0, ZERO); a.li(A1, DATA + 0x3000); a.li(A2, 4096)
+        a.jal("cd_readfile"); a.nop(); a.sw(V0, 0x94, S0)
+        a.li(A0, 0); a.addiu(A1, S0, 0x74); a.jal("cd_readsync"); a.nop(); a.sw(V0, 0x98, S0)
+        # Copy first 16 bytes of sector 0 (DATA+0x3000) to DATA+0x120 and sector 1 (DATA+0x3800) to DATA+0x140
+        a.li(T0, DATA + 0x3000); a.li(T2, DATA + 0x3800)
+        for off in (0, 4, 8, 12):
+            a.lw(T1, off, T0); a.nop(); a.sw(T1, 0x120 + off, S0)
+            a.lw(T3, off, T2); a.nop(); a.sw(T3, 0x140 + off, S0)
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+
+        overrides = {
+            "cd_init": "harness_cd_direct_init",
+            "cd_search": "harness_cd_direct_search_file",
+            "cd_pos2int": "harness_cd_direct_pos_to_int",
+            "cd_ctrl": "harness_cd_direct_control",
+            "cd_ctrlf": "harness_cd_direct_control_f",
+            "cd_ctrlb": "harness_cd_direct_control_b",
+            "cd_sync": "harness_cd_direct_sync",
+            "cd_ready": "harness_cd_direct_ready",
+            "cd_getsec": "harness_cd_direct_get_sector",
+            "cd_readfile": "harness_cd_direct_read_file",
+            "cd_readsync": "harness_cd_direct_read_sync",
+        }
+        cycles_seen = {}
+        for instant in (0, 1):
+            env = {"HARNESS_DISC": str(disc_path), "HARNESS_DISABLE_DEVICE": "cdrom"}
+            if instant:
+                env["HARNESS_INSTANT_CD"] = "1"
+            stop, _, ram = self.run_program(a, "main", f"direct-cd-iso-{instant}",
+                                            overrides=overrides, env=env)
+            self.assertEqual(stop, 5, self.last_stderr)
+            m = re.search(r"\((\d+) cycles,", self.last_stderr)
+            self.assertIsNotNone(m, self.last_stderr)
+            cycles_seen[instant] = int(m.group(1))
+            word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+            self.assertEqual(word(0x80), DATA + 0x40)      # CdSearchFile returned fp
+            self.assertEqual(word(0x44), 2500)             # fp->size
+            self.assertEqual(word(0x84), 20)               # fp->pos LBA == 20
+            self.assertEqual(word(0x88), 1)                # CdReady == CdlDataReady
+            self.assertEqual(word(0x8C), 20)               # whole-sector header LBA == 20
+            self.assertEqual(ram[0x100:0x110], payload0[:16])
+            self.assertEqual(word(0x90), 2)                # CdSync == CdlComplete
+            self.assertEqual(ram[0x68:0x6D], bytes([1, 1, 0x00, 0x00, 0x21]))  # GetlocP relative LBA 21
+            self.assertEqual(word(0x94), 4096)             # CdReadFile bytes
+            self.assertEqual(word(0x98), 0)                # CdReadSync remaining == 0
+            self.assertEqual(ram[0x74], 2)                 # CdlComplete
+            self.assertEqual(ram[0x120:0x130], payload0[:16])
+            self.assertEqual(ram[0x140:0x14C], payload1)
+        # Instant mode must skip drive latency cleanly
+        self.assertLess(cycles_seen[1] * 10, cycles_seen[0])
+
+    def test_direct_libcd_str_ring_and_xa_with_cdrom_disabled(self):
+        """Direct-disc STR ring assembles multi-sector frames and routes XA-ADPCM audio to SPU with cdrom disabled."""
+        disc_path = self.tmp / "direct_str.bin"
+        sound_path = self.tmp / "direct_str.raw"
+        sectors = [self._make_raw_sector(i) for i in range(26)]
+
+        def make_str_sector(lba: int, sec_idx: int, nsec: int, frame_no: int, fill: int) -> bytes:
+            hdr = bytearray(32)
+            hdr[0:2] = (0x0160).to_bytes(2, "little")
+            hdr[4:6] = sec_idx.to_bytes(2, "little")
+            hdr[6:8] = nsec.to_bytes(2, "little")
+            hdr[8:12] = frame_no.to_bytes(4, "little")
+            hdr[16:18] = (320).to_bytes(2, "little")
+            hdr[18:20] = (240).to_bytes(2, "little")
+            return self._make_raw_sector(lba, bytes(hdr) + bytes([fill]) * 2016)
+
+        # Interleave: video sec 0, XA-ADPCM audio sector (non-zero nibbles), video sec 1
+        sectors[20] = make_str_sector(20, 0, 2, 1, 0x5A)
+        xa_data = bytearray(2324)
+        for g in range(18):
+            base = g * 128
+            # Non-zero shift/filter=0 and alternating +7/-7 nibbles so decoded PCM is clearly non-zero
+            xa_data[base + 16:base + 128] = bytes([0x79] * 112)
+        sectors[21] = self._make_raw_sector(21, bytes(xa_data), submode=0x24, coding=0x01)
+        sectors[22] = make_str_sector(22, 1, 2, 1, 0xA5)
+        disc_path.write_bytes(b"".join(sectors))
+
+        a = Asm(BASE)
+        stubs = ("cd_init", "cd_int2pos", "cd_ctrl", "st_ring", "st_stream",
+                 "st_start", "st_next", "st_free", "st_stop")
+        for s in stubs:
+            a.label(s); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.jal("cd_init"); a.nop()
+        # StSetRing(DATA+0x2000, 8), StSetStream(0, 1, 0xFFFFFFFF, 0, 0)
+        a.li(A0, DATA + 0x2000); a.li(A1, 8); a.jal("st_ring"); a.nop()
+        a.li(A0, 0); a.li(A1, 1); a.li(A2, -1); a.li(A3, 0); a.sw(ZERO, 16, SP)
+        a.jal("st_stream"); a.nop()
+        # CdIntToPos(20, DATA+0x10), CdControl(CdlSetloc=2, DATA+0x10, 0), CdRead2(0x1C0)
+        a.li(A0, 20); a.addiu(A1, S0, 0x10); a.jal("cd_int2pos"); a.nop()
+        a.li(A0, 2); a.addiu(A1, S0, 0x10); a.li(A2, 0); a.jal("cd_ctrl"); a.nop()
+        a.li(A0, 0x1C0); a.jal("st_start"); a.nop()
+        # Poll StGetNext(DATA+0x20, DATA+0x24) until it returns 0
+        a.label("poll")
+        a.addiu(A0, S0, 0x20); a.addiu(A1, S0, 0x24)
+        a.jal("st_next"); a.nop()
+        a.bne(V0, ZERO, "poll"); a.nop()
+        # Copy first byte of chunk 0 and chunk 1 + header fields to DATA+0x40..
+        a.lw(T0, 0x20, S0); a.lw(T1, 0x24, S0); a.nop()
+        a.lbu(T2, 0, T0); a.lbu(T3, 2016, T0); a.nop()
+        a.sw(T2, 0x40, S0); a.sw(T3, 0x44, S0)
+        a.lw(T2, 8, T1); a.lhu(T3, 16, T1); a.lhu(A1, 18, T1); a.nop()
+        a.sw(T2, 0x48, S0); a.sw(T3, 0x4C, S0); a.sw(A1, 0x50, S0)
+        # StFreeRing(addr) -> DATA+0x54, StUnSetRing()
+        a.addu(A0, T0, ZERO); a.jal("st_free"); a.nop(); a.sw(V0, 0x54, S0)
+        a.jal("st_stop"); a.nop()
+        # Spin a short while so the SPU mixes the decoded XA samples into sound_path
+        a.li(T0, 8000)
+        a.label("mix_wait")
+        a.addiu(T0, T0, -1); a.bne(T0, ZERO, "mix_wait"); a.nop()
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+
+        overrides = {
+            "cd_init": "harness_cd_direct_init",
+            "cd_int2pos": "harness_cd_direct_int_to_pos",
+            "cd_ctrl": "harness_cd_direct_control",
+            "st_ring": "harness_cd_direct_st_set_ring",
+            "st_stream": "harness_cd_direct_st_set_stream",
+            "st_start": "harness_cd_direct_stream_start",
+            "st_next": "harness_cd_direct_st_get_next",
+            "st_free": "harness_cd_direct_st_free_ring",
+            "st_stop": "harness_cd_direct_stream_stop",
+        }
+        stop, _, ram = self.run_program(
+            a, "main", "direct-cd-str", overrides=overrides,
+            env={"HARNESS_DISC": str(disc_path), "HARNESS_SOUND": str(sound_path),
+                 "HARNESS_DISABLE_DEVICE": "cdrom"},
+        )
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0x40), 0x5A)   # chunk 0 byte
+        self.assertEqual(word(0x44), 0xA5)   # chunk 1 byte
+        self.assertEqual(word(0x48), 1)      # frameCount
+        self.assertEqual(word(0x4C), 320)    # width
+        self.assertEqual(word(0x50), 240)    # height
+        self.assertEqual(word(0x54), 0)      # StFreeRing ok
+        pcm = sound_path.read_bytes()
+        self.assertTrue(any(b != 0 for b in pcm), "expected non-zero XA audio mixed by SPU")
 
 
 if __name__ == "__main__":

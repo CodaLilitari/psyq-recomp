@@ -94,6 +94,7 @@ void psx_events(psx_cpu *c, uint32_t pc) {
         case PSX_EVENT_CDROM: psx_cdrom_event(c, when); break;
         case PSX_EVENT_SIO0: psx_sio0_event(c, when); break;
         case PSX_EVENT_SPU: psx_spu_event(c, when); break;
+        case PSX_EVENT_LIBCD: psx_libcd_direct_event(c, when); break;
         case PSX_EVENT_CHECK:
             at[PSX_EVENT_CHECK] = c->cycles + CHECK_QUANTUM;
             check(c, pc);

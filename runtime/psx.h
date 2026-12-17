@@ -2729,6 +2729,31 @@ void psx_libpad_set_act_align(psx_cpu *c, uint32_t pc);
 void psx_libpad_set_main_mode(psx_cpu *c, uint32_t pc);
 void psx_libpad_info_mode(psx_cpu *c, uint32_t pc);
 
+/* ---- native direct-disc libcd replacement (runtime/libcd_direct.c; bypasses CD-ROM & DMA3) ---- */
+void psx_libcd_direct_init(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_int_to_pos(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_pos_to_int(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_mix(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_sync_callback(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_data_callback(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_control(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_control_f(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_control_b(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_sync(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_ready(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_get_sector(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_data_sync(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_search_file(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_read_file(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_read_sync(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_st_set_ring(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_st_set_stream(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_stream_start(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_stream_stop(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_st_get_next(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_st_free_ring(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_st_cd_interrupt(psx_cpu *c, uint32_t pc);
+
 /* At every backward branch: run what is due (device events, interrupts, the wait detectors). */
 #define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY((c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
 

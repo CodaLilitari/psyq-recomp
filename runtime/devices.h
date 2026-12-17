@@ -23,7 +23,7 @@ enum {
 /* ---- the scheduler -------------------------------------------------------------------------- */
 typedef enum {
     PSX_EVENT_VBLANK, PSX_EVENT_TIMER0, PSX_EVENT_TIMER1, PSX_EVENT_TIMER2, PSX_EVENT_CDROM, PSX_EVENT_SIO0,
-    PSX_EVENT_SPU, PSX_EVENT_CHECK, PSX_EVENT_COUNT
+    PSX_EVENT_SPU, PSX_EVENT_LIBCD, PSX_EVENT_CHECK, PSX_EVENT_COUNT
 } psx_event_id;
 
 void psx_schedule(psx_event_id id, uint64_t when);     /* UINT64_MAX cancels */
@@ -97,6 +97,17 @@ void psx_cdrom_event(psx_cpu *c, uint64_t now);
 int psx_cdrom_open(const char *path);                  /* a raw 2352-byte-sector .bin; 0 on success */
 uint32_t psx_cdrom_dma_read(uint8_t *out, uint32_t bytes);   /* DMA3: the data FIFO into RAM */
 void psx_cdrom_report(FILE *out);
+
+/* Host-side raw disc access for direct-disc libcd (no CD-ROM hardware registers or DMA3). */
+int psx_disc_read_sector(uint32_t lba, uint8_t out[2352]);
+uint32_t psx_disc_sector_count(void);
+void psx_disc_decode_xa_sector(const uint8_t raw[2352]);
+void psx_disc_reset_xa(void);
+
+/* Native direct-disc libcd lifecycle hooks (libcd_direct.c). */
+void psx_libcd_direct_reset(void);
+void psx_libcd_direct_event(psx_cpu *c, uint64_t when);
+void psx_libcd_direct_set_instant(int on);
 uint32_t psx_spu_read(psx_cpu *c, uint32_t physical, int size);
 void psx_spu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_spu_reset(void);
@@ -104,6 +115,7 @@ void psx_spu_dma_write(const uint8_t *data, uint32_t bytes);  /* DMA4 into sound
 void psx_spu_dma_read(uint8_t *out, uint32_t bytes);
 void psx_spu_event(psx_cpu *c, uint64_t when);
 void psx_spu_cd_samples(const int16_t *stereo, unsigned pairs, unsigned rate);   /* XA from the CD model */
+void psx_spu_enable_cd_audio(void);                                              /* direct-disc CdInit hook */
 void psx_spu_report(FILE *out);
 extern void (*psx_spu_sink)(const int16_t *stereo, unsigned pairs);             /* 44.1 kHz output, if set */
 uint32_t psx_mdec_read(psx_cpu *c, uint32_t physical, int size);

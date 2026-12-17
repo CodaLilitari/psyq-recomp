@@ -39,6 +39,7 @@ static pending queue[8];
 static unsigned queued;
 static uint64_t next_sector_at = UINT64_MAX;
 static uint64_t commands_seen[32], sectors_read, xa_played;
+static uint64_t direct_sectors_read, direct_xa_played;
 static int32_t xa_old[2], xa_older[2];   /* the XA predictor, per channel; mono uses channel 0 */
 
 static const char *const command_names[0x20] = {
@@ -81,6 +82,7 @@ void psx_cdrom_reset(void) {
     next_sector_at = UINT64_MAX;
     memset(commands_seen, 0, sizeof commands_seen);
     sectors_read = xa_played = 0;
+    direct_sectors_read = direct_xa_played = 0;
     xa_old[0] = xa_old[1] = xa_older[0] = xa_older[1] = 0;
     psx_schedule(PSX_EVENT_CDROM, UINT64_MAX);
 }
@@ -119,15 +121,39 @@ static void read_sector(uint32_t lba) {
     have_sector = 1;
 }
 
+/* Host-side raw sector read for native direct-disc libcd (no CD-ROM hardware registers). */
+int psx_disc_read_sector(uint32_t lba, uint8_t out[2352]) {
+    memset(out, 0, 2352);
+    direct_sectors_read++;
+    if (!disc) {
+        if (!warned_no_disc) psx_trace_event(0, "CD-ROM: no disc image given (--disc); sectors read as zeros");
+        warned_no_disc = 1;
+        return 0;
+    }
+    if (lba >= disc_sectors) return 0;
+    fseek(disc, (long)lba * 2352L, SEEK_SET);
+    if (fread(out, 1, 2352, disc) != 2352) {
+        memset(out, 0, 2352);
+        return 0;
+    }
+    return 1;
+}
+
+uint32_t psx_disc_sector_count(void) { return disc_sectors; }
+
+void psx_disc_reset_xa(void) {
+    xa_old[0] = xa_old[1] = xa_older[0] = xa_older[1] = 0;
+}
+
 /* One XA audio sector to the SPU: 18 sound groups of 128 bytes after the subheader, each a 16-byte
  * header (the blocks' shift/filter bytes at +4..+11) and 28 data words packing the blocks' samples
  * side by side. The predictor is the SPU's with four filters, its state kept per channel across
  * sectors. The emphasis bit is ignored, and the SPU resamples to 44.1 kHz. */
-static void decode_xa_sector(void) {
+static void decode_xa_buf(const uint8_t raw[2352], uint64_t *counter) {
     static int16_t out[4032 * 2];                              /* mono 4-bit is the largest sector */
     static const int f0[4] = {0, 60, 115, 98}, f1[4] = {0, 0, -52, -55};
-    const uint8_t *src = sector + 24;
-    uint8_t coding = sector[19];
+    const uint8_t *src = raw + 24;
+    uint8_t coding = raw[19];
     int stereo = coding & 1, eight_bit = (coding >> 4) & 1;
     unsigned rate = (coding >> 2) & 1 ? 18900 : 37800;
     int units = eight_bit ? 4 : 8;
@@ -165,8 +191,12 @@ static void decode_xa_sector(void) {
         }
     }
     psx_spu_cd_samples(out, pairs, rate);
-    xa_played++;
+    (*counter)++;
 }
+
+static void decode_xa_sector(void) { decode_xa_buf(sector, &xa_played); }
+
+void psx_disc_decode_xa_sector(const uint8_t raw[2352]) { decode_xa_buf(raw, &direct_xa_played); }
 
 static void command(psx_cpu *c, uint8_t cmd) {
     uint64_t now = c->cycles;
@@ -394,9 +424,17 @@ void psx_cdrom_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {
 }
 
 void psx_cdrom_report(FILE *out) {
+    if (direct_sectors_read && !sectors_read) {
+        fprintf(out, "CD-ROM: %llu sectors read, %llu XA audio sectors played (direct disc)\n",
+                (unsigned long long)direct_sectors_read, (unsigned long long)direct_xa_played);
+        return;
+    }
     fprintf(out, "CD-ROM: %llu sectors read, %llu XA audio sectors played; commands:", (unsigned long long)sectors_read,
             (unsigned long long)xa_played);
     for (int i = 0; i < 32; i++)
         if (commands_seen[i]) fprintf(out, " %s %llu", command_names[i], (unsigned long long)commands_seen[i]);
+    if (direct_sectors_read)
+        fprintf(out, " (+ %llu direct sectors, %llu direct XA)",
+                (unsigned long long)direct_sectors_read, (unsigned long long)direct_xa_played);
     fprintf(out, "\n");
 }

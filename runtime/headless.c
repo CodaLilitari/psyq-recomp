@@ -145,7 +145,7 @@ static void sound_finish(void) {                 /* RIFF header, filled in once 
 static int usage(void) {
     fprintf(stderr, "usage: headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] "
                     "[--report FILE] [--frame FILE.ppm] [--sound FILE.wav] [--ram FILE.bin] [--watch FILE:ADDR[,ADDR...]] [--card FILE.mcd] [--card2 FILE.mcd] "
-                    "[--disable-device NAMES] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
+                    "[--disable-device NAMES] [--instant-cd] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
     return 2;
 }
 
@@ -177,6 +177,7 @@ int main(int argc, char **argv) {
             }
             psx_device_disable(mask);
         }
+        else if (!strcmp(argv[i], "--instant-cd")) psx_libcd_direct_set_instant(1);
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
         else exe = argv[i];

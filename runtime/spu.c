@@ -321,6 +321,16 @@ void psx_spu_cd_samples(const int16_t *stereo, unsigned pairs, unsigned rate) {
     }
 }
 
+void psx_spu_enable_cd_audio(void) {
+    if (reg_at(0x1F801DB8u) == 0 && reg_at(0x1F801DBAu) == 0) {
+        regs[(0x1F801D80u - 0x1F801C00u) / 2] = 0x3FFFu;
+        regs[(0x1F801D82u - 0x1F801C00u) / 2] = 0x3FFFu;
+    }
+    regs[(0x1F801DB0u - 0x1F801C00u) / 2] = 0x3FFFu;
+    regs[(0x1F801DB2u - 0x1F801C00u) / 2] = 0x3FFFu;
+    regs[(0x1F801DAAu - 0x1F801C00u) / 2] |= 0xC001u;
+}
+
 static void cd_tick(void) {
     cd_phase += cd_step;
     while (cd_phase >= 0x10000) {
