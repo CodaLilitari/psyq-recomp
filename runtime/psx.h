@@ -364,6 +364,33 @@ typedef struct psx_libetc_triple_layout {
  * original a1. */
 void psx_libetc_triple_call(psx_cpu *c, uint32_t pc, const psx_libetc_triple_layout *layout);
 
+/* A state claim's parts: the state block, the busy reporter and
+ * its fixed argument, the claim callee and its fixed argument,
+ * and the claim mark. */
+typedef struct psx_libetc_claim_layout {
+    uint32_t block;
+    uint32_t busy_fn, busy_arg, busy_ret;
+    uint32_t claim_fn, claim_arg, claim_ret, mark;
+} psx_libetc_claim_layout;
+
+/* When the block's first word reads above zero, run the busy
+ * reporter on its argument and answer 0; otherwise mark the
+ * block, clear its next two words, keep a0 at block+12, run
+ * the claim callee on its argument and answer 1. Both calls
+ * take the original a0 in a1. */
+void psx_libetc_claim_state(psx_cpu *c, uint32_t pc, const psx_libetc_claim_layout *layout);
+
+/* A table pointer word and a pair of halfword cells. */
+typedef struct psx_libetc_fields_layout {
+    uint32_t table_word, cells;
+} psx_libetc_fields_layout;
+
+/* By the flag word at a0: copy the halfword at a0+8 to
+ * table+0x184 and the first cell when the word is zero or has
+ * bit 1, and the halfword at a0+10 to table+0x186 and the
+ * second cell when it is zero or has bit 2. Answers 0. */
+void psx_libetc_copy_fields(psx_cpu *c, uint32_t pc, const psx_libetc_fields_layout *layout);
+
 /* Table calls: the callee is the word at table + entry_off, where
  * table is itself the word at table_word. The frame matches the
  * one-call wrappers above. */
@@ -914,6 +941,16 @@ typedef struct psx_libcd_readat_layout {
  * mode 0x80, wait, and answer whether the wait's answer was
  * under 1. */
 void psx_libcd_read_at(psx_cpu *c, uint32_t pc, const psx_libcd_readat_layout *layout);
+
+/* A dispatch counter word, the slot table and the return
+ * address each slot call is given. */
+typedef struct psx_libcd_dispatch_layout {
+    uint32_t counter_word, slots, ret;
+} psx_libcd_dispatch_layout;
+
+/* Bump the counter, then run each nonzero of the eight slot
+ * words in order, with the caller's arguments. */
+void psx_libcd_dispatch8(psx_cpu *c, uint32_t pc, const psx_libcd_dispatch_layout *layout);
 
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {

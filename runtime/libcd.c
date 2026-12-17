@@ -1560,6 +1560,32 @@ void psx_libcd_read_at(psx_cpu *c, uint32_t pc, const psx_libcd_readat_layout *l
     c->r[2] = answer;
 }
 
+void psx_libcd_dispatch8(psx_cpu *c, uint32_t pc, const psx_libcd_dispatch_layout *l) {
+    c->cycles += 20;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    psx_sw(c, l->counter_word, psx_lw(c, l->counter_word, pc) + 1u, pc);
+    for (uint32_t i = 0; i < 8u; i++) {
+        c->cycles += 8;
+        uint32_t fn = psx_lw(c, l->slots + i * 4u, pc);
+        if (fn != 0) {
+            c->cycles += 2;
+            c->r[31] = l->ret;
+            psx_call(c, fn, pc);
+        }
+        c->cycles += 4;
+        if (i + 1u < 8u) PSX_LOOP(c, pc + 0x50u);
+    }
+    c->cycles += 17;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
 void psx_libcd_init_light(psx_cpu *c, uint32_t pc, const psx_libcd_light_layout *l) {
     c->cycles += 16;
     uint32_t sp = chain_frame_open(c, pc);

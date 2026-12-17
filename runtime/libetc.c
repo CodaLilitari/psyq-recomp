@@ -717,6 +717,66 @@ void psx_libetc_triple_call(psx_cpu *c, uint32_t pc, const psx_libetc_triple_lay
     c->r[2] = second_arg;
 }
 
+void psx_libetc_claim_state(psx_cpu *c, uint32_t pc, const psx_libetc_claim_layout *l) {
+    uint32_t arg = c->r[4];
+    c->cycles += 13;
+    uint32_t sp = call_frame_open(c, pc);
+    c->r[5] = arg;
+    uint32_t answer;
+    if ((int32_t)psx_lw(c, l->block, pc) > 0) {
+        c->cycles += 3;
+        c->r[31] = l->busy_ret;
+        c->r[4] = l->busy_arg;
+        psx_call(c, l->busy_fn, pc);
+        c->cycles += 1;
+        answer = 0;
+    } else {
+        c->cycles += 12;
+        c->r[4] = l->claim_arg;
+        psx_sw(c, l->block, l->mark, pc);
+        psx_sw(c, l->block + 4u, 0, pc);
+        psx_sw(c, l->block + 8u, 0, pc);
+        c->r[31] = l->claim_ret;
+        psx_sw(c, l->block + 12u, arg, pc);
+        psx_call(c, l->claim_fn, pc);
+        c->cycles += 2;
+        answer = 1;
+    }
+    c->cycles += 8;
+    call_frame_close(c, pc, sp);
+    c->r[2] = answer;
+}
+
+void psx_libetc_copy_fields(psx_cpu *c, uint32_t pc, const psx_libetc_fields_layout *l) {
+    uint32_t at = c->r[4];
+    c->cycles += 9;
+    uint32_t flags = psx_lw(c, at, pc);
+    int zero = flags < 1u;
+    int first = zero;
+    if (!zero) {
+        c->cycles += 2;
+        first = (flags & 2u) != 0;
+    }
+    if (first) {
+        c->cycles += 22;
+        psx_sh(c, psx_lw(c, l->table_word, pc) + 0x184u, psx_lhu(c, at + 8u, pc), pc);
+        psx_sh(c, l->cells, psx_lhu(c, at + 8u, pc), pc);
+    }
+    c->cycles += 2;
+    int second = zero;
+    if (!zero) {
+        c->cycles += 3;
+        second = (flags & 4u) != 0;
+    }
+    if (second) {
+        c->cycles += 22;
+        psx_sh(c, psx_lw(c, l->table_word, pc) + 0x186u, psx_lhu(c, at + 10u, pc), pc);
+        psx_sh(c, l->cells + 2u, psx_lhu(c, at + 10u, pc), pc);
+    }
+    c->cycles += 2;
+    c->r[2] = 0;
+}
+
 void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *l) {
     c->cycles += 4;
     uint32_t sp = call_frame_open(c, pc);

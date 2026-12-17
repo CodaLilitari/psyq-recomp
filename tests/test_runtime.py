@@ -989,6 +989,69 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0xA0), [9, DATA + 0x180, 0xF3, 2])
         self.assertEqual((word(0x124), word(0x128)), (1, 0))
 
+    def test_native_claim_fields_dispatch(self):
+        """The state claim, the gated field copy and the
+        eight-slot dispatch. The claim marks a free block and
+        reports a busy one; the copy gates each halfword on its
+        flag bit (or a zero flag word); the dispatch bumps its
+        counter and runs the nonzero slots."""
+        a = Asm(BASE)
+        self._record_stub(a, "sA", 0x80, 0x5C)
+        self._record_stub(a, "sB", 0x90, 0x60)
+        a.label("claim"); a.jr(RA); a.nop()                # natives (tests/harness.c)
+        a.label("fields"); a.jr(RA); a.nop()
+        a.label("disp"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        a.li(T1, a.labels["sB"]); a.sw(T1, 0x40, S0)        # busy reporter
+        a.li(T1, a.labels["sA"]); a.sw(T1, 0x50, S0)        # claim callee
+        a.li(A0, 0x77); a.jal("claim"); a.nop()              # block free (0)
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 5); a.sw(T1, 0x170, S0)
+        a.li(A0, 0x88); a.jal("claim"); a.nop()              # block busy
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, DATA + 0x10); a.sw(T1, 0x140, S0)          # the field table base
+        a.li(T1, 0x1111); a.sh(T1, 0x158, S0)
+        a.li(T1, 0x2222); a.sh(T1, 0x15A, S0)
+        for flags in (0, 2, 4, 1):
+            a.li(T1, 0xEE); a.sh(T1, 0x160, S0); a.sh(T1, 0x162, S0)
+            a.li(T1, 0xEE); a.sh(T1, 0x194, S0); a.sh(T1, 0x196, S0)
+            a.li(T1, flags); a.sw(T1, 0x150, S0)
+            a.li(A0, DATA + 0x150); a.jal("fields"); a.nop()
+            a.lhu(T1, 0x160, S0); a.nop(); a.sw(T1, out, S0); out += 4
+            a.lhu(T1, 0x162, S0); a.nop(); a.sw(T1, out, S0); out += 4
+            a.lhu(T1, 0x194, S0); a.nop(); a.sw(T1, out, S0); out += 4
+            a.lhu(T1, 0x196, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(T1, 9); a.sw(T1, 0x148, S0)
+        for i, name in enumerate((None, "sA", None, "sB", None, None, None, "sA")):
+            if name:
+                a.li(T1, a.labels[name]); a.sw(T1, 0x1A0 + 4 * i, S0)
+        a.jal("disp"); a.nop()
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "claimfld",
+            overrides={"claim": "harness_etc_claim_state",
+                       "fields": "harness_etc_copy_fields",
+                       "disp": "harness_cd_dispatch8"},
+            roots=["sA", "sB"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        got = lambda base: [word(base + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual((word(0x100), word(0x104)), (1, 0))          # claimed, then busy
+        self.assertEqual([word(0x170 + 4 * i) for i in range(4)], [5, 0, 0, 0x77])
+        rows = [[word(0x108 + 16 * i + 4 * j) for j in range(4)] for i in range(4)]
+        self.assertEqual(rows, [
+            [0x1111, 0x2222, 0x1111, 0x2222],               # flags 0: both
+            [0x1111, 0xEE, 0x1111, 0xEE],                   # bit 1: first
+            [0xEE, 0x2222, 0xEE, 0x2222],                   # bit 2: second
+            [0xEE, 0xEE, 0xEE, 0xEE],                       # flags 1: neither
+        ])
+        # A: claim once + dispatch twice; B: busy report + dispatch once
+        self.assertEqual((got(0x80)[3], got(0x90)[3], word(0x148)), (3, 2, 10))
+        self.assertEqual(got(0x90)[:2], [DATA + 0x150, 0x88])   # B's dispatch call, args as left
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""
