@@ -2598,3 +2598,66 @@ out:
     c->r[16] = psx_lw(c, sp + 16u, pc);
     c->r[29] += 32u;
 }
+
+/* The mode worker: see the declaration. The shared start of the two
+ * active paths pokes the channel word with 1025 and sets the
+ * 0x0800 bit in the word the extra pointer points at. */
+void psx_libgpu_mode_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_reset_mode_layout *l) {
+    uint32_t arg = c->r[4];
+    c->cycles += 8;
+    c->r[29] -= 24u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[31], pc);
+    c->r[4] = 0;
+    psx_call(c, l->set_mode, pc);
+    c->cycles += 19;
+    psx_sw(c, l->ring_base + 4u, 0, pc);
+    uint32_t out = psx_lw(c, l->ring_base + 4u, pc);
+    psx_sw(c, l->ring_base + 16u, c->r[2], pc);
+    psx_sw(c, l->ring_base, out, pc);
+    uint32_t mode = arg & 7u;
+    if (mode == 1 || mode == 3) {
+        if (mode == 3) c->cycles += 4;
+        c->cycles += 43;
+        psx_sw(c, psx_lw(c, l->ports_base + 16u, pc), 1025, pc);
+        uint32_t extra = psx_lw(c, l->extra_word, pc);
+        psx_sw(c, extra, psx_lw(c, extra, pc) | 0x0800u, pc);
+        psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x02000000u, pc);
+        psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x01000000u, pc);
+    } else if (mode == 0 || mode == 5) {
+        c->cycles += (mode == 0) ? 4 : 6;
+        c->cycles += 36;
+        psx_sw(c, psx_lw(c, l->ports_base + 16u, pc), 1025, pc);
+        uint32_t extra = psx_lw(c, l->extra_word, pc);
+        psx_sw(c, extra, psx_lw(c, extra, pc) | 0x0800u, pc);
+        psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0, pc);
+        c->r[4] = l->mirror_base;
+        c->r[5] = 0;
+        c->r[6] = 256;
+        psx_call(c, l->fill, pc);
+        c->cycles += 5;
+        c->r[4] = l->queue_base;
+        c->r[5] = 0;
+        c->r[6] = 6144;
+        psx_call(c, l->fill, pc);
+        c->cycles += 2;
+    } else {
+        c->cycles += 6;
+    }
+    c->cycles += 8;
+    c->r[4] = psx_lw(c, l->ring_base + 16u, pc);
+    psx_call(c, l->set_mode, pc);
+    c->cycles += 3;
+    if (mode == 0) {
+        c->cycles += 2;
+        c->r[4] = arg;
+        psx_call(c, l->get_mode, pc);
+    } else {
+        c->r[2] = 0;
+    }
+    c->cycles += 12;
+    c->r[31] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}

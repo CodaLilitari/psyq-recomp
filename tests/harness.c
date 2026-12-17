@@ -478,6 +478,18 @@ void harness_gpu_queue_drain(psx_cpu *c) {
     l.sync = psx_lw(c, 0x80100268u, 0);
     psx_libgpu_queue_drain(c, 0, &l);
 }
+void harness_gpu_mode_worker(psx_cpu *c) {
+    psx_libgpu_reset_mode_layout l;
+    l.ring_base = 0x80100270u;
+    l.ports_base = 0x80100294u;
+    l.extra_word = 0x8010026Cu;
+    l.mirror_base = 0x80100400u;
+    l.queue_base = 0x80101000u;
+    l.set_mode = psx_lw(c, 0x80100264u, 0);
+    l.fill = psx_lw(c, 0x80100258u, 0);
+    l.get_mode = psx_lw(c, 0x8010025Cu, 0);
+    psx_libgpu_mode_worker(c, 0, &l);
+}
 void harness_gpu_forward3(psx_cpu *c) {
     psx_libgpu_entry_layout l;
     l.entry = psx_lw(c, 0x80100258u, 0);

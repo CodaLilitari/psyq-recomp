@@ -1052,6 +1052,28 @@ typedef struct psx_libgpu_drain_layout {
  * the backlog. */
 void psx_libgpu_queue_drain(psx_cpu *c, uint32_t pc, const psx_libgpu_drain_layout *layout);
 
+/* The mode worker's data: the ring words (its saved mode at +16),
+ * the port pointers, the extra control pointer word, the two areas
+ * modes 0 and 5 clear, and its entries. */
+typedef struct psx_libgpu_reset_mode_layout {
+    uint32_t ring_base;
+    uint32_t ports_base;
+    uint32_t extra_word;
+    uint32_t mirror_base;
+    uint32_t queue_base;
+    uint32_t set_mode;
+    uint32_t fill;
+    uint32_t get_mode;
+} psx_libgpu_reset_mode_layout;
+
+/* The mode worker (the mode in a0's low three bits): zero the ring,
+ * then by mode — 1 and 3 restart the channel and set the control
+ * bit, 0 and 5 do that minus the restarts and clear the mirror and
+ * queue areas through the fill entry, the rest do nothing — wrapped
+ * in the mode entry as usual. Mode 0 answers the get-mode entry's
+ * answer; the others answer 0. */
+void psx_libgpu_mode_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_reset_mode_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;

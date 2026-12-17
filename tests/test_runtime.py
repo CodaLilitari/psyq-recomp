@@ -2760,6 +2760,74 @@ class Runtime(unittest.TestCase):
         self.assertEqual([(uword(0x80 + 8 * i), uword(0x84 + 8 * i)) for i in range(3)],
                          [(0x111, 0x222), (0x333, 0x444), (0x555, 0x666)])
 
+    def test_native_libgpu_mode_worker(self):
+        """The mode worker over recording stubs: every call zeroes the
+        ring inside the mode wrap. Mode 1 restarts the channel and
+        sets the control bit; mode 0 clears the mirror and queue
+        through the fill stub and answers the get-mode stub's answer;
+        mode 2 touches nothing; mode 5 clears like 0 without the
+        get-mode call."""
+        a = Asm(BASE)
+        a.label("modestub")                                   # logs a0, answers 0x55
+        a.li(T9, DATA); a.lw(T2, 0x2C, T9); a.nop(); a.sll(T3, T2, 2); a.addu(T3, T3, T9)
+        a.sw(A0, 0x30, T3); a.addiu(T2, T2, 1); a.sw(T2, 0x2C, T9)
+        a.li(V0, 0x55); a.jr(RA); a.nop()
+        a.label("fillstub")                                   # logs (a0, a1, a2) triples
+        a.li(T9, DATA); a.lw(T2, 0x28, T9); a.nop()
+        a.sll(T3, T2, 1); a.addu(T3, T3, T2); a.sll(T3, T3, 2); a.addu(T3, T3, T9)
+        a.sw(A0, 0x80, T3); a.sw(A1, 0x84, T3); a.sw(A2, 0x88, T3)
+        a.addiu(T2, T2, 1); a.sw(T2, 0x28, T9); a.jr(RA); a.nop()
+        a.label("getstub")
+        a.li(T9, DATA); a.lw(T2, 0x24, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x24, T9)
+        a.sw(A0, 0x48, T9); a.li(V0, 0x2A); a.jr(RA); a.nop()
+        a.label("mode"); a.jr(RA); a.nop()                    # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["fillstub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, a.labels["getstub"]); a.sw(T1, 0x25C, S0)
+        a.li(T1, a.labels["modestub"]); a.sw(T1, 0x264, S0)
+        for i in range(5):                                    # port pointers
+            a.li(T1, DATA + 0x2C0 + 4 * i); a.sw(T1, 0x294 + 4 * i, S0)
+        a.li(T1, DATA + 0x2D8); a.sw(T1, 0x26C, S0)           # extra pointer
+        a.li(T1, 0x10); a.sw(T1, 0x2D8, S0)                   # extra cell
+        a.li(T1, 3); a.sw(T1, 0x270, S0)                      # ring in/out before
+        a.li(T1, 2); a.sw(T1, 0x274, S0)
+        # mode 1
+        a.li(A0, 1); a.jal("mode"); a.nop(); a.sw(V0, 0x100, S0)
+        for src, dst in ((0x2C4, 0x110), (0x2D0, 0x114), (0x2D8, 0x118),
+                         (0x270, 0x120), (0x274, 0x124), (0x280, 0x128)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, dst, S0)
+        # mode 0
+        a.li(T1, 0x10); a.sw(T1, 0x2D8, S0); a.li(T1, 0xEE); a.sw(T1, 0x2C4, S0)
+        a.li(A0, 0); a.jal("mode"); a.nop(); a.sw(V0, 0x104, S0)
+        a.lw(T1, 0x2C4, S0); a.nop(); a.sw(T1, 0x11C, S0)
+        a.lw(T1, 0x2D8, S0); a.nop(); a.sw(T1, 0x12C, S0)
+        # mode 2 (sentinels must survive)
+        a.li(T1, 0xEE); a.sw(T1, 0x2C4, S0); a.sw(T1, 0x2D0, S0)
+        a.li(A0, 2); a.jal("mode"); a.nop(); a.sw(V0, 0x108, S0)
+        a.lw(T1, 0x2C4, S0); a.nop(); a.sw(T1, 0x130, S0)
+        a.lw(T1, 0x2D0, S0); a.nop(); a.sw(T1, 0x134, S0)
+        # mode 5
+        a.li(A0, 5); a.jal("mode"); a.nop(); a.sw(V0, 0x10C, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpumode", overrides={"mode": "harness_gpu_mode_worker"},
+            roots=["modestub", "fillstub", "getstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x100), uword(0x104), uword(0x108), uword(0x10C)), (0, 0x2A, 0, 0))
+        self.assertEqual((uword(0x2C), uword(0x28), uword(0x24)), (8, 4, 1))
+        self.assertEqual([uword(0x30 + 4 * i) for i in range(8)], [0, 0x55] * 4)
+        self.assertEqual((uword(0x110), uword(0x114), uword(0x118)), (0x01000000, 1025, 0x810))
+        self.assertEqual((uword(0x120), uword(0x124), uword(0x128)), (0, 0, 0x55))
+        self.assertEqual((uword(0x11C), uword(0x12C)), (0, 0x810))
+        self.assertEqual((uword(0x130), uword(0x134)), (0xEE, 0xEE))
+        self.assertEqual(uword(0x48), 0)
+        self.assertEqual([(uword(0x80 + 12 * i), uword(0x84 + 12 * i), uword(0x88 + 12 * i))
+                          for i in range(4)],
+                         [(DATA + 0x400, 0, 256), (DATA + 0x1000, 0, 6144)] * 2)
+
     def test_native_libgpu_rect_guard(self):
         """The rect debug guard: level 0 is silent; level 2 prints the
         info string with the name, then the rect string with x, y, w and
