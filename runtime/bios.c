@@ -39,7 +39,7 @@ static const bios_name names[] = {
     {'A', 0x43, "DoExecute"}, {'A', 0x44, "FlushCache"}, {'A', 0x46, "GPU_dw"}, {'A', 0x47, "gpu_send_dma"},
     {'A', 0x48, "SendGP1Command"}, {'A', 0x49, "GPU_cw"}, {'A', 0x4A, "GPU_cwp"}, {'A', 0x4D, "GetGPUStatus"},
     {'A', 0x4E, "gpu_sync"}, {'A', 0x51, "LoadAndExecute"}, {'A', 0x70, "_bu_init"}, {'A', 0x71, "CdInit"},
-    {'A', 0x72, "CdRemove"}, {'A', 0xA0, "WarmBoot"}, {'A', 0xA1, "SystemErrorBootOrDiskFailure"},
+    {'A', 0x72, "CdRemove"}, {'A', 0x9F, "SetMem"}, {'A', 0xA0, "WarmBoot"}, {'A', 0xA1, "SystemErrorBootOrDiskFailure"},
     {'A', 0xAB, "_card_info"}, {'A', 0xAC, "_card_load"}, {'A', 0xAD, "set_card_auto_format"},
     {'A', 0xAF, "card_write_test"},
     {'B', 0x00, "alloc_kernel_memory"}, {'B', 0x01, "free_kernel_memory"}, {'B', 0x02, "init_timer"},
@@ -246,6 +246,14 @@ static uint32_t custom_exit;
 static uint32_t clear_pad = 1, clear_rcnt[4] = {1, 1, 1, 1};
 static uint32_t rand_state = 1;
 static uint32_t pad_buffers[4];
+static uint32_t outdated_pad_dest;
+
+/* OutdatedPadInitAndStart / OutdatedPadGetButtons (psx-spx): active-low 16-bit button state per slot. */
+static uint32_t outdated_pad_word(void) {
+    uint32_t p1 = (uint16_t)~psx_pad_buttons[0];
+    uint32_t p2 = (uint16_t)~psx_pad_buttons[1];
+    return p1 | (p2 << 16);
+}
 
 /* ---- memory cards (psx-spx, "BIOS Memory Card Functions", "BIOS File Functions" and the event
  * summary). The BIOS works its card commands from its vblank handler once StartCard has run: a
@@ -515,6 +523,7 @@ void psx_bios_interrupt(psx_cpu *c, uint32_t pc) {
     psx_trace_event(pc, "interrupt: %s (I_STAT %03x, I_MASK %03x)", names, psx_i_stat, psx_i_mask);
     if (setjmp(exception_jump) == 0) {
         root_counters(c, pc);
+        if ((pending & (1u << IRQ_VBLANK)) && outdated_pad_dest) write32(outdated_pad_dest, outdated_pad_word());
         if ((pending & (1u << IRQ_VBLANK)) && card_started) card_jobs_run(c, pc);
         for (unsigned priority = 0; priority < 4; priority++) {
             for (unsigned i = 0; i < chain_used[priority]; i++) {
@@ -675,6 +684,7 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             break;
         }
         case 0x70: break;                      /* _bu_init: the BIOS's own memory card setup; nothing to set up */
+        case 0x71: break;                      /* _96_init / BIOS CdInit: disc reads go through our runtime */
         case 0xAB: case 0xAC:                  /* _card_info(port), _card_load(port): answered at the next vblank */
             card_queue((a0 >> 4) & 1u, SW_CARD, JOB_EVENT, 0, 0);
             RET(1);
@@ -682,6 +692,7 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         case 0xAD: { int old = card_auto_format; card_auto_format = a0 != 0; RET(old); break; }
         case 0xAF: RET(1); break;              /* card_write_test: no card-changed flag in the model */
         case 0x72: break;                      /* CdRemove: takes the BIOS's CD handlers off the chains; none here */
+        case 0x9F: break;                      /* SetMem(megabytes): configures RAM size register; flat 2 MB mirror handles both */
         case 0xA0:
             psx_stop(PSX_STOP_EXIT, pc, "WarmBoot: the program asked to restart the console");
         default:
@@ -726,6 +737,17 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             RET(2);
             break;
         case 0x13: case 0x14: RET(1); break;   /* StartPad, StopPad: the BIOS reads pads in its vblank handler */
+        case 0x15: /* OutdatedPadInitAndStart(type, button_dest, unused, unused) */
+            outdated_pad_dest = a1;
+            if (outdated_pad_dest) write32(outdated_pad_dest, outdated_pad_word());
+            RET(2);
+            break;
+        case 0x16: { /* OutdatedPadGetButtons() */
+            uint32_t word = outdated_pad_word();
+            if (outdated_pad_dest) write32(outdated_pad_dest, word);
+            RET(word);
+            break;
+        }
         case 0x17: return_from_exception(c, pc); break;
         case 0x18: custom_exit = 0; break;     /* SetDefaultExitFromException */
         case 0x19: custom_exit = a0; break;    /* SetCustomExitFromException(addr) */
@@ -902,6 +924,7 @@ void psx_bios_init(psx_cpu *c) {
     interrupts_taken = 0;
     heap_blocks = 0;
     custom_exit = 0;
+    outdated_pad_dest = 0;
     rand_state = 1;
     card_started = 0;
     card_auto_format = 0;

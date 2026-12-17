@@ -9183,6 +9183,27 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x118), DATA + 0x160)
         self.assertEqual(word(0x11C), 0x5678)
 
+    def test_bios_setmem_and_outdated_pad(self):
+        """BIOS A(9Fh) SetMem, B(15h) OutdatedPadInitAndStart and B(16h) OutdatedPadGetButtons."""
+        a = Asm(BASE)
+        a.label("setmem"); a.li(T2, 0xA0); a.jr(T2); a.li(T1, 0x9F)
+        a.label("pad_init"); a.li(T2, 0xB0); a.jr(T2); a.li(T1, 0x15)
+        a.label("pad_get"); a.li(T2, 0xB0); a.jr(T2); a.li(T1, 0x16)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(A0, 2); a.jal("setmem"); a.nop()
+        a.li(A0, 0x20000001); a.li(A1, DATA + 0x100); a.li(A2, 0); a.li(A3, 0)
+        a.jal("pad_init"); a.nop(); a.sw(V0, 0x104, S0)
+        a.jal("pad_get"); a.nop(); a.sw(V0, 0x108, S0)
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(a, "main", "bios-pad-setmem")
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0x104), 2)
+        self.assertEqual(word(0x100), 0xFFFFFFFF)
+        self.assertEqual(word(0x108), 0xFFFFFFFF)
+
 
 if __name__ == "__main__":
     unittest.main()

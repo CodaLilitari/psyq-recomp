@@ -364,27 +364,32 @@ class FunctionEmitter:
                 nxt = image.insn(a + 4)
                 temp = f"ld_{a:08X}"
                 lines.append(f"uint32_t {temp} = {self.delayed_value(insn)}; /* load delay slot: the next instruction reads the old value */")
-                if a + 4 in self.labels:
-                    raise ValueError(f"{a + 4:#010x}: a branch lands in a load delay slot")
+                direct_target = (a + 4) in self.labels
                 if nxt.has_delay_slot:
                     slot = image.insn(a + 8)
                     if self.options.comments:
                         lines += [self.comment(nxt), self.comment(slot) + " /* delay slot */"]
                     lines += self.control(nxt, slot, (register, temp))
                     falls = not (nxt.ends_block or nxt.kind == isa.JR)
-                    consumed.add(a + 4)
+                    if not direct_target:
+                        consumed.add(a + 4)
                     units.append((a, lines, a + 12 if falls else None,
                                   insn_cycles(insn) + insn_cycles(nxt) + insn_cycles(slot), True))
-                    i += 2
+                    i += 1 if direct_target else 2
                     continue
                 if self.options.comments:
                     lines.append(self.comment(nxt))
                 lines += self.simple(nxt)
                 if register not in nxt.writes:
                     lines.append(f"c->r[{register}] = {temp};")
-                consumed.add(a + 4)
-                units.append((a, lines, a + 8, insn_cycles(insn) + insn_cycles(nxt), False))
-                i += 2
+                if direct_target:
+                    if func.load_hazards.get(a + 4) == "next instruction":
+                        self.labels.add(a + 8)
+                else:
+                    consumed.add(a + 4)
+                stops = nxt.kind == isa.BREAK
+                units.append((a, lines, None if stops else a + 8, insn_cycles(insn) + insn_cycles(nxt), stops))
+                i += 1 if direct_target else 2
                 continue
             if hazard:
                 self.notes.append(f"{a:#010x}: load delay slot across a branch ({hazard}); emitted in program order")

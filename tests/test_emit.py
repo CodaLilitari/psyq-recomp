@@ -221,7 +221,18 @@ class Emitted(unittest.TestCase):
         a.lw(T2, 8, K1); a.addiu(T2, ZERO, 5)          # a direct write in the delay slot wins
         a.lbu(T3, 12, K1); a.sll(A2, T3, 4)
         a.jr(RA); a.nop()
-        self.compare(a, ["delay"], name="delay")
+
+        a.label("delay_branch_target")                 # branch lands directly on a load delay slot (and fallthrough runs delayed)
+        a.bne(A0, ZERO, "ld_target"); a.addiu(T0, ZERO, 10)
+        a.lw(T0, 0, K1)
+        a.label("ld_target")
+        a.addiu(V0, T0, -1)                            # sees old t0 (10 -> 9) on fallthrough or direct branch
+        a.addu(V1, T0, ZERO)                           # sees loaded word on fallthrough, or 10 on direct branch
+        a.jr(RA); a.nop()
+
+        a.label("delay_branch_fallthrough")            # same pattern entered through the load itself (A0 == 0)
+        a.addiu(A0, ZERO, 0); a.b("delay_branch_target"); a.nop()
+        self.compare(a, ["delay", "delay_branch_target", "delay_branch_fallthrough"], name="delay")
 
     def test_overflow_traps(self):
         a = Asm(BASE)
