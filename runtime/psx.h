@@ -507,6 +507,20 @@ typedef struct psx_libetc_confirm_layout {
  * answers 0, then store 1 to word B and answer 1. */
 void psx_libetc_state_confirm(psx_cpu *c, uint32_t pc, const psx_libetc_confirm_layout *layout);
 
+/* A gate word, a delay callee, a base pointer word, a callback
+ * word and a fallback callee, the calls with return addresses. */
+typedef struct psx_libetc_drain_layout {
+    uint32_t gate_word, delay_fn, delay_ret, base_word, cb_word, cb_ret,
+        fallback_fn, fallback_ret;
+} psx_libetc_drain_layout;
+
+/* With the gate word clear, run the delay. Clear bits 4-5 of
+ * the halfword at base+0x1aa and spin while they read back
+ * set (up to 0xf01 laps). Then run the callback word's
+ * function on 0xf0000000 when set, else the fallback on
+ * (0xf0000009, 0x20). */
+void psx_libetc_drain_finish(psx_cpu *c, uint32_t pc, const psx_libetc_drain_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
@@ -1146,6 +1160,17 @@ typedef struct psx_libcd_entrysearch_layout {
  * the match callee runs with (a1, entry+8); its zero answer
  * confirms, answering the index plus one. */
 void psx_libcd_entry_search(psx_cpu *c, uint32_t pc, const psx_libcd_entrysearch_layout *layout);
+
+/* Four words holding port addresses and a state block. */
+typedef struct psx_libcd_portcycle_layout {
+    uint32_t port0_word, port1_word, port2_word, port3_word, state;
+} psx_libcd_portcycle_layout;
+
+/* Select index 1, and while the status byte's low three bits
+ * read nonzero, send 7 to the next two ports and re-read;
+ * then clear the state bytes, mark state 2, idle the ports
+ * and store 0x1325 through the fourth pointer. */
+void psx_libcd_port_cycle(psx_cpu *c, uint32_t pc, const psx_libcd_portcycle_layout *layout);
 
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {

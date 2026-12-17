@@ -520,6 +520,23 @@ void harness_etc_state_confirm(psx_cpu *c) {
     layout.retry_ret = 0xE3u;
     psx_libetc_state_confirm(c, 0, &layout);
 }
+void harness_cd_port_cycle(psx_cpu *c) {
+    static const psx_libcd_portcycle_layout layout = {
+        0x80100128u, 0x8010012Cu, 0x80100130u, 0x80100134u, 0x80100150u};
+    psx_libcd_port_cycle(c, 0, &layout);
+}
+void harness_etc_drain_finish(psx_cpu *c) {
+    psx_libetc_drain_layout layout;
+    layout.gate_word = 0x80100100u;
+    layout.delay_fn = psx_lw(c, 0x80100050u, 0);
+    layout.delay_ret = 0xE1u;
+    layout.base_word = 0x80100104u;
+    layout.cb_word = 0x80100108u;
+    layout.cb_ret = 0xE2u;
+    layout.fallback_fn = psx_lw(c, 0x80100058u, 0);
+    layout.fallback_ret = 0xE3u;
+    psx_libetc_drain_finish(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

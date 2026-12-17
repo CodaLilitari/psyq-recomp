@@ -1536,6 +1536,62 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x60), [0x99, DATA + 0x134, 0xE1, 2])
         self.assertEqual([got(0x74)[0]] + got(0x74)[2:], [0x77, 0xE3, 1])
 
+    def test_native_port_cycle_and_drain(self):
+        """The CD port cycle and the drain-and-finish body.
+        The cycle's spin needs the controller to clear its own
+        status bits, so the case here starts idle and checks
+        the closing stores. The drain clears the status
+        halfword's bits itself, then finishes through the
+        fallback with no callback planted, and through the
+        callback (after the gated delay) with one."""
+        a = Asm(BASE)
+        self._record_stub(a, "delay", 0x60, 0x170)
+        self._record_stub(a, "fallback", 0x70, 0x174)
+        self._record_stub(a, "cb", 0x84, 0x178)
+        a.label("cycle"); a.jr(RA); a.nop()                 # natives (tests/harness.c)
+        a.label("drain"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x1B0
+        for i, off in enumerate((0x140, 0x141, 0x142, 0x148)):
+            a.li(T1, DATA + off); a.sw(T1, 0x128 + 4 * i, S0)
+        a.li(T1, 0xEE); a.sb(T1, 0x140, S0)
+        a.li(T1, 0x08); a.sb(T1, 0x141, S0)                 # idle: low bits clear
+        a.jal("cycle"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, a.labels["delay"]); a.sw(T1, 0x50, S0)
+        a.li(T1, a.labels["fallback"]); a.sw(T1, 0x58, S0)
+        a.li(T1, 0x33); a.sw(T1, 0x174, S0)
+        a.li(T1, 0x44); a.sw(T1, 0x178, S0)
+        a.li(T1, DATA + 0x40); a.sw(T1, 0x104, S0)          # the base pointer
+        a.li(T1, 0xFFFF); a.sh(T1, 0x1EA, S0)               # base+0x1aa
+        a.li(T1, 1); a.sw(T1, 0x100, S0)                    # gate set: no delay
+        a.sw(ZERO, 0x108, S0)                               # no callback
+        a.jal("drain"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x100, S0)                               # gate clear: delay runs
+        a.li(T1, a.labels["cb"]); a.sw(T1, 0x108, S0)
+        a.jal("drain"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "portdrain",
+            overrides={"cycle": "harness_cd_port_cycle", "drain": "harness_etc_drain_finish"},
+            roots=["delay", "fallback", "cb"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        half = lambda o: int.from_bytes(ram[o:o + 2], "little")  # noqa: E731
+        self.assertEqual([word(0x1B0 + 4 * i) for i in range(3)], [0x1325, 0x33, 0x44])
+        self.assertEqual(word(0x140), 0)                    # ports idled
+        self.assertEqual(word(0x148), 0x1325)
+        self.assertEqual(word(0x150), 2)                    # state bytes 2, 0, 0
+        self.assertEqual(half(0x1EA), 0xFFCF)               # bits 4-5 cleared
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60)[2:], [0xE1, 1])
+        self.assertEqual(got(0x70), [0xF0000009, 0x20, 0xE3, 1])
+        self.assertEqual([got(0x84)[0]] + got(0x84)[2:], [0xF0000000, 0xE2, 1])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

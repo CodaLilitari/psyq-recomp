@@ -1248,6 +1248,56 @@ void psx_libetc_state_confirm(psx_cpu *c, uint32_t pc, const psx_libetc_confirm_
     c->r[29] = sp + 0x20u;
 }
 
+void psx_libetc_drain_finish(psx_cpu *c, uint32_t pc, const psx_libetc_drain_layout *l) {
+    c->cycles += 10;
+    uint32_t gate = psx_lw(c, l->gate_word, pc);
+    uint32_t sp = c->r[29] - 0x18u;
+    c->r[29] = sp;
+    psx_sw(c, sp + 0x10u, c->r[31], pc);
+    if (gate == 0) {
+        c->cycles += 2;
+        c->r[31] = l->delay_ret;
+        psx_call(c, l->delay_fn, pc);
+    }
+    c->cycles += 25;
+    uint32_t base = psx_lw(c, l->base_word, pc);
+    psx_sh(c, base + 0x1AAu, psx_lhu(c, base + 0x1AAu, pc) & 0xFFCFu, pc);
+    uint32_t bits = psx_lhu(c, base + 0x1AAu, pc) & 0x30u;
+    if (bits != 0) {
+        c->cycles += 1;
+        uint32_t count = 1;
+        for (;;) {
+            c->cycles += 3;
+            if (!(count < 0xF01u)) break;
+            c->cycles += 9;
+            bits = psx_lhu(c, base + 0x1AAu, pc) & 0x30u;
+            count++;
+            if (bits == 0) break;
+            PSX_LOOP(c, pc + 0x68u);
+        }
+    }
+    c->cycles += 9;
+    uint32_t callback = psx_lw(c, l->cb_word, pc);
+    c->r[2] = callback;
+    c->r[4] = 0xF0000000u;
+    if (callback != 0) {
+        c->cycles += 9;
+        callback = psx_lw(c, l->cb_word, pc);
+        c->r[31] = l->cb_ret;
+        psx_call(c, callback, pc);
+        c->cycles += 2;
+    } else {
+        c->cycles += 3;
+        c->r[4] |= 9u;
+        c->r[31] = l->fallback_ret;
+        c->r[5] = 0x20u;
+        psx_call(c, l->fallback_fn, pc);
+    }
+    c->cycles += 8;
+    c->r[31] = psx_lw(c, sp + 0x10u, pc);
+    c->r[29] = sp + 0x18u;
+}
+
 void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *l) {
     c->cycles += 4;
     uint32_t sp = call_frame_open(c, pc);

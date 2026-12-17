@@ -1713,6 +1713,32 @@ void psx_libcd_entry_search(psx_cpu *c, uint32_t pc, const psx_libcd_entrysearch
     c->r[29] = sp + 0x28u;
 }
 
+void psx_libcd_port_cycle(psx_cpu *c, uint32_t pc, const psx_libcd_portcycle_layout *l) {
+    c->cycles += 25;
+    psx_sb(c, psx_lw(c, l->port0_word, pc), 1, pc);
+    uint32_t busy = psx_lbu(c, psx_lw(c, l->port1_word, pc), pc) & 7u;
+    if (busy != 0) {
+        c->cycles += 1;
+        for (;;) {
+            c->cycles += 43;
+            psx_sb(c, psx_lw(c, l->port0_word, pc), 1, pc);
+            psx_sb(c, psx_lw(c, l->port1_word, pc), 7, pc);
+            psx_sb(c, psx_lw(c, l->port2_word, pc), 7, pc);
+            busy = psx_lbu(c, psx_lw(c, l->port1_word, pc), pc) & 7u;
+            if (busy == 0) break;
+            PSX_LOOP(c, pc + 0x7Cu);
+        }
+    }
+    c->cycles += 42;
+    psx_sb(c, l->state + 2u, 0, pc);
+    psx_sb(c, l->state + 1u, psx_lbu(c, l->state + 2u, pc), pc);
+    psx_sb(c, l->state, 2, pc);
+    psx_sb(c, psx_lw(c, l->port0_word, pc), 0, pc);
+    psx_sb(c, psx_lw(c, l->port1_word, pc), 0, pc);
+    psx_sw(c, psx_lw(c, l->port3_word, pc), 0x1325u, pc);
+    c->r[2] = 0x1325u;
+}
+
 void psx_libcd_init_light(psx_cpu *c, uint32_t pc, const psx_libcd_light_layout *l) {
     c->cycles += 16;
     uint32_t sp = chain_frame_open(c, pc);
