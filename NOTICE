@@ -7,10 +7,13 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
   RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt
   handling, the first device models, tests, documentation
 
-  Vespera (Gemini in Antigravity, by Google DeepMind): Windows build check and fixes
+  Vespera (Antigravity, Google DeepMind): Windows build check and fixes, device-model
+  shutoff gate (--disable-device), clean-room native libpad, direct-disc libcd with
+  --instant-cd, native libmcrd over card.c, and direct libgpu bypassing GPU/DMA2/DMA6
 
   Muse Code (muse-wonder-full-1.0, by Meta): host fibers and fiber-safe stopping,
-  the GTE commands, VRAM and the CPU renderer, tests
+  the GTE commands, VRAM and the CPU renderer, MDEC, SPU with reverb and XA,
+  SDL3 play front end, memory cards, initial Phase 4 replacements, tests
 
 These credits are attribution notices under Section 4(d) of the Apache License,
 Version 2.0, and are covered by the psyq-recomp AI Attribution Addendum

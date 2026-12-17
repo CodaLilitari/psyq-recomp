@@ -1,6 +1,17 @@
 # Handoff, December 2026
 
-## Pick up here (16 December 2026)
+## Pick up here (17 December 2026)
+
+Vespera (Antigravity, Google DeepMind) picked up the work after Muse Code's overnight library-replacement pass and pivoted Phase 4 to true clean-room boundary replacements that switch off hardware device models, enforced by an explicit shutoff gate:
+
+1. **Device-model shutoff gate (`09ac270`)**: `psx_dev_mask` and `--disable-device NAMES` (`sio0`, `cdrom`, `gpu`, `mdec`, `spu`, `timers`, `irq`, `dma`; `HARNESS_DISABLE_DEVICE` in tests). Disabling a device family traps any guest MMIO access or dedicated DMA channel transfer (`cdrom` includes DMA3, `gpu` includes DMA2 + DMA6 OTC, `mdec` includes DMA0/1, `spu` includes DMA4) with `PSX_STOP_ERROR`.
+2. **Native `libpad` (`2929506`, `runtime/libpad.c`)**: clean-room `PadInitDirect`, `PadStartCom`, `PadStopCom`, `PadGetState`, `PadGetVblankFlag`, `PadSetAct`, `PadSetActAlign`, `PadSetMainMode`, and `PadInfoMode` refreshed directly from host `psx_pad_buttons`/`psx_pad_sticks` at vblank. Switches off `sio0` cleanly.
+3. **Direct-disc `libcd` (`2e32bf4`..`5049c8d`, `runtime/libcd_direct.c`)**: clean-room ISO 9660 lookup (`CdSearchFile`, `CdReadFile`/`CdReadSync`), raw sector reads (`CdControl/F/B`, `CdSync`, `CdReady`, `CdGetSector`, `CdDataSync`), STR movie ring (`StSetRing`, `StSetStream`, `CdRead2`, `StUnSetRing`, `StGetNext`, `StFreeRing`), and XA-ADPCM decoding straight from the host disc image via `psx_disc_read_sector`/`psx_disc_decode_xa_sector`, with `--instant-cd` to skip drive latency on non-streaming reads while keeping STR/XA streams locked to drive speed. Switches off `cdrom` (and DMA3) cleanly.
+4. **Native `libmcrd` (`c5c47f3`, `99a91e7`, `runtime/libmcrd.c`)**: clean-room `MemCardInit/End/Start/Stop`, `MemCardExist`, `MemCardAccept`, `MemCardReadFile`, `MemCardWriteFile`, `MemCardSync`, `MemCardCreateFile`, `MemCardFormat`, `MemCardDeleteFile` directly over `runtime/card.c`, eliminating BIOS card event polling.
+5. **Direct `libgpu` (`b73e32d`, `runtime/libgpu_direct.c`)**: clean-room `ResetGraph`, `SetGraphDebug`, `DrawSyncCallback`, `SetDispMask`, `DrawSync`, `ClearImage`, `LoadImage`, `StoreImage`, `MoveImage`, `ClearOTagR`, `DrawPrim`, `DrawOTag`, `PutDrawEnv`, `PutDispEnv`, `GetDrawEnv`/`GetDispEnv`, `SetVideoMode`/`GetVideoMode` directly over host GPU functions (`psx_gpu_gp0`, `psx_gpu_gp1`, `psx_gpu_stat`, `psx_gpu_read_word`, `psx_gpu_direct_otag`, `psx_gpu_direct_otc_clear`), plus direct `psx_gpu_stat`/`psx_gpu_gp0` fast-paths in `libetc` `VSync` and BIOS `A(49) GPU_cw`. Switches off `gpu` (plus DMA2 and DMA6 OTC) cleanly.
+6. **Remaining hardware models to retire next**: MDEC (`libpress` in `movilib.ovr` + DMA0/1), SPU (`libspu`/`libsnd` + DMA4), and a GPU-accelerated host renderer (SDL3 GPU / Vulkan / OpenGL) behind the `libgpu_direct` boundary for HD resolution, widescreen, and texture packs.
+
+## Earlier handoff (16 December 2026)
 
 Muse Code picked the work up at Andrei's request. The Windows check of the second and third runs is done: every line matched Linux (record at `E:\OpenMKSF-work\RESULTS-muse-code-windows.md`). Host fibers are done here:
 

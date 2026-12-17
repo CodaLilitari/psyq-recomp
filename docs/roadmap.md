@@ -42,15 +42,15 @@ Each phase is checked against a game before the next starts. The first game is *
 
 ## Phase 4: library replacements (the product)
 
-In this order, each checked against the baseline and its model switched off once it passes:
+In this order, each checked against the baseline and enforced via `--disable-device` once its hardware model is switched off:
 
-1. libetc and libapi: VSync, callbacks, events, root counters. (Started, 16 December: `runtime/libetc.c` has VSync, written from the observed behaviour of the first game's copy; a layout of guest addresses says where its counter and register-pointer words are, so the game's own vblank handler keeps driving it. `psx_wait_event` in `runtime/time.c` is the wait loop replacements use: hop the clock to the next event and run it, so interrupts land as they do inside recompiled code. The "VSync: timeout" give-up path is not modelled; a counter that can never advance ends in the spin stop instead. Callbacks, events and root counters are already native one level down, in the BIOS answers.)
-2. libcd: file lookups and reads from the disc image, read callbacks. (Started, 16 December: the first game's 21 game-called libcd functions are named by behaviour in OpenMKSF's config — the helpers name themselves in their timeout text (`CD_sync`, `CD_ready`, `CD_datasync`) — and `runtime/libcd.c` replaces the two pure position conversions and CdMix, then the three completion waits, CD_cw, and the CdControl sends over it. The waits work on the state the game's own interrupt handler maintains, named by a layout like VSync's; while interrupts are not delivering they poll the controller and call the registered callbacks themselves, through `psx_call`. Remaining in this slice: the reads and the rest of the named boundary (search, init, callbacks registration).)
-3. libgpu and the GTE functions: ordering tables, primitives, environments, VRAM transfers, on the GPU renderer.
-4. libpad: input.
-5. libspu and libsnd: the mixer.
-6. libcard, libmcrd and BIOS memory-card files: saves.
-7. libpress and CD streaming: movies.
+1. Device-model shutoff gate (`--disable-device`, done 17 December): traps any guest MMIO or dedicated DMA access to a retired device family.
+2. libetc and libapi: VSync (`runtime/libetc.c`, done 16 December; GPUSTAT direct fast-path added 17 December), callbacks, events, root counters.
+3. libpad (`runtime/libpad.c`, done 17 December): direct host input at vblank; **SIO0 hardware model switched off (`--disable-device sio0`)**.
+4. libcd (`runtime/libcd_direct.c`, done 17 December): direct ISO 9660 lookup, sector reads, STR movie ring, XA-ADPCM audio, and optional `--instant-cd`; **CD-ROM controller & DMA3 switched off (`--disable-device cdrom`)**.
+5. libmcrd / libcard (`runtime/libmcrd.c`, done 17 December): direct memory card saves over `runtime/card.c`, eliminating BIOS card event polling.
+6. libgpu (`runtime/libgpu_direct.c`, done 17 December): direct environments, ordering tables, primitives, and VRAM transfers over the host renderer; **GPU MMIO, DMA2, and DMA6 OTC switched off (`--disable-device gpu`)**.
+7. Next: libpress (MDEC movie decoding + DMA0/1), libspu / libsnd (SPU + DMA4), and hardware-accelerated GPU backend behind `libgpu_direct`.
 
 ## Phase 5: features
 
