@@ -1189,6 +1189,27 @@ typedef struct psx_libgpu_draw_env_direct_layout {
  * is 0. */
 void psx_libgpu_put_draw_env_direct(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_direct_layout *layout);
 
+/* The draw-environment packet builder's data: the dimension limit
+ * halfwords and the word entries it composes. */
+typedef struct psx_libgpu_draw_env_packet_layout {
+    uint32_t limits;
+    uint32_t clip_e3;
+    uint32_t clip_e4;
+    uint32_t offset_word;
+    uint32_t mode_word;
+    uint32_t window_word;
+} psx_libgpu_draw_env_packet_layout;
+
+/* Build the draw-environment packet at a0 from the environment at
+ * a1: the E3 word of the top-left, the E4 word of the far corner
+ * (origin plus size minus one, 16-bit), the offset word of +8, the
+ * draw-mode word of (+23, +22, +20), the window word of +12, and
+ * 0xE6000000. When the byte at +24 is set, a coloured rectangle
+ * follows: 0x60000000 with the bytes at +27..+25, the rect's origin
+ * less the offset, and its size clamped to one below the limits
+ * (on a stack copy). The count byte at a0+3 ends at 6 or 9. */
+void psx_libgpu_set_draw_env_packet(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_packet_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;

@@ -3176,6 +3176,72 @@ class Runtime(unittest.TestCase):
                          [0x05FFFFFF, 0xE6000000, 0xE1000523, 0x02000001,
                           7 << 16, (10 << 16) | 64])
 
+    def test_native_libgpu_set_draw_env_packet(self):
+        """The draw-environment packet builder over canned word
+        entries: the clip words take the origin and the far corner
+        (origin plus size minus one), the offset, mode and window
+        words take their environment fields; with the +24 byte set a
+        coloured rectangle follows (colour bytes 25-27, origin less
+        the offset, size clamped one below the limits) and the count
+        byte is 9 instead of 6."""
+        a = Asm(BASE)
+
+        def word_stub(name, cell, answer, nargs=2):
+            a.label(name)
+            a.li(T9, DATA); a.sw(A0, cell, T9); a.sw(A1, cell + 4, T9)
+            if nargs == 3:
+                a.sw(A2, cell + 8, T9)
+            a.li(V0, answer); a.jr(RA); a.nop()
+
+        word_stub("e3stub", 0x80, 0xE3000001)
+        word_stub("e4stub", 0x88, 0xE4000002)
+        word_stub("offstub", 0x90, 0xE5000003)
+        word_stub("modestub", 0x98, 0xE1000004, nargs=3)
+        a.label("winstub")
+        a.li(T9, DATA); a.sw(A0, 0xA4, T9); a.li(V0, 0xE2000005); a.jr(RA); a.nop()
+        a.label("build"); a.jr(RA); a.nop()                   # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, name in ((0x258, "e3stub"), (0x25C, "e4stub"), (0x260, "offstub"),
+                           (0x264, "modestub"), (0x268, "winstub")):
+            a.li(T1, a.labels[name]); a.sw(T1, slot, S0)
+        a.li(T1, 1024); a.sh(T1, 0x2B0, S0)                   # limits
+        a.li(T1, 512); a.sh(T1, 0x2B2, S0)
+        a.li(T1, (7 << 16) | 10); a.sw(T1, 0x300, S0)         # rect y|x
+        a.li(T1, (600 << 16) | 40); a.sw(T1, 0x304, S0)       # rect h|w
+        a.li(T1, (4 << 16) | 3); a.sw(T1, 0x308, S0)          # offset
+        a.li(T1, 0x1234); a.sh(T1, 0x314, S0)                 # +20
+        for off, byte in ((0x316, 0x56), (0x317, 0x9A), (0x318, 1),
+                          (0x319, 0x11), (0x31A, 0x22), (0x31B, 0x33)):
+            a.li(T1, byte); a.sb(T1, off, S0)
+        a.li(T1, 0xEE); a.sw(T1, 0x45C, S0)                   # packet sentinel at +28
+        a.li(A0, DATA + 0x440); a.li(A1, DATA + 0x300)
+        a.jal("build"); a.nop()
+        for j in range(10):
+            a.lw(T1, 0x440 + 4 * j, S0); a.nop(); a.sw(T1, 0x110 + 4 * j, S0)
+        a.lbu(T1, 0x443, S0); a.nop(); a.sw(T1, 0x13C, S0)    # count byte
+        a.sb(ZERO, 0x318, S0)                                 # plain packet this time
+        a.li(A0, DATA + 0x440); a.li(A1, DATA + 0x300)
+        a.jal("build"); a.nop()
+        a.lbu(T1, 0x443, S0); a.nop(); a.sw(T1, 0x140, S0)
+        a.lw(T1, 0x45C, S0); a.nop(); a.sw(T1, 0x144, S0)     # +28 untouched
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpusetenv", overrides={"build": "harness_gpu_set_draw_env_packet"},
+            roots=["e3stub", "e4stub", "offstub", "modestub", "winstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x80), uword(0x84)), (10, 7))
+        self.assertEqual((uword(0x88), uword(0x8C)), (49, 606))
+        self.assertEqual((uword(0x90), uword(0x94)), (3, 4))
+        self.assertEqual((uword(0x98), uword(0x9C), uword(0xA0)), (0x9A, 0x56, 0x1234))
+        self.assertEqual(uword(0xA4), DATA + 0x30C)
+        self.assertEqual([uword(0x110 + 4 * j) for j in range(10)],
+                         [9 << 24, 0xE3000001, 0xE4000002, 0xE5000003, 0xE1000004,
+                          0xE2000005, 0xE6000000, 0x60332211, (3 << 16) | 7, (511 << 16) | 40])
+        self.assertEqual((uword(0x13C), uword(0x140), uword(0x144)), (9, 6, 0x60332211))
+
     def test_native_libgpu_rect_guard(self):
         """The rect debug guard: level 0 is silent; level 2 prints the
         info string with the name, then the rect string with x, y, w and

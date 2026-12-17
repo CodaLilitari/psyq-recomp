@@ -552,6 +552,16 @@ void harness_gpu_put_draw_env(psx_cpu *c) {
     l.setup = psx_lw(c, 0x8010025Cu, 0);
     psx_libgpu_put_draw_env_direct(c, 0, &l);
 }
+void harness_gpu_set_draw_env_packet(psx_cpu *c) {
+    psx_libgpu_draw_env_packet_layout l;
+    l.limits = 0x801002B0u;
+    l.clip_e3 = psx_lw(c, 0x80100258u, 0);
+    l.clip_e4 = psx_lw(c, 0x8010025Cu, 0);
+    l.offset_word = psx_lw(c, 0x80100260u, 0);
+    l.mode_word = psx_lw(c, 0x80100264u, 0);
+    l.window_word = psx_lw(c, 0x80100268u, 0);
+    psx_libgpu_set_draw_env_packet(c, 0, &l);
+}
 void harness_gpu_forward3(psx_cpu *c) {
     psx_libgpu_entry_layout l;
     l.entry = psx_lw(c, 0x80100258u, 0);
