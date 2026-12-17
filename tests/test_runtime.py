@@ -2649,6 +2649,155 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0xC0), [0x51, 0, 0xE8, 18])
         self.assertEqual(got(0xD0), [0, 0, 0xEA, 9])
 
+    def test_native_range_walk(self):
+        """The chunked range walk. Indices 10 and -1
+        (unsigned) and a nonzero check answer refuse with
+        -1. A two-chunk walk at shift 0, the index-0 tail
+        walk and a shifted one-chunk walk run the mode
+        triple (2, cursor), (1, cursor), (3, base, chunk)
+        per chunk with the cursor advancing by 0x400,
+        logged by the appending mode stub; the flag word
+        (1) and a nonzero saved word come back restored,
+        and read back untouched when they start at 0."""
+        a = Asm(BASE)
+        self._record_stub(a, "check", 0x60, 0x80)
+        self._record_stub(a, "wait", 0x70, 0x84)
+        a.label("mode")                                     # appending (a0, a1, a2) log
+        a.li(T9, DATA)
+        a.lw(T2, 0x88, T9); a.nop()                         # the log cursor
+        a.sw(A0, 0, T2); a.sw(A1, 4, T2); a.sw(A2, 8, T2)
+        a.addiu(T2, T2, 12); a.sw(T2, 0x88, T9)
+        a.lw(T2, 0x8C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x8C, T9)
+        a.li(V0, 0); a.jr(RA); a.nop()
+        a.label("walk"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0xD0
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        def case(idx, plants, with_flags=False):
+            nonlocal out
+            for off, v in plants:
+                plant(off, v)
+            a.li(A0, idx); a.jal("walk"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            if with_flags:
+                for off in (0xC0, 0xC4):
+                    a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+
+        for name, off in (("check", 0x40), ("mode", 0x44), ("wait", 0x48)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+        plant(0x88, DATA + 0x100)                           # the mode log
+        plant(0xC8, 0x99)                                   # the wait argument
+        case(10, [])                                        # out of range
+        case(-1, [])                                        # out of range, unsigned
+        case(3, [(0x9C, 0x3000), (0x80, 1)])                # check refuses
+        case(3, [(0x9C, 0xF800), (0x80, 0), (0xBC, 0), (0xC0, 1), (0xC4, 0x77)],
+             with_flags=True)                               # two chunks
+        case(0, [(0x90, 0x1234), (0xC4, 0x88)], with_flags=True)  # the tail walk
+        case(5, [(0xA4, 0xFFC0), (0xBC, 2), (0xC0, 0), (0xC4, 0)],
+             with_flags=True)                               # shifted, no stash
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "rangewalk",
+            overrides={"walk": "harness_etc_range_walk"},
+            roots=["check", "mode", "wait"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0xD0 + 4 * i) for i in range(12)],
+                         [0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
+                          0, 1, 0x77, 0, 1, 0x88, 0, 0, 0])
+        log = [word(0x100 + 4 * i) for i in range(36)]
+        self.assertEqual([log[3 * i] for i in range(12)],
+                         [2, 1, 3, 2, 1, 3, 2, 1, 3, 2, 1, 3])
+        self.assertEqual([log[3 * i + 1] for i in range(12)],
+                         [0xF800, 0xF800, 0xB002, 0xFC00, 0xFC00, 0xB002,
+                          0xFFF0, 0xFFF0, 0xB002, 0x3FF00, 0x3FF00, 0xB002])
+        self.assertEqual([log[3 * i + 2] for i in (2, 5, 8, 11)],
+                         [0x400, 0x400, 0x10, 0x100])
+        self.assertEqual(word(0x8C), 12)
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual([word(0x60), word(0x68), word(0x6C)], [0xFFC0, 0xE1, 4])
+        self.assertEqual(got(0x70), [0x99, 0xB002, 0xE5, 4])
+
+    def test_native_data_write(self):
+        """The halfword data write. The register block is
+        plain RAM behind the pointer word, so every
+        halfword landing is visible: the seed at +0x1a6, the
+        data register at +0x1a8 keeping the last halfword
+        of each chunk (proving the copy length per chunk),
+        and the control halfword's set-then-clear of bits
+        4/5 around the walk. A stuck busy bit runs the
+        chunk wait out to its timeout report, and a status
+        flipped by the wait stub after the entry save runs
+        the tail wait out to its own."""
+        a = Asm(BASE)
+        self._record_stub(a, "report", 0x70, 0xC4)
+        a.label("wait")                                     # records, answers, maybe flips
+        a.li(T9, DATA)
+        a.lw(T2, 0x6C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x6C, T9)
+        a.sw(A0, 0x60, T9); a.sw(A1, 0x64, T9); a.sw(RA, 0x68, T9)
+        a.lw(T3, 0xC8, T9); a.nop()
+        a.bne(T2, T3, "wait_done"); a.nop()
+        a.lw(T3, 0xCC, T9); a.nop(); a.sh(T3, 0x1AE, T9)
+        a.label("wait_done")
+        a.lw(V0, 0xC0, T9); a.jr(RA); a.nop()
+        a.label("dwrite"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0xD0
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        def case(count, status, report_snap=False):
+            nonlocal out
+            plant(0x1A8, 0xFFFF0000)                        # control | data
+            plant(0x1AC, status << 16)                      # status halfword
+            a.li(A0, DATA + 0x400); a.li(A1, count)
+            a.jal("dwrite"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            for off in (0x1A4, 0x1A8, 0x1AC):
+                a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+            if report_snap:
+                for off in (0x70, 0x74, 0x78):
+                    a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+
+        for name, off in (("wait", 0x40), ("report", 0x44)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+        plant(0x1B0, DATA)                                  # the block pointer
+        plant(0x1B4, 0xBEEF)                                # the seed halfword
+        for i in range(17):
+            plant(0x400 + 4 * i, (0x1001 + 2 * i) << 16 | (0x1000 + 2 * i))
+        case(0, 0x0123)                                     # nothing to write
+        case(0x40, 0x0123)                                  # one full chunk
+        case(0x41, 0x0123)                                  # a chunk and a byte
+        case(2, 0x0523, report_snap=True)                   # busy bit stuck
+        a.lw(T1, 0x6C, S0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0xC8, S0)
+        plant(0xCC, 0x0456)                                 # flip the status on entry
+        case(0, 0x0123)                                     # tail wait times out
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "datawrite",
+            overrides={"dwrite": "harness_etc_data_write"},
+            roots=["wait", "report"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0xD0 + 4 * i) for i in range(23)],
+                         [0x123, 0xBEEF0000, 0xFFCF0000, 0x01230000,
+                          0x123, 0xBEEF0000, 0xFFCF101F, 0x01230000,
+                          0x123, 0xBEEF0000, 0xFFCF1020, 0x01230000,
+                          0x523, 0xBEEF0000, 0xFFCF1000, 0x05230000,
+                          0xA001, 0xA002, 0xE5,
+                          0, 0xBEEF0000, 0xFFCF0000, 0x04560000])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60), [DATA + 0x400, 0x123, 0xE1, 17])
+        self.assertEqual(got(0x70), [0xA001, 0xA003, 0xE6, 2])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

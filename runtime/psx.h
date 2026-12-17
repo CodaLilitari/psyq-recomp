@@ -834,6 +834,57 @@ typedef struct psx_libetc_slotclaim_layout {
  * as 5. */
 void psx_libetc_slot_claim(psx_cpu *c, uint32_t pc, const psx_libetc_slotclaim_layout *layout);
 
+/* An entry table, a shift word, a flag word, a saved
+ * word, a range base and an argument word, and three
+ * callees with their return addresses (the mode callee
+ * has three). */
+typedef struct psx_libetc_rangewalk_layout {
+    uint32_t table, shift_word, flag_word, saved_word, range_base, arg_word,
+        check_fn, check_ret, mode_fn, mode_ret2, mode_ret1, mode_ret3,
+        wait_fn, wait_ret;
+} psx_libetc_rangewalk_layout;
+
+/* Walk the range for entry a0 in 0x400 chunks, answering
+ * -1 when a0 reads 10 or above (unsigned) or when the
+ * check callee answers nonzero on the entry. Index 0
+ * walks from cursor 0xfff0 << shift for 0x10 << shift;
+ * any other index from entry << shift for
+ * (0x10000 - entry) << shift, with shift from the shift
+ * word. A flag word reading 1 is cleared for the walk
+ * and restored after; a nonzero saved word is stashed,
+ * cleared and restored likewise. Each chunk runs the
+ * mode callee on (2, cursor), (1, cursor) and (3, range
+ * base, chunk), then the wait callee on the argument
+ * word's value, advancing the cursor by 0x400. Answers
+ * 0. */
+void psx_libetc_range_walk(psx_cpu *c, uint32_t pc, const psx_libetc_rangewalk_layout *layout);
+
+/* The word holding the register-block pointer, the seed
+ * halfword's address, and two callees with their return
+ * addresses (the wait callee has four) and three report
+ * texts. */
+typedef struct psx_libetc_datawrite_layout {
+    uint32_t regs_ptr, seed_word,
+        wait_fn, wait_ret_entry, wait_ret_chunk, wait_ret_end1, wait_ret_end2,
+        report_fn, report_ret_chunk, report_ret_tail,
+        text_head, text_chunk, text_tail;
+} psx_libetc_datawrite_layout;
+
+/* Write a1 bytes of halfwords from a0 to the data
+ * register at block+0x1a8, in 0x40-byte chunks. The seed
+ * halfword lands at block+0x1a6 and the wait callee runs
+ * once first; the status halfword at block+0x1ae is
+ * saved masked to 11 bits. Per chunk the control
+ * halfword at block+0x1aa is set to (old & 0xffcf) |
+ * 0x10, the wait callee runs, status bit 0x400 is polled
+ * up to 0xf00 times (a timeout reports the head and
+ * chunk texts and carries on), and the wait callee runs
+ * twice more. At the end the control bits are cleared
+ * back off and the status field is polled until it reads
+ * as saved, again with a reported timeout (head and tail
+ * texts). */
+void psx_libetc_data_write(psx_cpu *c, uint32_t pc, const psx_libetc_datawrite_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {

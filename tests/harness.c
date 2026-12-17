@@ -837,6 +837,41 @@ void harness_etc_slot_claim(psx_cpu *c) {
     layout.text_block = 0xA002u;
     psx_libetc_slot_claim(c, 0, &layout);
 }
+void harness_etc_range_walk(psx_cpu *c) {
+    psx_libetc_rangewalk_layout layout;
+    layout.table = 0x80100090u;
+    layout.shift_word = 0x801000BCu;
+    layout.flag_word = 0x801000C0u;
+    layout.saved_word = 0x801000C4u;
+    layout.range_base = 0xB002u;
+    layout.arg_word = 0x801000C8u;
+    layout.check_fn = psx_lw(c, 0x80100040u, 0);
+    layout.check_ret = 0xE1u;
+    layout.mode_fn = psx_lw(c, 0x80100044u, 0);
+    layout.mode_ret2 = 0xE2u;
+    layout.mode_ret1 = 0xE3u;
+    layout.mode_ret3 = 0xE4u;
+    layout.wait_fn = psx_lw(c, 0x80100048u, 0);
+    layout.wait_ret = 0xE5u;
+    psx_libetc_range_walk(c, 0, &layout);
+}
+void harness_etc_data_write(psx_cpu *c) {
+    psx_libetc_datawrite_layout layout;
+    layout.regs_ptr = 0x801001B0u;
+    layout.seed_word = 0x801001B4u;
+    layout.wait_fn = psx_lw(c, 0x80100040u, 0);
+    layout.wait_ret_entry = 0xE1u;
+    layout.wait_ret_chunk = 0xE2u;
+    layout.wait_ret_end1 = 0xE3u;
+    layout.wait_ret_end2 = 0xE4u;
+    layout.report_fn = psx_lw(c, 0x80100044u, 0);
+    layout.report_ret_chunk = 0xE5u;
+    layout.report_ret_tail = 0xE6u;
+    layout.text_head = 0xA001u;
+    layout.text_chunk = 0xA002u;
+    layout.text_tail = 0xA003u;
+    psx_libetc_data_write(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);
