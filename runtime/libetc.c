@@ -1058,6 +1058,49 @@ void psx_libetc_poll_state(psx_cpu *c, uint32_t pc, const psx_libetc_poll_layout
     call_frame_close(c, pc, sp);
 }
 
+void psx_libetc_range_search(psx_cpu *c, uint32_t pc, const psx_libetc_ranges_layout *l) {
+    c->cycles += 15;
+    uint32_t value = c->r[4] << (psx_lw(c, l->shift_word, pc) & 31u);
+    uint32_t at = psx_lw(c, l->list_word, pc);
+    uint32_t answer = 0;
+    if (at != 0) {
+        c->cycles += 5;
+        for (;;) {
+            c->cycles += 9;
+            uint32_t entry = psx_lw(c, at, pc);
+            if (entry & 0x80000000u) {
+                c->cycles += 2;
+                at += 8u;
+                PSX_LOOP(c, pc + 0x78u);
+                continue;
+            }
+            c->cycles += 2;
+            if (entry & 0x40000000u) {
+                c->cycles += 1;
+                break;
+            }
+            c->cycles += 3;
+            uint32_t base = entry & 0x0FFFFFFFu;
+            if (!(base < value)) {
+                answer = 1;
+                break;
+            }
+            c->cycles += 10;
+            if (value < base + psx_lw(c, at + 4u, pc)) {
+                answer = 1;
+                break;
+            }
+            c->cycles += 2;
+            at += 8u;
+            PSX_LOOP(c, pc + 0x78u);
+        }
+    } else {
+        c->cycles += 2;
+    }
+    c->cycles += 2;
+    c->r[2] = answer;
+}
+
 void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *l) {
     c->cycles += 4;
     uint32_t sp = call_frame_open(c, pc);

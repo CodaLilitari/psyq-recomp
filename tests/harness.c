@@ -443,6 +443,14 @@ void harness_etc_poll_state(psx_cpu *c) {
     layout.cb_ret = 0xE4u;
     psx_libetc_poll_state(c, 0, &layout);
 }
+void harness_etc_range_search(psx_cpu *c) {
+    static const psx_libetc_ranges_layout layout = {0x80100170u, 0x80100134u};
+    psx_libetc_range_search(c, 0, &layout);
+}
+void harness_gte_sine_quadrant(psx_cpu *c) {
+    static const psx_libgte_sine_layout layout = {0x80180000u};
+    psx_libgte_sine_quadrant(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

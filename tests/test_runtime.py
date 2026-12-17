@@ -1276,6 +1276,48 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x1B0), word(0x1B4)), (0x111, 0x222))
         self.assertEqual(got(0xA0), [0x111, 0x222, 0xE4, 1])
 
+    def test_native_sine_and_ranges(self):
+        """The quadrant sine and the range search. The sine
+        mirrors its quarter table past 1024 and negates past
+        2048; the search answers 1 at or inside an entry's span,
+        skips bit-31 entries and stops at a bit-30 one."""
+        a = Asm(BASE)
+        a.label("sine"); a.jr(RA); a.nop()                  # natives (tests/harness.c)
+        a.label("search"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        table = 0x80180000                                  # outside the read-back window
+        a.li(T9, table)
+        for index, value in ((0, 1000), (100, 1100), (1024, 2024)):
+            a.li(T1, value); a.sh(T1, 2 * index, T9)
+        for angle in (0, 100, 1948, 2048, 2148, 3072, 3996):
+            a.li(A0, angle); a.jal("sine"); a.nop()
+            a.sw(V0, out, S0); out += 4
+        a.li(T1, 1); a.sw(T1, 0x134, S0)                    # the search shift
+        entries = [(0x80000005, 9), (100, 50), (300, 40), (0x40000000, 0)]
+        for i, (head, length) in enumerate(entries):
+            a.li(T1, head); a.sw(T1, 0x180 + 8 * i, S0)
+            a.li(T1, length); a.sw(T1, 0x184 + 8 * i, S0)
+        a.li(T1, DATA + 0x180); a.sw(T1, 0x170, S0)
+        for value in (10, 60, 80, 200):
+            a.li(A0, value); a.jal("search"); a.nop()
+            a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x170, S0)
+        a.li(A0, 10); a.jal("search"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "sinerng",
+            overrides={"sine": "harness_gte_sine_quadrant", "search": "harness_etc_range_search"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x100 + 4 * i) for i in range(7)],
+                         [1000, 1100, 1100, 1000, -1100 & 0xFFFFFFFF,
+                          -2024 & 0xFFFFFFFF, -1100 & 0xFFFFFFFF])
+        self.assertEqual([word(0x11C + 4 * i) for i in range(5)], [1, 1, 1, 0, 0])
+        self.assertEqual(out, 0x130)
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

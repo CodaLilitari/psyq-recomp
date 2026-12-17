@@ -307,6 +307,33 @@ static void trig_pair(psx_cpu *c, uint32_t pc, const psx_libgte_trig_layout *l, 
     *cos_out = (uint32_t)((int32_t)word >> 16);
 }
 
+void psx_libgte_sine_quadrant(psx_cpu *c, uint32_t pc, const psx_libgte_sine_layout *l) {
+    int32_t angle = (int32_t)c->r[4];
+    int32_t value;
+    c->cycles += 3;
+    if (angle < 2049) {
+        c->cycles += 2;
+        if (angle < 1025) {
+            c->cycles += 9;
+            value = psx_lh(c, l->sine_table + (uint32_t)(angle << 1), pc);
+        } else {
+            c->cycles += 12;
+            value = psx_lh(c, l->sine_table + (uint32_t)((2048 - angle) << 1), pc);
+        }
+    } else {
+        c->cycles += 3;
+        if (angle < 3073) {
+            c->cycles += 9;
+            value = -(int32_t)psx_lh(c, l->sine_table + (uint32_t)(angle << 1) - 0x1000u, pc);
+        } else {
+            c->cycles += 12;
+            value = -(int32_t)psx_lh(c, l->sine_table + (uint32_t)((4096 - angle) << 1), pc);
+        }
+    }
+    c->cycles += 2;
+    c->r[2] = (uint32_t)value;
+}
+
 /* The rotation-matrix builder: three halfword angles at a0 become the nine
  * halfword elements at a1 (offsets 0..16), through the sines and cosines
  * from the layout's table and a fixed web of unsigned multiplies, each

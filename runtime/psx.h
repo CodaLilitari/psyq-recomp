@@ -453,6 +453,18 @@ typedef struct psx_libetc_poll_layout {
  * pair when set. */
 void psx_libetc_poll_state(psx_cpu *c, uint32_t pc, const psx_libetc_poll_layout *layout);
 
+/* A range list word and a shift word. */
+typedef struct psx_libetc_ranges_layout {
+    uint32_t list_word, shift_word;
+} psx_libetc_ranges_layout;
+
+/* With v = a0 shifted up by the shift word, walk the 8-byte
+ * entries at the list: bit 31 skips, bit 30 answers 0, else
+ * answer 1 unless v falls past base+length (base the entry's
+ * low 28 bits, length its second word), which walks on. A
+ * null list answers 0. */
+void psx_libetc_range_search(psx_cpu *c, uint32_t pc, const psx_libetc_ranges_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
@@ -1169,6 +1181,15 @@ void psx_libgte_apply_matrix_long(psx_cpu *c, uint32_t pc);
 typedef struct psx_libgte_trig_layout {
     uint32_t trig_table;  /* packed sine/cosine words */
 } psx_libgte_trig_layout;
+
+/* The quarter-wave sine table: signed halfwords by index. */
+typedef struct psx_libgte_sine_layout {
+    uint32_t sine_table;
+} psx_libgte_sine_layout;
+
+/* Sine of a0 (a full turn in 4096) by quadrant over the
+ * quarter-wave table: mirrored past 1024, negated past 2048. */
+void psx_libgte_sine_quadrant(psx_cpu *c, uint32_t pc, const psx_libgte_sine_layout *layout);
 
 /* libgte's rotation-matrix builder (angles, matrix): three halfword angles
  * at angles become the nine halfword elements at matrix, through the
