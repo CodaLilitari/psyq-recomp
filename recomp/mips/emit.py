@@ -349,6 +349,14 @@ class FunctionEmitter:
             lines = []
             if insn.has_delay_slot:
                 slot = image.insn(a + 4)
+                if slot is None:
+                    why = func.broken.get(a + 4, "delay slot is not an instruction")
+                    if self.options.comments:
+                        lines.append(self.comment(insn))
+                    lines.append(f'psx_invalid(c, {imm32(a + 4)}, "{why}");')
+                    units.append((a, lines, None, insn_cycles(insn), True))
+                    i += 1
+                    continue
                 if self.options.comments:
                     lines += [self.comment(insn), self.comment(slot) + " /* delay slot */"]
                 lines += self.control(insn, slot)
@@ -367,6 +375,17 @@ class FunctionEmitter:
                 direct_target = (a + 4) in self.labels
                 if nxt.has_delay_slot:
                     slot = image.insn(a + 8)
+                    if slot is None:
+                        why = func.broken.get(a + 8, "delay slot is not an instruction")
+                        if self.options.comments:
+                            lines.append(self.comment(nxt))
+                        lines.append(f"c->r[{register}] = {temp};")
+                        lines.append(f'psx_invalid(c, {imm32(a + 8)}, "{why}");')
+                        if not direct_target:
+                            consumed.add(a + 4)
+                        units.append((a, lines, None, insn_cycles(insn) + insn_cycles(nxt), True))
+                        i += 1
+                        continue
                     if self.options.comments:
                         lines += [self.comment(nxt), self.comment(slot) + " /* delay slot */"]
                     lines += self.control(nxt, slot, (register, temp))

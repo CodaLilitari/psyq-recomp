@@ -315,6 +315,16 @@ class Emitted(unittest.TestCase):
             a.jr(RA); a.nop()
         self.compare(a, entries, seed=7, name="random")
 
+    def test_missing_delay_slot_emits_invalid(self):
+        """A branch at the final word of an image has no delay slot and must emit psx_invalid instead of crashing."""
+        # Single instruction at 0x80010000: jr ra (0x03e00008), no following word in the image.
+        blob = (0x03E00008).to_bytes(4, "little")
+        img = analysis.Image(0x80010000, blob)
+        prog = analysis.analyse(img, {0x80010000})
+        files = emit.emit_program(prog, emit.Options())
+        code = "".join(v for k, v in files.items() if k.startswith("recomp_"))
+        self.assertIn("psx_invalid(c, 0x80010004u", code)
+
 
 if __name__ == "__main__":
     unittest.main()
