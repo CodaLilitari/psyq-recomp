@@ -50,7 +50,10 @@ In this order, each checked against the baseline and enforced via `--disable-dev
 4. libcd (`runtime/libcd_direct.c`, done 17 December): direct ISO 9660 lookup, sector reads, STR movie ring, XA-ADPCM audio, and optional `--instant-cd`; **CD-ROM controller & DMA3 switched off (`--disable-device cdrom`)**.
 5. libmcrd / libcard (`runtime/libmcrd.c`, done 17 December): direct memory card saves over `runtime/card.c`, eliminating BIOS card event polling.
 6. libgpu (`runtime/libgpu_direct.c`, done 17 December): direct environments, ordering tables, primitives, and VRAM transfers over the host renderer; **GPU MMIO, DMA2, and DMA6 OTC switched off (`--disable-device gpu`)**.
-7. Next: libpress (MDEC movie decoding + DMA0/1), libspu / libsnd (SPU + DMA4), and hardware-accelerated GPU backend behind `libgpu_direct`.
+7. libpress (`runtime/libpress.c` + `"overlay_overrides"` in `recomp/psxrecomp.py`, done 17 December): direct MDEC movie decoding and double-buffered callbacks; **MDEC, DMA0, and DMA1 switched off (`--disable-device mdec`)**.
+8. libspu (`runtime/libspu.c`, done 17 December): direct SPU voice control, reverb presets, and sound RAM transfers; **SPU MMIO and DMA4 switched off (`--disable-device spu`)**.
+9. DMA controller (`runtime/libetc.c`, `runtime/libcd.c`, done 17 December): callback initialization skips `DPCR`/`DICR` when DMA is disabled; **DMA controller switched off (`--disable-device dma`)**, retiring 6 of 8 PlayStation hardware device models (only `irq` and `timers` remain).
+10. Next: hardware-accelerated SDL3 GPU backend behind `libgpu_direct` for HD resolution, widescreen, and texture packs.
 
 ## Phase 5: features
 
