@@ -867,6 +867,67 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x90), [7, 0, 0xE2, 1])
         self.assertEqual(word(0x164), 0xFFFFFFFF)
 
+    def test_native_clamp_delay_chain_format(self):
+        """The clamped call, the halfword-clear delay, the reset
+        chain and the code formatter. The clamp caps a1 unsigned
+        and clears its word only when the flag reads zero; the
+        formatter copies its template and writes two nibble
+        digits into it."""
+        a = Asm(BASE)
+        self._record_stub(a, "sA", 0x80, 0x5C)
+        self._record_stub(a, "sB", 0x90, 0x60)
+        self._record_stub(a, "sC", 0xA0, 0x64)
+        a.label("clamp"); a.jr(RA); a.nop()                # natives (tests/harness.c)
+        a.label("halfdelay"); a.jr(RA); a.nop()
+        a.label("chain"); a.jr(RA); a.nop()
+        a.label("fmt"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        for i, name in enumerate(("sA", "sB", "sC")):
+            a.li(T1, a.labels[name]); a.sw(T1, 0x50 + 4 * i, S0)
+        a.li(T1, 7); a.sw(T1, 0x174, S0)                    # flag 0 (unset): clear word preset
+        a.li(A0, 11); a.li(A1, 0x100); a.jal("clamp"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 1); a.sw(T1, 0x170, S0)                    # flag set: word stays
+        a.li(T1, 7); a.sw(T1, 0x174, S0)
+        a.li(A0, 11); a.li(A1, 0x80000); a.jal("clamp"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, DATA + 0x180); a.sw(T1, 0x178, S0)
+        a.li(T1, 9); a.sh(T1, 0x18A, S0)
+        a.jal("halfdelay"); a.nop()
+        for i in range(4):
+            a.li(T1, 4); a.sw(T1, 0x190 + 4 * i, S0)
+        a.jal("chain"); a.nop()
+        a.li(T1, DATA + 0x1C0)
+        for i, ch in enumerate(b"AB??EF"):
+            a.li(T1, ch); a.sb(T1, 0x1C0 + i, S0)
+        a.li(A0, 0x2A); a.li(A1, DATA + 0x1D0); a.jal("fmt"); a.nop()
+        a.li(A0, 0x25); a.li(A1, DATA + 0x1D8); a.jal("fmt"); a.nop()
+        a.li(A0, -1); a.li(A1, DATA + 0x1E0); a.jal("fmt"); a.nop()
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "clampfmt",
+            overrides={"clamp": "harness_etc_clamp_call",
+                       "halfdelay": "harness_etc_clear_half_delay",
+                       "chain": "harness_etc_reset_chain",
+                       "fmt": "harness_etc_format_code"},
+            roots=["sA", "sB", "sC"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        got = lambda base: [word(base + 4 * i) for i in range(4)]  # noqa: E731
+        # clamp: unclamped then clamped answers; the clear ran first time only
+        self.assertEqual((word(0x100), word(0x104), word(0x174)), (0x100, 0x7EFF0, 7))
+        # A: clamp twice then the chain's first; B and C once each in the chain
+        self.assertEqual(got(0x80), [11, 0x7EFF0, 0xE1, 3])
+        self.assertEqual(got(0x90), [11, 0x7EFF0, 0xE2, 1])
+        self.assertEqual(got(0xA0), [7, DATA + 0x130, 0xE3, 1])
+        self.assertEqual(int.from_bytes(ram[0x18A:0x18C], "little"), 0)
+        self.assertEqual([word(0x190 + 4 * i) for i in range(5)], [0, 0, 0, 4, 0xFFFFFFFF])
+        self.assertEqual((ram[0x1D0:0x1D6], ram[0x1D8:0x1DE], ram[0x1E0:0x1E6]),
+                         (b"AB2:EF", b"AB25EF", b"AB0/EF"))
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

@@ -314,6 +314,41 @@ typedef struct psx_libetc_flush_layout {
  * the word -1. */
 void psx_libetc_flush_word(psx_cpu *c, uint32_t pc, const psx_libetc_flush_layout *layout);
 
+/* The clamped call's parts: a clamp limit for a1, the callee,
+ * and two words — the flag tested after the call and the word
+ * cleared when it is zero. */
+typedef struct psx_libetc_clamp_layout {
+    uint32_t callee, ret, flag_word, clear_word, limit;
+} psx_libetc_clamp_layout;
+
+/* Clamp a1 at the limit (unsigned), run the callee on
+ * (a0, clamped), answer the clamped value, and clear
+ * clear_word when flag_word reads zero. */
+void psx_libetc_clamp_call(psx_cpu *c, uint32_t pc, const psx_libetc_clamp_layout *layout);
+
+/* Zero the halfword at block+10 (the block from the layout's
+ * pointer word), then a ten-count busy delay on the stack. */
+void psx_libetc_clear_half_delay(psx_cpu *c, uint32_t pc, const psx_libetc_flag_layout *layout);
+
+/* A reset chain: run first, clear three words at block and set
+ * -1 at block+16, run second, then third with two fixed
+ * arguments. */
+typedef struct psx_libetc_chain3_layout {
+    uint32_t first, ret1, block, second, ret2, third, ret3;
+    uint32_t a0_value, a1_value;
+} psx_libetc_chain3_layout;
+
+void psx_libetc_reset_chain(psx_cpu *c, uint32_t pc, const psx_libetc_chain3_layout *layout);
+
+/* A six-byte template's address for the code formatter. */
+typedef struct psx_libetc_format_layout {
+    uint32_t src;
+} psx_libetc_format_layout;
+
+/* Copy the template's six bytes to a1, then write a0's two
+ * nibbles as '0'-based digits at a1+2 and a1+3. */
+void psx_libetc_format_code(psx_cpu *c, uint32_t pc, const psx_libetc_format_layout *layout);
+
 /* Table calls: the callee is the word at table + entry_off, where
  * table is itself the word at table_word. The frame matches the
  * one-call wrappers above. */

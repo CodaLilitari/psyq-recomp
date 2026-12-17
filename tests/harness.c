@@ -282,6 +282,36 @@ void harness_etc_flush_word(psx_cpu *c) {
     layout.ret = 0xE3u;
     psx_libetc_flush_word(c, 0, &layout);
 }
+void harness_etc_clamp_call(psx_cpu *c) {
+    psx_libetc_clamp_layout layout;
+    layout.callee = psx_lw(c, 0x80100050u, 0);
+    layout.ret = 0xE1u;
+    layout.flag_word = 0x80100170u;
+    layout.clear_word = 0x80100174u;
+    layout.limit = 0x7EFF0u;
+    psx_libetc_clamp_call(c, 0, &layout);
+}
+void harness_etc_clear_half_delay(psx_cpu *c) {
+    static const psx_libetc_flag_layout layout = {0x80100178u};
+    psx_libetc_clear_half_delay(c, 0, &layout);
+}
+void harness_etc_reset_chain(psx_cpu *c) {
+    psx_libetc_chain3_layout layout;
+    layout.first = psx_lw(c, 0x80100050u, 0);
+    layout.ret1 = 0xE1u;
+    layout.block = 0x80100190u;
+    layout.second = psx_lw(c, 0x80100054u, 0);
+    layout.ret2 = 0xE2u;
+    layout.third = psx_lw(c, 0x80100058u, 0);
+    layout.ret3 = 0xE3u;
+    layout.a0_value = 7u;
+    layout.a1_value = 0x80100130u;
+    psx_libetc_reset_chain(c, 0, &layout);
+}
+void harness_etc_format_code(psx_cpu *c) {
+    static const psx_libetc_format_layout layout = {0x801001C0u};
+    psx_libetc_format_code(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);
