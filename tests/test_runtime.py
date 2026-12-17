@@ -2098,6 +2098,67 @@ class Runtime(unittest.TestCase):
         self.assertEqual([got(0x74)[0]] + got(0x74)[2:], [DATA + 0x11C, 0xE2, 2])
         self.assertEqual([got(0x88)[0]] + got(0x88)[2:], [0x66, 0xE4, 1])
 
+    def test_native_args_claims(self):
+        """The twin argument claims. Each refusal reports its
+        own text; a clean claim formats and copies the code,
+        marks the state (3, then 4 for the twin) and keeps all
+        five arguments in it. The fifth argument rides the
+        caller's stack slot."""
+        a = Asm(BASE)
+        self._record_stub(a, "claim", 0x60, 0x170)
+        self._record_stub(a, "format", 0x74, 0x174)
+        self._record_stub(a, "copy", 0x88, 0x178)
+        self._record_stub(a, "busy", 0x9C, 0x17C)
+        a.label("aclaima"); a.jr(RA); a.nop()               # natives (tests/harness.c)
+        a.label("aclaimb"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x190
+        for name, off in (("claim", 0x40), ("format", 0x44), ("copy", 0x48), ("busy", 0x4C)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+        a.li(T1, 0x80); a.sw(T1, 16, SP)                    # the fifth argument
+        a.li(T1, 2); a.sw(T1, 0x100, S0)                    # state word above zero
+        a.jal("aclaima"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(T1, 0x9C, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.sw(ZERO, 0x100, S0)                               # state+0x10 nonnegative
+        a.jal("aclaima"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(T1, 0x9C, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(T1, -1); a.sw(T1, 0x110, S0)
+        a.li(T1, 0x40); a.sw(T1, 16, SP)                    # fifth argument low bits
+        a.jal("aclaima"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(T1, 0x9C, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(T1, 0x80); a.sw(T1, 16, SP)
+        a.li(A3, 0x01); a.jal("aclaima"); a.nop()           # a3 low bits
+        a.sw(V0, out, S0); out += 4
+        a.lw(T1, 0x9C, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(A0, 0xAA); a.li(A1, 0xBB); a.li(A2, 0xCC); a.li(A3, 0x80)
+        a.jal("aclaima"); a.nop()                           # claims, mark 3
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x100, S0)
+        a.li(A0, 0x11); a.jal("aclaimb"); a.nop()           # twin B, mark 4
+        a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "argsclaim",
+            overrides={"aclaima": "harness_etc_args_claim_a", "aclaimb": "harness_etc_args_claim_b"},
+            roots=["claim", "format", "copy", "busy"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x190 + 4 * i) for i in range(10)],
+                         [0, 0xA001, 0, 0xA002, 0, 0xA003, 0, 0xA004, 1, 1])
+        self.assertEqual([word(0x100 + 4 * i) for i in range(3)], [4, 0, 0])
+        self.assertEqual([word(0x10C), word(0x114), word(0x118), word(0x11C)],
+                         [0x11, 0x80, 0x80, 0xCC])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60), [0xB004, 0xBB, 0xE4, 2])
+        self.assertEqual(got(0x74), [0x11, DATA + 0x120, 0xE1, 2])
+        self.assertEqual(got(0x88), [DATA + 0x120, 0xBB, 0xE2, 2])
+        self.assertEqual(got(0x9C), [0xA004, 0, 0xE3, 4])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

@@ -672,6 +672,24 @@ typedef struct psx_libetc_slotstate_layout {
  * plants -1 there and answers 1; anything else answers 0. */
 void psx_libetc_slot_state(psx_cpu *c, uint32_t pc, const psx_libetc_slotstate_layout *layout);
 
+/* A state block, a claim mark and name, claim, format, copy
+ * and busy callees with their return addresses, and four
+ * refusal texts. */
+typedef struct psx_libetc_argsclaim_layout {
+    uint32_t state, mark, name, claim_fn, claim_ret, format_fn, format_ret,
+        copy_fn, copy_ret, busy_fn, busy_ret,
+        text_busy, text_state, text_a4, text_a3;
+} psx_libetc_argsclaim_layout;
+
+/* Refuse with a report (answering 0) when the state word
+ * reads above zero, when the word at state+0x10 reads
+ * nonnegative, or when the stack fifth argument or a3
+ * carries low-seven bits. Else format a0 at state+0x20,
+ * copy it to a1, mark the state, clear its next two words,
+ * keep a0, a3, the stack argument and a2 at +0xc, +0x14,
+ * +0x18 and +0x1c, claim under the name and answer 1. */
+void psx_libetc_args_claim(psx_cpu *c, uint32_t pc, const psx_libetc_argsclaim_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {

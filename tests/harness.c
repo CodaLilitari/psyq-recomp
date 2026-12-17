@@ -726,6 +726,27 @@ static void harness_slot_state(psx_cpu *c, uint32_t clear_word, uint32_t name_op
 }
 void harness_etc_slot_state_a(psx_cpu *c) { harness_slot_state(c, 0x80100180u, 0xB005u); }
 void harness_etc_slot_state_b(psx_cpu *c) { harness_slot_state(c, 0x80100184u, 0xB006u); }
+static void harness_args_claim(psx_cpu *c, uint32_t mark, uint32_t name) {
+    psx_libetc_argsclaim_layout layout;
+    layout.state = 0x80100100u;
+    layout.mark = mark;
+    layout.name = name;
+    layout.claim_fn = psx_lw(c, 0x80100040u, 0);
+    layout.claim_ret = 0xE4u;
+    layout.format_fn = psx_lw(c, 0x80100044u, 0);
+    layout.format_ret = 0xE1u;
+    layout.copy_fn = psx_lw(c, 0x80100048u, 0);
+    layout.copy_ret = 0xE2u;
+    layout.busy_fn = psx_lw(c, 0x8010004Cu, 0);
+    layout.busy_ret = 0xE3u;
+    layout.text_busy = 0xA001u;
+    layout.text_state = 0xA002u;
+    layout.text_a4 = 0xA003u;
+    layout.text_a3 = 0xA004u;
+    psx_libetc_args_claim(c, 0, &layout);
+}
+void harness_etc_args_claim_a(psx_cpu *c) { harness_args_claim(c, 3u, 0xB003u); }
+void harness_etc_args_claim_b(psx_cpu *c) { harness_args_claim(c, 4u, 0xB004u); }
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);
