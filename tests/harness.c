@@ -542,6 +542,16 @@ void harness_gpu_draw_sync(psx_cpu *c) {
     l.wait = psx_lw(c, 0x8010025Cu, 0);
     psx_libgpu_draw_sync(c, 0, &l);
 }
+void harness_gpu_put_draw_env(psx_cpu *c) {
+    psx_libgpu_draw_env_direct_layout l;
+    l.limits = 0x801002B0u;
+    l.ports_base = 0x80100294u;
+    l.buffer_a = 0x80100400u;
+    l.buffer_b = 0x80100440u;
+    l.read_start = psx_lw(c, 0x80100258u, 0);
+    l.setup = psx_lw(c, 0x8010025Cu, 0);
+    psx_libgpu_put_draw_env_direct(c, 0, &l);
+}
 void harness_gpu_forward3(psx_cpu *c) {
     psx_libgpu_entry_layout l;
     l.entry = psx_lw(c, 0x80100258u, 0);

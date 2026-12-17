@@ -2973,3 +2973,88 @@ out:
     c->r[16] = psx_lw(c, sp + 16u, pc);
     c->r[29] += 24u;
 }
+
+/* One dimension clamped to one below the limit, as the draw
+ * environment writer clamps it: negative becomes 0; past the
+ * signed limit-minus-one becomes the unsigned limit-minus-one. */
+static uint32_t env_clamp(psx_cpu *c, uint32_t pc, int32_t value, uint32_t limit_at) {
+    if (value < 0) {
+        c->cycles += 1;
+        return 0;
+    }
+    c->cycles += 17;
+    if ((int32_t)psx_lh(c, limit_at, pc) - 1 < value)
+        return psx_lhu(c, limit_at, pc) - 1u;
+    c->cycles += 2;
+    return (uint32_t)(uint16_t)value;
+}
+
+/* The direct draw-environment writer: see the declaration. The E1
+ * word derives from the status word and the flags' top bit. */
+void psx_libgpu_put_draw_env_direct(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_direct_layout *l) {
+    uint32_t env = c->r[4], flags = c->r[5];
+    c->cycles += 22;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 28u, c->r[31], pc);
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    uint32_t width = env_clamp(c, pc, (int32_t)psx_lh(c, env + 4u, pc), l->limits);
+    c->cycles += 13;
+    psx_sh(c, env + 4u, width, pc);
+    uint32_t height = env_clamp(c, pc, (int32_t)psx_lh(c, env + 6u, pc), l->limits + 2u);
+    c->cycles += 10;
+    psx_sh(c, env + 6u, height, pc);
+    int wide = (psx_lhu(c, env, pc) & 0x3Fu) != 0;
+    if (!wide) {
+        c->cycles += 9;
+        wide = (psx_lhu(c, env + 4u, pc) & 0x3Fu) != 0;
+    }
+    uint32_t a = l->buffer_a, b = l->buffer_b;
+    uint32_t e1 = (psx_lw(c, psx_lw(c, l->ports_base + 4u, pc), pc) & 0x07FFu)
+                | 0xE1000000u | ((flags >> 31) << 10);
+    if (wide) {
+        c->cycles += 68;
+        psx_sw(c, a, (b & 0x00FFFFFFu) | 0x08000000u, pc);
+        psx_sw(c, a + 16u, 0xE6000000u, pc);
+        psx_sw(c, a + 4u, 0xE3000000u, pc);
+        psx_sw(c, a + 8u, 0xE4FFFFFFu, pc);
+        psx_sw(c, a + 12u, 0xE5000000u, pc);
+        psx_sw(c, a + 24u, (flags & 0x00FFFFFFu) | 0x60000000u, pc);
+        psx_sw(c, a + 20u, e1, pc);
+        psx_sw(c, a + 28u, psx_lw(c, env, pc), pc);
+        psx_sw(c, b, 0x03FFFFFFu, pc);
+        psx_sw(c, a + 32u, psx_lw(c, env + 4u, pc), pc);
+        c->r[4] = 3;
+        psx_call(c, l->read_start, pc);
+        c->cycles += 5;
+        psx_sw(c, b + 4u, c->r[2] | 0xE3000000u, pc);
+        c->r[4] = 4;
+        psx_call(c, l->read_start, pc);
+        c->cycles += 6;
+        psx_sw(c, b + 8u, c->r[2] | 0xE4000000u, pc);
+        c->r[4] = 5;
+        psx_call(c, l->read_start, pc);
+        c->cycles += 4;
+        psx_sw(c, b + 12u, c->r[2] | 0xE5000000u, pc);
+    } else {
+        c->cycles += 50;
+        psx_sw(c, a, 0x05FFFFFFu, pc);
+        psx_sw(c, a + 4u, 0xE6000000u, pc);
+        psx_sw(c, a + 12u, (flags & 0x00FFFFFFu) | 0x02000000u, pc);
+        psx_sw(c, a + 8u, e1, pc);
+        psx_sw(c, a + 16u, psx_lw(c, env, pc), pc);
+        psx_sw(c, a + 20u, psx_lw(c, env + 4u, pc), pc);
+    }
+    c->cycles += 3;
+    c->r[4] = a;
+    psx_call(c, l->setup, pc);
+    c->cycles += 23;
+    c->r[2] = 0;
+    c->r[31] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}

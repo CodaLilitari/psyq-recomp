@@ -1167,6 +1167,28 @@ typedef struct psx_libgpu_draw_sync_layout {
  * an empty ring. */
 void psx_libgpu_draw_sync(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_sync_layout *layout);
 
+/* The direct draw-environment writer's data: the dimension limit
+ * halfwords, the port pointers, its two static packet buffers, and
+ * the read-start and transfer set-up entries. */
+typedef struct psx_libgpu_draw_env_direct_layout {
+    uint32_t limits;
+    uint32_t ports_base;
+    uint32_t buffer_a;
+    uint32_t buffer_b;
+    uint32_t read_start;
+    uint32_t setup;
+} psx_libgpu_draw_env_direct_layout;
+
+/* The direct draw-environment writer (environment at a0, flags in
+ * a1): clamp the width and height in place to one below the limits;
+ * on the wide path (either low halfword not a multiple of 64) fill
+ * buffer A with the full E1/E3/E4/E5/E6 set plus the flags words,
+ * seed buffer B and correct its E3/E4/E5 words through three
+ * read-start calls (3, 4, 5); on the narrow path fill the short
+ * form. Either way the set-up entry sends buffer A and the answer
+ * is 0. */
+void psx_libgpu_put_draw_env_direct(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_direct_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;

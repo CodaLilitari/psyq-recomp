@@ -3114,6 +3114,68 @@ class Runtime(unittest.TestCase):
                          (0, 0, 0xFFFFFFFF, 3, 1))
         self.assertEqual((uword(0x1C), uword(0x20), uword(0x24)), (3, 2, 3))
 
+    def test_native_libgpu_put_draw_env_direct(self):
+        """The direct draw-environment writer: the width and height
+        clamp in place to one below the limits; the wide path fills
+        buffer A with the full command set and buffer B through three
+        read-start calls; the narrow path fills the short form; the
+        set-up entry sends buffer A either way."""
+        a = Asm(BASE)
+        a.label("readstub")                                   # logs a0, answers 0x100+a0
+        a.li(T9, DATA); a.lw(T2, 0x28, T9); a.nop(); a.sll(T3, T2, 2); a.addu(T3, T3, T9)
+        a.sw(A0, 0x80, T3); a.addiu(T2, T2, 1); a.sw(T2, 0x28, T9)
+        a.li(V0, 0x100); a.addu(V0, V0, A0); a.jr(RA); a.nop()
+        a.label("setupstub")
+        a.li(T9, DATA); a.lw(T2, 0x24, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x24, T9)
+        a.sw(A0, 0x58, T9); a.jr(RA); a.nop()
+        a.label("putenv"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["readstub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, a.labels["setupstub"]); a.sw(T1, 0x25C, S0)
+        for i in range(5):                                    # port pointers
+            a.li(T1, DATA + 0x2C0 + 4 * i); a.sw(T1, 0x294 + 4 * i, S0)
+        a.li(T1, 0x123); a.sw(T1, 0x2C4, S0)                  # status word
+        a.li(T1, 1024); a.sh(T1, 0x2B0, S0)                   # limits
+        a.li(T1, 512); a.sh(T1, 0x2B2, S0)
+        # wide: x=10, width 40, height 600 -> clamps to 511
+        a.li(T1, (7 << 16) | 10); a.sw(T1, 0x300, S0)
+        a.li(T1, (600 << 16) | 40); a.sw(T1, 0x304, S0)
+        a.li(A0, DATA + 0x300); a.li(A1, 0x80000001)
+        a.jal("putenv"); a.nop(); a.sw(V0, 0x100, S0)
+        for j in range(9):
+            a.lw(T1, 0x400 + 4 * j, S0); a.nop(); a.sw(T1, 0x110 + 4 * j, S0)
+        for j in range(4):
+            a.lw(T1, 0x440 + 4 * j, S0); a.nop(); a.sw(T1, 0x138 + 4 * j, S0)
+        a.lw(T1, 0x304, S0); a.nop(); a.sw(T1, 0x148, S0)     # rect after clamp
+        # narrow: x=0, width 64
+        a.li(T1, 7 << 16); a.sw(T1, 0x300, S0)
+        a.li(T1, (10 << 16) | 64); a.sw(T1, 0x304, S0)
+        a.li(A0, DATA + 0x300); a.li(A1, 0x80000001)
+        a.jal("putenv"); a.nop(); a.sw(V0, 0x104, S0)
+        for j in range(6):
+            a.lw(T1, 0x400 + 4 * j, S0); a.nop(); a.sw(T1, 0x150 + 4 * j, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpuputenv", overrides={"putenv": "harness_gpu_put_draw_env"},
+            roots=["readstub", "setupstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x100), uword(0x104)), (0, 0))
+        self.assertEqual((uword(0x28), uword(0x24)), (3, 2))
+        self.assertEqual([uword(0x80 + 4 * i) for i in range(3)], [3, 4, 5])
+        self.assertEqual(uword(0x58), DATA + 0x400)
+        self.assertEqual([uword(0x110 + 4 * j) for j in range(9)],
+                         [0x08100440, 0xE3000000, 0xE4FFFFFF, 0xE5000000, 0xE6000000,
+                          0xE1000523, 0x60000001, (7 << 16) | 10, (511 << 16) | 40])
+        self.assertEqual([uword(0x138 + 4 * j) for j in range(4)],
+                         [0x03FFFFFF, 0xE3000103, 0xE4000104, 0xE5000105])
+        self.assertEqual(uword(0x148), (511 << 16) | 40)
+        self.assertEqual([uword(0x150 + 4 * j) for j in range(6)],
+                         [0x05FFFFFF, 0xE6000000, 0xE1000523, 0x02000001,
+                          7 << 16, (10 << 16) | 64])
+
     def test_native_libgpu_rect_guard(self):
         """The rect debug guard: level 0 is silent; level 2 prints the
         info string with the name, then the rect string with x, y, w and
