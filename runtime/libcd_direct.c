@@ -17,7 +17,7 @@
 #include <ctype.h>
 #include <string.h>
 
-#include "devices.h"
+#include "cdda.h"
 
 /* ---- BCD / MSF helpers (psx-spx "CDROM Sector Addressing") ------------------------------------- */
 static uint8_t to_bcd(unsigned v) { return (uint8_t)(((v / 10u) << 4) | (v % 10u)); }
@@ -45,6 +45,7 @@ static uint32_t le32(const uint8_t *p) {
 enum {
     STAT_MOTOR   = 0x02,
     STAT_READING = 0x20,
+    STAT_PLAYING = 0x80,
     RING_MAX     = 256,
     RING_FREE    = 0,
     RING_FILLING = 1,
@@ -53,12 +54,14 @@ enum {
 };
 
 static int instant_reads;
-static uint8_t cd_mode;           /* bit 7: 2x, bit 6: XA-ADPCM, bit 5: whole 2340B, bit 3: filter */
+static uint8_t cd_mode;           /* bit 7: 2x, bit 6: XA-ADPCM, bit 5: whole 2340B, bit 3: filter, bit 2: report, bit 1: auto-pause */
 static uint8_t filter_file, filter_chan;
 static uint8_t cd_mix[4];
 static uint32_t setloc_lba, cur_lba;
 static int setloc_pending;
 static int reading;               /* 0 idle, 1 ReadN, 2 ReadS */
+static int playing;               /* 1 during Red Book CD-DA playback */
+static unsigned cdda_report_tick;
 static int xa_muted;
 static uint8_t last_sector[2352];
 static int sector_ready;
@@ -66,10 +69,12 @@ static uint8_t last_result[8];
 static unsigned last_result_len;
 static uint32_t sync_cb, data_cb;
 
-/* Async CdReadFile sector pump (paced by PSX_EVENT_LIBCD unless instant_reads is on). */
+/* Async CdRead / CdReadFile sector pump (paced by PSX_EVENT_LIBCD unless instant_reads is on). */
 static uint32_t file_read_lba;
 static uint32_t file_read_dst;
 static uint32_t file_read_rem;
+static uint32_t file_read_off = 24u;
+static uint32_t file_read_stride = 2048u;
 
 /* STR movie ring buffer in guest RAM: headers at ring_base[0..ring_sectors*32),
  * payload chunks at ring_base + ring_sectors*32 + slot*2016. */
@@ -90,7 +95,7 @@ static uint32_t sector_cycles(void) {
 }
 
 static uint8_t drive_status(void) {
-    return (uint8_t)(STAT_MOTOR | (reading ? STAT_READING : 0));
+    return (uint8_t)(STAT_MOTOR | (reading ? STAT_READING : 0) | (playing ? STAT_PLAYING : 0));
 }
 
 void psx_libcd_direct_set_instant(int on) { instant_reads = on ? 1 : 0; }
@@ -114,6 +119,8 @@ void psx_libcd_direct_reset(void) {
     setloc_lba = cur_lba = 0;
     setloc_pending = 0;
     reading = 0;
+    playing = 0;
+    cdda_report_tick = 0;
     xa_muted = 0;
     memset(last_sector, 0, sizeof last_sector);
     sector_ready = 0;
@@ -122,6 +129,8 @@ void psx_libcd_direct_reset(void) {
     last_result_len = 1u;
     sync_cb = data_cb = 0;
     file_read_lba = file_read_dst = file_read_rem = 0;
+    file_read_off = 24u;
+    file_read_stride = 2048u;
     ring_base = 0;
     ring_sectors = 0;
     stream_active = 0;
@@ -180,6 +189,24 @@ static void stream_ingest_sector(const uint8_t raw[2352]) {
 
 /* Pull one sector from the disc image: XA audio goes straight to the SPU; video/data goes
  * to the STR ring or last_sector (firing data_cb when registered). */
+static void dispatch_data_cb(psx_cpu *c, uint32_t pc, uint32_t intr_code, const uint8_t st[8]) {
+    if (!data_cb) return;
+    /* Preserve full guest register context across interrupt-like callback dispatch. */
+    uint32_t saved_r[32];
+    uint32_t saved_hi = c->hi, saved_lo = c->lo, saved_pc = c->pc;
+    memcpy(saved_r, c->r, sizeof saved_r);
+    uint32_t sp = (c->r[29] - 32u) & ~3u;
+    c->r[29] = sp;
+    psx_guest_write(sp + 16u, st, 8u);
+    c->r[4] = intr_code;
+    c->r[5] = sp + 16u;
+    psx_call(c, data_cb, pc);
+    memcpy(c->r, saved_r, sizeof saved_r);
+    c->hi = saved_hi;
+    c->lo = saved_lo;
+    c->pc = saved_pc;
+}
+
 static void step_sector(psx_cpu *c, uint32_t pc, int fire_cb) {
     uint8_t raw[2352];
     psx_disc_read_sector(cur_lba, raw);
@@ -199,21 +226,8 @@ static void step_sector(psx_cpu *c, uint32_t pc, int fire_cb) {
     memcpy(last_sector, raw, sizeof last_sector);
     sector_ready = 1;
     if (fire_cb && data_cb) {
-        /* Preserve full guest register context across interrupt-like callback dispatch. */
-        uint32_t saved_r[32];
-        uint32_t saved_hi = c->hi, saved_lo = c->lo, saved_pc = c->pc;
-        memcpy(saved_r, c->r, sizeof saved_r);
-        uint32_t sp = (c->r[29] - 32u) & ~3u;
-        c->r[29] = sp;
         uint8_t st[8] = {drive_status(), 0, 0, 0, 0, 0, 0, 0};
-        psx_guest_write(sp + 16u, st, sizeof st);
-        c->r[4] = 1u;          /* CdlDataReady */
-        c->r[5] = sp + 16u;
-        psx_call(c, data_cb, pc);
-        memcpy(c->r, saved_r, sizeof saved_r);
-        c->hi = saved_hi;
-        c->lo = saved_lo;
-        c->pc = saved_pc;
+        dispatch_data_cb(c, pc, 1u, st);   /* CdlDataReady */
     }
 }
 
@@ -221,12 +235,44 @@ void psx_libcd_direct_event(psx_cpu *c, uint64_t when) {
     if (file_read_rem > 0) {
         uint8_t raw[2352];
         psx_disc_read_sector(file_read_lba++, raw);
-        psx_guest_write(file_read_dst, raw + 24, 2048u);
-        file_read_dst += 2048u;
+        psx_guest_write(file_read_dst, raw + file_read_off, file_read_stride);
+        file_read_dst += file_read_stride;
         file_read_rem--;
-        if (file_read_rem > 0 || reading) {
+        if (file_read_rem > 0 || reading || playing) {
             next_sector_at += sector_cycles();
             if (next_sector_at <= when) next_sector_at = when + sector_cycles();
+            psx_schedule(PSX_EVENT_LIBCD, next_sector_at);
+        } else {
+            next_sector_at = UINT64_MAX;
+            psx_schedule(PSX_EVENT_LIBCD, UINT64_MAX);
+        }
+        return;
+    }
+    if (playing) {
+        unsigned tr_before = 1u, tr_after = 1u;
+        psx_disc_track_at(cur_lba, &tr_before, NULL);
+        int mix_silent = (cd_mix[0] | cd_mix[1] | cd_mix[2] | cd_mix[3]) == 0;
+        psx_disc_play_cdda_sector(cur_lba, xa_muted || mix_silent, 1);
+        uint32_t played_lba = cur_lba;
+        cur_lba++;
+        psx_disc_track_at(cur_lba, &tr_after, NULL);
+        if ((cd_mode & 0x02u) && (cur_lba >= psx_disc_track_start(0) || tr_after != tr_before)) {
+            playing = 0;
+            next_sector_at = UINT64_MAX;
+            psx_schedule(PSX_EVENT_LIBCD, UINT64_MAX);
+            uint8_t st[8] = {drive_status(), 0, 0, 0, 0, 0, 0, 0};
+            dispatch_data_cb(c, c->pc, 4u, st);   /* CdlDataEnd */
+            return;
+        }
+        if ((cd_mode & 0x04u) && ((cdda_report_tick++ & 15u) == 0u) && psx_disc_track_count() > 1u) {
+            uint32_t abs_sec = played_lba + 150u;
+            uint8_t rep[8] = {drive_status(), to_bcd(tr_before), 1u,
+                              to_bcd(abs_sec / 4500u), to_bcd((abs_sec / 75u) % 60u), to_bcd(abs_sec % 75u), 0u, 0u};
+            dispatch_data_cb(c, c->pc, 1u, rep);  /* CdlDataReady report */
+        }
+        if (playing) {
+            next_sector_at += 33868800u / 75u;
+            if (next_sector_at <= when) next_sector_at = when + 33868800u / 75u;
             psx_schedule(PSX_EVENT_LIBCD, next_sector_at);
         } else {
             next_sector_at = UINT64_MAX;
@@ -399,10 +445,22 @@ static void run_control(psx_cpu *c, uint32_t pc, int write_result) {
             setloc_pending = 1;
         }
         break;
+    case 0x03u: /* CdlPlay (Red Book CD-DA) */
+        if (setloc_pending) { cur_lba = setloc_lba; setloc_pending = 0; }
+        file_read_rem = 0;
+        reading = 0;
+        stream_active = 0;
+        sector_ready = 0;
+        playing = 1;
+        cdda_report_tick = 0;
+        next_sector_at = c->cycles + 33868800u / 75u;
+        psx_schedule(PSX_EVENT_LIBCD, next_sector_at);
+        break;
     case 0x06u: /* CdlReadN */
     case 0x1Bu: /* CdlReadS */
         if (setloc_pending) { cur_lba = setloc_lba; setloc_pending = 0; }
         file_read_rem = 0;
+        playing = 0;
         reading = (com == 0x1Bu) ? 2 : 1;
         sector_ready = 0;
         if (instant_reads && !stream_active && !data_cb && !(cd_mode & 0x40u)) {
@@ -417,6 +475,7 @@ static void run_control(psx_cpu *c, uint32_t pc, int write_result) {
     case 0x1Cu: /* CdlReset */
         file_read_rem = 0;
         reading = 0;
+        playing = 0;
         stream_active = 0;
         sector_ready = 0;
         next_sector_at = UINT64_MAX;
@@ -426,6 +485,7 @@ static void run_control(psx_cpu *c, uint32_t pc, int write_result) {
         cd_mode = 0x20u;
         file_read_rem = 0;
         reading = 0;
+        playing = 0;
         stream_active = 0;
         sector_ready = 0;
         next_sector_at = UINT64_MAX;
@@ -448,8 +508,10 @@ static void run_control(psx_cpu *c, uint32_t pc, int write_result) {
         custom_result = 1;
         break;
     case 0x11u: /* CdlGetlocP */ {
-        uint32_t absolute = cur_lba + 150u, relative = cur_lba;
-        last_result[0] = 1u;
+        unsigned tr = 1u;
+        uint32_t relative = cur_lba, absolute = cur_lba + 150u;
+        psx_disc_track_at(cur_lba, &tr, &relative);
+        last_result[0] = to_bcd(tr);
         last_result[1] = 1u;
         last_result[2] = to_bcd(relative / 4500u);
         last_result[3] = to_bcd((relative / 75u) % 60u);
@@ -464,13 +526,13 @@ static void run_control(psx_cpu *c, uint32_t pc, int write_result) {
     case 0x13u: /* CdlGetTN */
         last_result[0] = drive_status();
         last_result[1] = 1u;
-        last_result[2] = 1u;
+        last_result[2] = to_bcd(psx_disc_track_count());
         last_result_len = 3u;
         custom_result = 1;
         break;
     case 0x14u: /* CdlGetTD */ {
         unsigned track = param ? from_bcd((uint8_t)psx_lbu(c, param, pc)) : 0u;
-        uint32_t at = (track == 0u) ? (psx_disc_sector_count() + 150u) : 150u;
+        uint32_t at = psx_disc_track_start(track) + 150u;
         last_result[0] = drive_status();
         last_result[1] = to_bcd(at / 4500u);
         last_result[2] = to_bcd((at / 75u) % 60u);
@@ -483,6 +545,7 @@ static void run_control(psx_cpu *c, uint32_t pc, int write_result) {
         if (setloc_pending) { cur_lba = setloc_lba; setloc_pending = 0; }
         file_read_rem = 0;
         reading = 0;
+        playing = 0;
         stream_active = 0;
         sector_ready = 0;
         next_sector_at = UINT64_MAX;
@@ -590,8 +653,11 @@ void psx_libcd_direct_read_file(psx_cpu *c, uint32_t pc) {
     /* PSY-Q CdReadFile enables whole-sector mode (bit 5) to check sector headers and leaves it set. */
     cd_mode |= 0x20u;
     reading = 0;
+    playing = 0;
     stream_active = 0;
     sector_ready = 0;
+    file_read_off = 24u;
+    file_read_stride = 2048u;
     if (instant_reads || nsec == 0) {
         uint8_t raw[2352];
         for (uint32_t s = 0; s < nsec; s++) {
@@ -609,6 +675,46 @@ void psx_libcd_direct_read_file(psx_cpu *c, uint32_t pc) {
         psx_schedule(PSX_EVENT_LIBCD, next_sector_at);
     }
     c->r[2] = to_read;
+}
+
+void psx_libcd_direct_read(psx_cpu *c, uint32_t pc) {
+    (void)pc;
+    uint32_t sectors = c->r[4], dst = c->r[5], mode = c->r[6];
+    if (setloc_pending) { cur_lba = setloc_lba; setloc_pending = 0; }
+    uint32_t size_bits = mode & 0x30u;
+    if (size_bits == 0x00u) {
+        file_read_off = 24u;
+        file_read_stride = 2048u;
+    } else if (size_bits == 0x20u) {
+        file_read_off = 12u;
+        file_read_stride = 2340u;
+    } else {
+        file_read_off = 24u;
+        file_read_stride = 2328u;
+    }
+    cd_mode = (uint8_t)((mode & 0xFFu) | 0x20u);
+    reading = 0;
+    playing = 0;
+    stream_active = 0;
+    sector_ready = 0;
+    if (instant_reads || sectors == 0) {
+        uint8_t raw[2352];
+        for (uint32_t s = 0; s < sectors; s++) {
+            psx_disc_read_sector(cur_lba++, raw);
+            psx_guest_write(dst + s * file_read_stride, raw + file_read_off, file_read_stride);
+        }
+        file_read_rem = 0;
+        next_sector_at = UINT64_MAX;
+        psx_schedule(PSX_EVENT_LIBCD, UINT64_MAX);
+    } else {
+        file_read_lba = cur_lba;
+        file_read_dst = dst;
+        file_read_rem = sectors;
+        cur_lba += sectors;
+        next_sector_at = c->cycles + sector_cycles();
+        psx_schedule(PSX_EVENT_LIBCD, next_sector_at);
+    }
+    c->r[2] = 1u;
 }
 
 void psx_libcd_direct_read_sync(psx_cpu *c, uint32_t pc) {
@@ -648,6 +754,7 @@ void psx_libcd_direct_stream_start(psx_cpu *c, uint32_t pc) {
     stream_active = (mode & 0x100u) ? 1 : 0;
     if (setloc_pending) { cur_lba = setloc_lba; setloc_pending = 0; }
     file_read_rem = 0;
+    playing = 0;
     reading = 2;
     sector_ready = 0;
     next_sector_at = c->cycles + sector_cycles();
@@ -659,10 +766,30 @@ void psx_libcd_direct_stream_stop(psx_cpu *c, uint32_t pc) {
     (void)pc;
     stream_active = 0;
     reading = 0;
+    playing = 0;
     sector_ready = 0;
     next_sector_at = UINT64_MAX;
     psx_schedule(PSX_EVENT_LIBCD, UINT64_MAX);
     ring_clear();
+    c->r[2] = 0u;
+}
+
+void psx_libcd_direct_st_clear_ring(psx_cpu *c, uint32_t pc) {
+    (void)pc;
+    ring_clear();
+    c->r[2] = 0u;
+}
+
+void psx_libcd_direct_st_set_mask(psx_cpu *c, uint32_t pc) {
+    (void)pc;
+    /* a0 = mask (1 = mask enabled), a1 = start_frame, a2 = end_frame */
+    if (c->r[4]) {
+        stream_start_frame = c->r[5];
+        stream_end_frame = c->r[6];
+    } else {
+        stream_start_frame = 0u;
+        stream_end_frame = 0xFFFFFFFFu;
+    }
     c->r[2] = 0u;
 }
 

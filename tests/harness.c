@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "devices.h"
+#include "cdda.h"
 
 extern const psx_function recomp_functions[];
 extern const unsigned recomp_function_count;
@@ -1773,6 +1774,7 @@ void harness_cd_direct_get_sector(psx_cpu *c) { psx_libcd_direct_get_sector(c, 0
 void harness_cd_direct_data_sync(psx_cpu *c) { psx_libcd_direct_data_sync(c, 0); }
 void harness_cd_direct_search_file(psx_cpu *c) { psx_libcd_direct_search_file(c, 0); }
 void harness_cd_direct_read_file(psx_cpu *c) { psx_libcd_direct_read_file(c, 0); }
+void harness_cd_direct_read(psx_cpu *c) { psx_libcd_direct_read(c, 0); }
 void harness_cd_direct_read_sync(psx_cpu *c) { psx_libcd_direct_read_sync(c, 0); }
 void harness_cd_direct_st_set_ring(psx_cpu *c) { psx_libcd_direct_st_set_ring(c, 0); }
 void harness_cd_direct_st_set_stream(psx_cpu *c) { psx_libcd_direct_st_set_stream(c, 0); }

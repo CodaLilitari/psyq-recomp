@@ -9289,6 +9289,85 @@ class Runtime(unittest.TestCase):
         self.assertEqual(ram[0x180:0x190], bytes(16))
         self.assertEqual(word(0x164), 0)
 
+    def test_cdda_cue_and_direct_read(self):
+        """Multi-track CUE sheet parsing, GetTN/GetTD, direct CdRead, and Red Book CD-DA playback with cdrom disabled."""
+        # Track 01: 10 data sectors; sector 2 carries magic payload at user-data offset 24
+        t1 = bytearray(10 * 2352)
+        t1[2 * 2352 + 24:2 * 2352 + 32] = b"TERASKAS"
+        t1_path = self.tmp / "disc_t01.bin"
+        t1_path.write_bytes(t1)
+        # Track 02: 4 audio sectors (2 pregap + 2 loud PCM tone sectors)
+        t2 = bytearray(4 * 2352)
+        for sec in (2, 3):
+            base = sec * 2352
+            for i in range(588):
+                s = 12000 if (i & 8) else -12000
+                t2[base + 4 * i:base + 4 * i + 2] = s.to_bytes(2, "little", signed=True)
+                t2[base + 4 * i + 2:base + 4 * i + 4] = s.to_bytes(2, "little", signed=True)
+        t2_path = self.tmp / "disc_t02.bin"
+        t2_path.write_bytes(t2)
+        cue_path = self.tmp / "disc.cue"
+        cue_path.write_text(
+            'FILE "disc_t01.bin" BINARY\n'
+            '  TRACK 01 MODE2/2352\n'
+            '    INDEX 01 00:00:00\n'
+            'FILE "disc_t02.bin" BINARY\n'
+            '  TRACK 02 AUDIO\n'
+            '    INDEX 00 00:00:00\n'
+            '    INDEX 01 00:00:02\n',
+            encoding="utf-8",
+        )
+
+        a = Asm(BASE)
+        for s in ("cd_init", "cd_ctl", "cd_read", "cd_rsync"):
+            a.label(s); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.jal("cd_init"); a.nop()
+        # GetTN -> DATA+0x00 (expect [stat, 0x01, 0x02])
+        a.li(A0, 0x13); a.li(A1, 0); a.addiu(A2, S0, 0x00); a.jal("cd_ctl"); a.nop()
+        # GetTD(2) -> DATA+0x08 (track 2 INDEX 01 is at LBA 10+2=12, +150 = 162 -> 00:02:12 -> mm=00, ss=02)
+        a.li(T0, 2); a.sb(T0, 0x04, S0)
+        a.li(A0, 0x14); a.addiu(A1, S0, 0x04); a.addiu(A2, S0, 0x08); a.jal("cd_ctl"); a.nop()
+        # Setloc(LBA 2 -> MSF 00:02:02) + CdRead(1, DATA+0x80, 0x80) + CdReadSync(0, 0)
+        a.li(T0, 0x00020200); a.sw(T0, 0x10, S0)
+        a.li(A0, 0x02); a.addiu(A1, S0, 0x10); a.li(A2, 0); a.jal("cd_ctl"); a.nop()
+        a.li(A0, 1); a.addiu(A1, S0, 0x80); a.li(A2, 0x80); a.jal("cd_read"); a.nop()
+        a.li(A0, 0); a.li(A1, 0); a.jal("cd_rsync"); a.nop()
+        # Setloc(LBA 12 -> MSF 00:02:12 BCD = {0x00, 0x02, 0x12}) + Play
+        a.li(T0, 0x00120200); a.sw(T0, 0x14, S0)
+        a.li(A0, 0x03); a.addiu(A1, S0, 0x14); a.li(A2, 0); a.jal("cd_ctl"); a.nop()
+        # Wait ~2 sectors (~950,000 cycles) so CD-DA feeds SPU and mixes audio
+        a.li(T0, 180000)
+        a.label("spin")
+        a.addiu(T0, T0, -1)
+        a.bne(T0, ZERO, "spin"); a.nop()
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+
+        sound_file = self.tmp / "cdda-direct.pcm"
+        stop, _, ram = self.run_program(
+            a, "main", "cdda-direct",
+            overrides={
+                "cd_init": "harness_cd_direct_init",
+                "cd_ctl": "harness_cd_direct_control",
+                "cd_read": "harness_cd_direct_read",
+                "cd_rsync": "harness_cd_direct_read_sync",
+            },
+            env={
+                "HARNESS_DISC": str(cue_path),
+                "HARNESS_DISABLE_DEVICE": "cdrom",
+                "HARNESS_SOUND": str(sound_file),
+            },
+        )
+        self.assertEqual(stop, 5, self.last_stderr)
+        self.assertEqual(list(ram[0x01:0x03]), [0x01, 0x02])
+        self.assertEqual(list(ram[0x09:0x0B]), [0x00, 0x02])
+        self.assertEqual(ram[0x80:0x88], b"TERASKAS")
+        pcm = sound_file.read_bytes()
+        samples = [int.from_bytes(pcm[i:i + 2], "little", signed=True) for i in range(0, len(pcm), 2)]
+        self.assertGreater(max(abs(s) for s in samples), 2000)
+
 
 if __name__ == "__main__":
     unittest.main()
