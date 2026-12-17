@@ -1460,7 +1460,7 @@ disp_check:
     }
     if (same) {
         c->cycles += 8;
-        if (psx_lbu(c, env + 18u, pc) == 8) goto store;
+        if (psx_lbu(c, env + 18u, pc) != 8) goto store;
     }
     }
     c->cycles += 2;
@@ -1559,7 +1559,9 @@ disp_check:
         }
         top = a1;
         c->cycles += 5;
-        if (!(bottom < top + 2)) {
+        if (bottom < top + 2) {
+            bottom = top + 2;
+        } else {
             c->cycles += 1;
             a1 = 258;
             c->cycles += 2;
@@ -1614,7 +1616,9 @@ disp_check:
         }
         top = a1;
         c->cycles += 5;
-        if (!(bottom < top + 2)) {
+        if (bottom < top + 2) {
+            bottom = top + 2;
+        } else {
             c->cycles += 2;
             a1 = 305;
             c->cycles += 2;

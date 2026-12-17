@@ -3378,11 +3378,11 @@ class Runtime(unittest.TestCase):
     def test_native_libgpu_set_draw_env(self):
         """The draw-environment setter always sends the 0x05 clip
         command; on a fresh cache it also sends the mode word and the
-        clamped 0x06/0x07 window and caches the 20 bytes; with the
-        display rect already cached but the mode byte not 8 it
-        resends only the window; once the getter answers 8 the mode
-        is resent and the window skipped; with everything cached only
-        the 0x05 goes out."""
+        clamped 0x06/0x07 window and caches the 20 bytes; with
+        everything cached and the mode byte not 8 only the 0x05 goes
+        out; with the getter answering 8 the mode is resent (the byte
+        differs) and the window recomputed under the PAL clamps, and
+        with the byte cached at 8 the window alone is resent."""
         a = Asm(BASE)
         a.label("workerstub")
         a.li(T9, DATA); a.lw(T3, 0x50, T9); a.nop()
@@ -3412,6 +3412,8 @@ class Runtime(unittest.TestCase):
         a.li(T1, 8); a.sb(T1, 0x37D, S0)                     # centring byte, class 1
         a.li(T1, 600); a.sh(T1, 0x358, S0)
         a.li(T1, 3200); a.sh(T1, 0x35A, S0)
+        a.li(T1, 600); a.sh(T1, 0x3F8, S0)                     # mode-8/class-1 pair
+        a.li(T1, 3200); a.sh(T1, 0x3FA, S0)
         e = 0x400
         for off, v in ((0, 10), (2, 20), (4, 320), (6, 240), (8, 0), (10, 0),
                        (12, 320), (14, 240)):
@@ -3431,10 +3433,10 @@ class Runtime(unittest.TestCase):
         a.li(A0, DATA + e)
         a.jal("drawenv"); a.nop()
         a.lw(T1, 0x50, S0); a.nop(); a.sw(T1, 0x110, S0)
-        for i in range(10):
+        for i in range(12):
             a.lw(T1, 4 * i, S0); a.nop(); a.sw(T1, 0x114 + 4 * i, S0)
         for i, src in enumerate((0x58, 0x5C, 0x60)):
-            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x13C + 4 * i, S0)
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x144 + 4 * i, S0)
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
         stop, _, ram = self.run_program(
             a, "main", "gpudrawenv",
@@ -3445,12 +3447,13 @@ class Runtime(unittest.TestCase):
         env = DATA + 0x400
         self.assertEqual(uword(0x100), env)
         self.assertEqual(tuple((uword(0x104 + 4 * i) - DATA) // 4 for i in range(4)),
-                         (4, 7, 9, 10))
-        self.assertEqual(tuple(uword(0x114 + 4 * i) for i in range(10)),
+                         (4, 5, 9, 12))
+        self.assertEqual(tuple(uword(0x114 + 4 * i) for i in range(12)),
                          (0x0500500A, 0x08000001, 0x06CDA258, 0x07040010,
-                          0x0500500A, 0x06CDA258, 0x07040010,
-                          0x0500500A, 0x08000001, 0x0500500A))
-        self.assertEqual(tuple(uword(0x13C + 4 * i) for i in range(3)),
+                          0x0500500A,
+                          0x0500500A, 0x08000001, 0x06CBC258, 0x07040C13,
+                          0x0500500A, 0x06CBC258, 0x07040C13))
+        self.assertEqual(tuple(uword(0x144 + 4 * i) for i in range(3)),
                          (DATA + 0x282 + 106, env, 20))
 
     def test_native_libgpu_display(self):
