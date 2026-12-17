@@ -9241,6 +9241,24 @@ class Runtime(unittest.TestCase):
         self.assertEqual(ram[0x100:0x105], b"abcd\x00")
         self.assertEqual(word(0x144), 0x12345678)
 
+    def test_bios_krom2rawadd(self):
+        """BIOS B(51h) Krom2RawAdd returns BIOS ROM offsets for valid Shift-JIS codes and -1 otherwise."""
+        a = Asm(BASE)
+        a.label("krom"); a.li(T2, 0xB0); a.jr(T2); a.li(T1, 0x51)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(A0, 0x8140); a.jal("krom"); a.nop(); a.sw(V0, 0x100, S0)
+        a.li(A0, 0x889F); a.jal("krom"); a.nop(); a.sw(V0, 0x104, S0)
+        a.li(A0, 0x0041); a.jal("krom"); a.nop(); a.sw(V0, 0x108, S0)
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(a, "main", "bios-krom")
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0x100), 0xBFC66000)
+        self.assertEqual(word(0x104), 0xBFC69D68)
+        self.assertEqual(word(0x108), 0xFFFFFFFF)
+
     def test_bios_strncpy_bcopy_qsort_calloc(self):
         """BIOS A(1Ah) strncpy, A(27h) bcopy, A(2Ch) memmove, A(2Dh) memcmp, A(31h) qsort, A(37h) calloc."""
         a = Asm(BASE)

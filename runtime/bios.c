@@ -58,6 +58,7 @@ static const bios_name names[] = {
     {'B', 0x44, "FileRename"}, {'B', 0x45, "FileDelete"}, {'B', 0x46, "FileUndelete"}, {'B', 0x47, "AddDevice"},
     {'B', 0x4A, "InitCard"}, {'B', 0x4B, "StartCard"}, {'B', 0x4C, "StopCard"},
     {'B', 0x4E, "write_card_sector"}, {'B', 0x4F, "read_card_sector"}, {'B', 0x50, "allow_new_card"},
+    {'B', 0x51, "Krom2RawAdd"},
     {'B', 0x54, "GetLastError"}, {'B', 0x55, "GetLastFileError"}, {'B', 0x56, "GetC0Table"}, {'B', 0x57, "GetB0Table"},
     {'B', 0x59, "testdevice"},
     {'B', 0x5B, "ChangeClearPad"}, {'B', 0x5C, "_card_status"}, {'B', 0x5D, "_card_wait"},
@@ -1030,6 +1031,21 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             RET(card_state[a0 & 1u]);
             break;
         case 0x50: break;                      /* allow_new_card */
+        case 0x51: { /* Krom2RawAdd(shiftjis_code): psx-spx "BIOS Font" (15x15 = 30 B/glyph in BIOS ROM) */
+            uint32_t sjis = a0 & 0xFFFFu;
+            uint32_t hi = (sjis >> 8) & 0xFFu, lo = sjis & 0xFFu;
+            uint32_t addr = 0xFFFFFFFFu;
+            if (lo >= 0x40u && lo <= 0xFCu && lo != 0x7Fu) {
+                uint32_t col = lo - (lo >= 0x80u ? 0x41u : 0x40u);
+                if (sjis >= 0x8140u && sjis <= 0x84BEu) {
+                    addr = 0xBFC66000u + ((hi - 0x81u) * 188u + col) * 30u;
+                } else if (sjis >= 0x889Fu && sjis <= 0x9872u) {
+                    addr = 0xBFC69D68u + ((hi - 0x88u) * 188u + col - 94u) * 30u;
+                }
+            }
+            RET(addr);
+            break;
+        }
         case 0x56: RET(C0_TABLE); break;       /* GetC0Table */
         case 0x57: RET(B0_TABLE); break;       /* GetB0Table */
         case 0x5B: { uint32_t old = clear_pad; clear_pad = a0; RET(old); break; }   /* ChangeClearPad */
