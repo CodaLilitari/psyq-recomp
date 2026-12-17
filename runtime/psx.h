@@ -1318,6 +1318,24 @@ typedef struct psx_libcd_handler_layout {
  * loops either way. */
 void psx_libcd_handler_body(psx_cpu *c, uint32_t pc, const psx_libcd_handler_layout *layout);
 
+/* The waiting twin of the channel kick: 0x2000943 and
+ * 0x1323 in the program, the status poll from the first
+ * read, the 0x11000000 kick, a poll for the channel word's
+ * bit 24 to clear, then 0x1325 restored; answers 0. */
+void psx_libcd_channel_kick_wait(psx_cpu *c, uint32_t pc, const psx_libcd_kick_layout *layout);
+
+/* A base pointer word and the four CD port pointer words. */
+typedef struct psx_libcd_voltail_layout {
+    uint32_t base_word, port0_word, port2_word, port3_word, port1_word;
+} psx_libcd_voltail_layout;
+
+/* When the halfwords at base+0x1b8 and +0x1ba both read
+ * zero, plant 0x3fff at base+0x180 and +0x182; always plant
+ * 0x3fff at +0x1b0 and +0x1b2 and 0xc001 at +0x1aa. Then
+ * send the four stack bytes 0x80, 0, 0x80, 0 to the CD
+ * ports under indices 2 and 3 and 0x20 last; answer 0. */
+void psx_libcd_volume_tail(psx_cpu *c, uint32_t pc, const psx_libcd_voltail_layout *layout);
+
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {
     uint32_t state;              /* the streaming state words */

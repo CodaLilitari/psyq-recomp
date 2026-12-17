@@ -672,6 +672,17 @@ void harness_cd_handler_body(psx_cpu *c) {
     layout.cb_b_ret = 0xE3u;
     psx_libcd_handler_body(c, 0, &layout);
 }
+void harness_cd_channel_kick_wait(psx_cpu *c) {
+    static const psx_libcd_kick_layout layout = {{
+        0x80100100u, 0x80100104u, 0x80100108u, 0x8010010Cu,
+        0x80100110u, 0x80100114u, 0x80100118u, 0x8010011Cu}};
+    psx_libcd_channel_kick_wait(c, 0, &layout);
+}
+void harness_cd_volume_tail(psx_cpu *c) {
+    static const psx_libcd_voltail_layout layout = {
+        0x80100100u, 0x80100104u, 0x80100108u, 0x8010010Cu, 0x80100110u};
+    psx_libcd_volume_tail(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

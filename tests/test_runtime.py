@@ -1912,6 +1912,55 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x74), [0xA1, 0xAAAA, 0xE2, 4])
         self.assertEqual(got(0x88), [0xB0, 0xBBBB, 0xE3, 3])
 
+    def test_native_kick_wait_and_volume_tail(self):
+        """The waiting channel kick and the volume tail. The
+        kick's first poll is satisfied by the aliased store
+        (0x43 has bit 6) and its second by running the DMA
+        channel the model completes at once. The volume tail
+        plants its extra pair only when both guard halfwords
+        read zero, and its port bytes land in order."""
+        a = Asm(BASE)
+        a.label("kickw"); a.jr(RA); a.nop()                 # natives (tests/harness.c)
+        a.label("volt"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x190
+        a.lui(T9, 0x1F80)
+        a.lw(T1, 0x10F0, T9); a.nop()                       # enable DMA channel 3
+        a.ori(T1, T1, 0x8000); a.sw(T1, 0x10F0, T9)
+        for i, value in enumerate((DATA + 0x140, DATA + 0x144, DATA + 0x140, DATA + 0x148,
+                                   DATA + 0x14C, 0x1F8010B0, 0x1F8010B4, 0x1F8010B8)):
+            a.li(T1, value); a.sw(T1, 0x100 + 4 * i, S0)
+        a.li(T1, 0x2000); a.sw(T1, 0x14C, S0)
+        a.li(A0, DATA + 0x400); a.li(A1, 1); a.jal("kickw"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        for off in (0x140, 0x144, 0x148, 0x14C):
+            a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(T1, DATA + 0x40); a.sw(T1, 0x100, S0)          # the volume base
+        for i, off in enumerate((0x160, 0x161, 0x162, 0x163)):
+            a.li(T1, DATA + off); a.sw(T1, 0x104 + 4 * i, S0)
+        a.jal("volt"); a.nop()                              # both guards zero
+        a.sw(V0, out, S0); out += 4
+        a.lhu(T1, 0x1C0, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.sh(ZERO, 0x1C0, S0)
+        a.li(T1, 1); a.sh(T1, 0x1F8, S0)                    # first guard nonzero
+        a.jal("volt"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "kickvolt",
+            overrides={"kickw": "harness_cd_channel_kick_wait", "volt": "harness_cd_volume_tail"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        half = lambda o: int.from_bytes(ram[o:o + 2], "little")  # noqa: E731
+        self.assertEqual([word(0x190 + 4 * i) for i in range(5)],
+                         [0, 0x2000943, 0x80, 0x1325, 0xA000])
+        self.assertEqual([word(0x1A4), word(0x1A8), word(0x1AC)], [0, 0x3FFF, 0])
+        self.assertEqual(half(0x1C0), 0)                    # not replanted
+        self.assertEqual([half(0x1EA), half(0x1F0), half(0x1F2)], [0xC001, 0x3FFF, 0x3FFF])
+        self.assertEqual(word(0x160), 0x80200003)           # the port bytes in order
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""
