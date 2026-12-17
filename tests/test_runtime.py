@@ -1790,6 +1790,74 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x60), [0xA004, 0x01, 0xE1, 4])
         self.assertEqual(got(0x74), [0xB006, 0x80, 0xE2, 2])
 
+    def test_native_mode_bit_and_retry(self):
+        """The mode bit setter and the buffer retry. The bit
+        clears on 0, sets on 1 through either the flag word or
+        a zero check answer, clears on a nonzero check answer,
+        and holds for other arguments (the answer always the
+        mode word). The retry refuses a set state at -1,
+        answers 0 on the first success and 1 after fifteen
+        failures, the third callee seeing the attempt index."""
+        a = Asm(BASE)
+        self._record_stub(a, "check", 0xC4, 0x1E4)
+        self._record_stub(a, "busy", 0x60, 0x1D0)
+        self._record_stub(a, "fa", 0x74, 0x1D4)
+        self._record_stub(a, "fb", 0x88, 0x1D8)
+        self._record_stub(a, "fc", 0x9C, 0x1DC)
+        self._record_stub(a, "fd", 0xB0, 0x1E0)
+        a.label("bit"); a.jr(RA); a.nop()                   # natives (tests/harness.c)
+        a.label("retry"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x190
+        a.li(T1, a.labels["check"]); a.sw(T1, 0x40, S0)
+        a.li(T1, DATA + 0x40); a.sw(T1, 0x100, S0)          # the bit's base
+        a.li(T1, 0xFFFF); a.sh(T1, 0x1EA, S0)               # base+0x1aa
+        a.li(A0, 0); a.jal("bit"); a.nop()                  # clear
+        a.sw(V0, out, S0); out += 4
+        a.sh(ZERO, 0x1EA, S0); a.li(T1, 1); a.sw(T1, 0x108, S0)   # flag set
+        a.li(A0, 1); a.jal("bit"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x108, S0); a.sw(ZERO, 0x1E4, S0)        # check answers 0
+        a.li(A0, 1); a.jal("bit"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 0xFFFF); a.sh(T1, 0x1EA, S0)
+        a.li(T1, 1); a.sw(T1, 0x1E4, S0)                    # check answers 1
+        a.li(A0, 1); a.jal("bit"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.li(A0, 7); a.jal("bit"); a.nop()                  # other: read back
+        a.sw(V0, out, S0); out += 4
+        for name, off in (("busy", 0x44), ("fa", 0x48), ("fb", 0x4C),
+                          ("fc", 0x50), ("fd", 0x54)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+        a.li(T1, 1); a.sw(T1, 0x180, S0)                    # state set
+        a.li(A0, 0x42); a.jal("retry"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x180, S0)
+        a.li(T1, 3); a.sw(T1, 0x1E0, S0)                    # D succeeds at once
+        a.li(A0, 0x42); a.jal("retry"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x1E0, S0)                               # D never succeeds
+        a.li(A0, 0x42); a.jal("retry"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "bitretry",
+            overrides={"bit": "harness_etc_mode_bit", "retry": "harness_etc_buffer_retry"},
+            roots=["check", "busy", "fa", "fb", "fc", "fd"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        half = lambda o: int.from_bytes(ram[o:o + 2], "little")  # noqa: E731
+        self.assertEqual([word(0x190 + 4 * i) for i in range(5)], [0, 1, 1, 0, 0])
+        self.assertEqual(half(0x1EA), 0xFF7F)
+        self.assertEqual([word(0x1A4 + 4 * i) for i in range(3)], [0xFFFFFFFF, 0, 1])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0xC4)[3], 2)                   # the check ran twice
+        self.assertEqual([got(0x60)[0]] + got(0x60)[2:], [0xBEE5, 0xE2, 1])
+        self.assertEqual(got(0x9C), [0x42, 14, 0xE5, 16])   # attempts 0..14 plus one
+        self.assertEqual(got(0xB0)[3], 16)
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

@@ -626,6 +626,32 @@ static void harness_marked_claim(psx_cpu *c, uint32_t mark, uint32_t name) {
 }
 void harness_etc_marked_claim_a(psx_cpu *c) { harness_marked_claim(c, 5u, 0xB005u); }
 void harness_etc_marked_claim_b(psx_cpu *c) { harness_marked_claim(c, 6u, 0xB006u); }
+void harness_etc_mode_bit(psx_cpu *c) {
+    psx_libetc_modebit_layout layout;
+    layout.base_word = 0x80100100u;
+    layout.mode_word = 0x80100104u;
+    layout.flag_word = 0x80100108u;
+    layout.value_word = 0x8010010Cu;
+    layout.check_fn = psx_lw(c, 0x80100040u, 0);
+    layout.check_ret = 0xE1u;
+    psx_libetc_mode_bit(c, 0, &layout);
+}
+void harness_etc_buffer_retry(psx_cpu *c) {
+    psx_libetc_retry_layout layout;
+    layout.state = 0x80100180u;
+    layout.busy_fn = psx_lw(c, 0x80100044u, 0);
+    layout.busy_arg = 0xBEE5u;
+    layout.busy_ret = 0xE2u;
+    layout.fn_a = psx_lw(c, 0x80100048u, 0);
+    layout.ret_a = 0xE3u;
+    layout.fn_b = psx_lw(c, 0x8010004Cu, 0);
+    layout.ret_b = 0xE4u;
+    layout.fn_c = psx_lw(c, 0x80100050u, 0);
+    layout.ret_c = 0xE5u;
+    layout.fn_d = psx_lw(c, 0x80100054u, 0);
+    layout.ret_d = 0xE6u;
+    psx_libetc_buffer_retry(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

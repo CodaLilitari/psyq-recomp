@@ -609,6 +609,33 @@ typedef struct psx_libetc_markclaim_layout {
  * name and answer 1. */
 void psx_libetc_marked_claim(psx_cpu *c, uint32_t pc, const psx_libetc_markclaim_layout *layout);
 
+/* A base pointer word, a mode word, a flag word, a value
+ * word and a check callee with its return address. */
+typedef struct psx_libetc_modebit_layout {
+    uint32_t base_word, mode_word, flag_word, value_word, check_fn, check_ret;
+} psx_libetc_modebit_layout;
+
+/* Answer the mode word. On a0 of 0, clear bit 7 of the
+ * halfword at base+0x1aa and the mode word. On 1, set both
+ * when the flag word already reads 1 or the check callee on
+ * the value word answers 0, else clear both. Any other a0
+ * only reads the mode word back. */
+void psx_libetc_mode_bit(psx_cpu *c, uint32_t pc, const psx_libetc_modebit_layout *layout);
+
+/* A state word, a busy reporter with its fixed argument and
+ * four attempt callees, the calls with return addresses. */
+typedef struct psx_libetc_retry_layout {
+    uint32_t state, busy_fn, busy_arg, busy_ret, fn_a, ret_a,
+        fn_b, ret_b, fn_c, ret_c, fn_d, ret_d;
+} psx_libetc_retry_layout;
+
+/* With the state word set, run the busy reporter and answer
+ * -1. Else fill a 128-byte stack buffer with 0xff and try
+ * up to 15 times: callee A, callee B, callee C on (a0, the
+ * attempt index, the buffer), callee D; a nonzero answer
+ * from D answers 0, fifteen failures answer 1. */
+void psx_libetc_buffer_retry(psx_cpu *c, uint32_t pc, const psx_libetc_retry_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {

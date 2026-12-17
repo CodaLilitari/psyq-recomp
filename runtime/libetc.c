@@ -1549,6 +1549,122 @@ void psx_libetc_marked_claim(psx_cpu *c, uint32_t pc, const psx_libetc_markclaim
     c->r[29] = sp + 0x18u;
 }
 
+void psx_libetc_mode_bit(psx_cpu *c, uint32_t pc, const psx_libetc_modebit_layout *l) {
+    c->cycles += 7;
+    uint32_t sp = c->r[29] - 0x18u;
+    c->r[29] = sp;
+    psx_sw(c, sp + 0x10u, c->r[16], pc);
+    uint32_t want = c->r[4];
+    psx_sw(c, sp + 0x14u, c->r[31], pc);
+    c->r[16] = want;
+    if (want == 0) {
+        c->cycles += 17;
+        uint32_t base = psx_lw(c, l->base_word, pc);
+        uint32_t half = psx_lhu(c, base + 0x1AAu, pc) & 0xFF7Fu;
+        psx_sw(c, l->mode_word, 0, pc);
+        c->cycles += 2;
+        psx_sh(c, base + 0x1AAu, half, pc);
+    } else {
+        c->cycles += 3;
+        if (want == 1u) {
+            c->cycles += 9;
+            int set = psx_lw(c, l->flag_word, pc) == 1u;
+            if (!set) {
+                c->cycles += 8;
+                c->r[4] = psx_lw(c, l->value_word, pc);
+                c->r[31] = l->check_ret;
+                psx_call(c, l->check_fn, pc);
+                c->cycles += 2;
+                set = c->r[2] == 0;
+            }
+            uint32_t base = psx_lw(c, l->base_word, pc);
+            uint32_t half;
+            if (set) {
+                c->cycles += 16;
+                half = psx_lhu(c, base + 0x1AAu, pc) | 0x80u;
+                psx_sw(c, l->mode_word, 1, pc);
+            } else {
+                c->cycles += 17;
+                half = psx_lhu(c, base + 0x1AAu, pc) & 0xFF7Fu;
+                psx_sw(c, l->mode_word, 0, pc);
+            }
+            c->cycles += 2;
+            psx_sh(c, base + 0x1AAu, half, pc);
+        } else {
+            c->cycles += 2;
+        }
+    }
+    c->cycles += 18;
+    c->r[2] = psx_lw(c, l->mode_word, pc);
+    c->r[31] = psx_lw(c, sp + 0x14u, pc);
+    c->r[16] = psx_lw(c, sp + 0x10u, pc);
+    c->r[29] = sp + 0x18u;
+}
+
+void psx_libetc_buffer_retry(psx_cpu *c, uint32_t pc, const psx_libetc_retry_layout *l) {
+    c->cycles += 17;
+    uint32_t sp = c->r[29] - 0xA0u;
+    c->r[29] = sp;
+    psx_sw(c, sp + 0x98u, c->r[31], pc);
+    psx_sw(c, sp + 0x94u, c->r[17], pc);
+    psx_sw(c, sp + 0x90u, c->r[16], pc);
+    c->r[17] = c->r[4];
+    if (psx_lw(c, l->state, pc) != 0) {
+        c->cycles += 3;
+        c->r[31] = l->busy_ret;
+        c->r[4] = l->busy_arg;
+        psx_call(c, l->busy_fn, pc);
+        c->cycles += 2;
+        c->r[2] = 0xFFFFFFFFu;
+    } else {
+        c->cycles += 3;
+        for (uint32_t i = 0; i < 128u; i++) {
+            c->cycles += 5;
+            psx_sb(c, sp + 0x8Fu - i, 0xFFu, pc);
+            if (i + 1u < 128u) PSX_LOOP(c, pc + 0x58u);
+        }
+        c->cycles += 1;
+        uint32_t attempt = 0;
+        for (;;) {
+            c->cycles += 2;
+            c->r[31] = l->ret_a;
+            psx_call(c, l->fn_a, pc);
+            c->cycles += 2;
+            c->r[31] = l->ret_b;
+            psx_call(c, l->fn_b, pc);
+            c->cycles += 4;
+            c->r[4] = c->r[17];
+            c->r[5] = attempt;
+            c->r[31] = l->ret_c;
+            c->r[6] = sp + 0x10u;
+            psx_call(c, l->fn_c, pc);
+            c->cycles += 2;
+            c->r[31] = l->ret_d;
+            psx_call(c, l->fn_d, pc);
+            c->cycles += 2;
+            attempt++;
+            if (c->r[2] != 0) {
+                PSX_LOOP(c, pc + 0x8Cu);
+                c->cycles += 2;
+                c->r[2] = 0;
+                break;
+            }
+            c->cycles += 3;
+            if (!((int32_t)attempt < 15)) {
+                c->r[2] = 1;
+                break;
+            }
+            c->r[2] = 1;
+            PSX_LOOP(c, pc + 0x98u);
+        }
+    }
+    c->cycles += 17;
+    c->r[31] = psx_lw(c, sp + 0x98u, pc);
+    c->r[17] = psx_lw(c, sp + 0x94u, pc);
+    c->r[16] = psx_lw(c, sp + 0x90u, pc);
+    c->r[29] = sp + 0xA0u;
+}
+
 void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *l) {
     c->cycles += 4;
     uint32_t sp = call_frame_open(c, pc);
