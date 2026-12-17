@@ -299,6 +299,72 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x108), word(0x10C), word(0x110)), (1, 0, 1))
         self.assertEqual((word(0x114), word(0x118)), (0x200F0F0F, 0x220F0F0F))
 
+    def test_native_libetc_timer_and_stores(self):
+        """The timer-mark check and three small stores. Elapsed: the
+        marked words sit at +0xA0/+0xA4, the timer at +0x70 (mode
+        +0x74, target +0x78). Plain, wrapped (target 0 and nonzero),
+        and shifted cases answer 1 once the interval is reached. The
+        table store writes the halfword plain or shifted; the
+        change-only store writes only on a difference; the word clear
+        zeroes the span."""
+        a = Asm(BASE)
+        a.label("elapsed"); a.jr(RA); a.nop()               # native (tests/harness.c)
+        a.label("tabhalf"); a.jr(RA); a.nop()
+        a.label("chg"); a.jr(RA); a.nop()
+        a.label("clear"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x120
+
+        def elapsed(mark, interval, now, mode, target):
+            nonlocal out
+            a.li(T1, mark); a.sw(T1, 0xA0, S0)
+            a.li(T1, interval); a.sw(T1, 0xA4, S0)
+            a.li(T1, now); a.sh(T1, 0x70, S0)
+            a.li(T1, mode); a.sh(T1, 0x74, S0)
+            a.li(T1, target); a.sh(T1, 0x78, S0)
+            a.jal("elapsed"); a.nop(); a.sw(V0, out, S0)
+            out += 4
+
+        elapsed(100, 50, 120, 0x200, 0)      # diff 20 < 50 -> 0
+        elapsed(100, 50, 200, 0x200, 0)      # diff 100 -> 1
+        elapsed(600, 1000, 100, 0x200, 700)  # wrap by target: 800-600=200 < 1000 -> 0
+        elapsed(60000, 100, 100, 0x200, 0)   # wrap +0x10000: diff 6636 -> 1
+        elapsed(0, 10, 100, 0, 0)            # shifted: 100>>3=12 >= 10 -> 1
+        elapsed(0, 13, 100, 0, 0)            # shifted: 12 < 13 -> 0
+        a.li(T1, DATA + 0x140); a.sw(T1, 0x68, S0)          # table pointer
+        a.li(T1, 4); a.sw(T1, 0x6C, S0)                     # shift 4
+        a.li(A0, 3); a.li(A1, 0x1234); a.li(A2, 0)
+        a.jal("tabhalf"); a.nop()
+        a.lhu(T1, 0x146, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(A0, 4); a.li(A1, 0x12340); a.li(A2, 1)
+        a.jal("tabhalf"); a.nop()
+        a.lhu(T1, 0x148, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(T1, 0x77); a.sw(T1, 0x108, S0)                 # table entry 2
+        a.li(A0, 2); a.li(A1, 0x77)
+        a.jal("chg"); a.nop()
+        a.li(A0, 2); a.li(A1, 0x88)
+        a.jal("chg"); a.nop()
+        a.lw(T1, 0x108, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(T1, 0xEE); a.sw(T1, 0x150, S0); a.sw(T1, 0x154, S0); a.sw(T1, 0x158, S0)
+        a.li(A0, DATA + 0x150); a.li(A1, 2)
+        a.jal("clear"); a.nop()
+        for i in range(3):
+            a.lw(T1, 0x150 + 4 * i, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "etcstores",
+            overrides={"elapsed": "harness_etc_timer_elapsed",
+                       "tabhalf": "harness_etc_table_half",
+                       "chg": "harness_etc_store_changed",
+                       "clear": "harness_etc_clear_words"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x120 + 4 * i) for i in range(6)], [0, 1, 0, 1, 1, 0])
+        self.assertEqual([word(0x138 + 4 * i) for i in range(6)],
+                         [0x1234, 0x1234, 0x88, 0, 0, 0xEE])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

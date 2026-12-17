@@ -105,3 +105,71 @@ void psx_libetc_control_bits20(psx_cpu *c, uint32_t pc, const psx_libetc_control
 void psx_libetc_control_bits22(psx_cpu *c, uint32_t pc, const psx_libetc_control_layout *l) {
     control_bits(c, pc, l, 0x22000000u);
 }
+
+void psx_libetc_timer_elapsed(psx_cpu *c, uint32_t pc, const psx_libetc_timer_mark_layout *l) {
+    c->cycles += 17;
+    uint32_t now = psx_lhu(c, l->timer, pc);
+    if (now < psx_lw(c, l->words, pc)) {
+        c->cycles += 9;
+        if (psx_lhu(c, l->timer + 8u, pc) == 0) {
+            c->cycles += 1;
+            now += 0x10000u;
+        } else {
+            c->cycles += 7;
+            now += psx_lhu(c, l->timer + 8u, pc);
+        }
+    }
+    c->cycles += 11;
+    uint32_t diff;
+    if (psx_lhu(c, l->timer + 4u, pc) & 0x0200u) {
+        c->cycles += 13;
+        diff = now - psx_lw(c, l->words, pc);
+    } else {
+        c->cycles += 15;
+        diff = (now - psx_lw(c, l->words, pc)) >> 3;
+    }
+    uint32_t interval = psx_lw(c, l->words + 4u, pc);
+    c->cycles += 3;
+    c->r[2] = (diff < interval) ^ 1u;
+}
+
+void psx_libetc_table_store_half(psx_cpu *c, uint32_t pc, const psx_libetc_table_half_layout *l) {
+    c->cycles += 2;
+    uint32_t at = psx_lw(c, l->table_word, pc) + (c->r[4] << 1);
+    if (c->r[6] == 0) {
+        c->cycles += 11;
+        psx_sh(c, at, c->r[5], pc);
+    } else {
+        c->cycles += 16;
+        psx_sh(c, at, c->r[5] >> (psx_lw(c, l->shift_word, pc) & 31u), pc);
+    }
+    c->cycles += 2;
+}
+
+void psx_libetc_store_changed(psx_cpu *c, uint32_t pc, const psx_libetc_changed_layout *l) {
+    c->cycles += 12;
+    uint32_t at = l->table + (c->r[4] << 2);
+    if (psx_lw(c, at, pc) != c->r[5]) {
+        c->cycles += 2;
+        psx_sw(c, at, c->r[5], pc);
+    }
+    c->cycles += 2;
+}
+
+void psx_libetc_clear_words(psx_cpu *c, uint32_t pc) {
+    c->cycles += 2;
+    uint32_t left = c->r[5];
+    if (left != 0) {
+        c->cycles += 1;
+        uint32_t at = c->r[4];
+        for (;;) {
+            c->cycles += 5;
+            psx_sw(c, at, 0, pc);
+            at += 4u;
+            left -= 1u;
+            if (left == 0) break;
+            PSX_LOOP(c, pc + 0x14u);
+        }
+    }
+    c->cycles += 2;
+}

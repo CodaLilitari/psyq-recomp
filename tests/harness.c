@@ -131,6 +131,19 @@ void harness_etc_control22(psx_cpu *c) {
     static const psx_libetc_control_layout layout = {0x8010007Cu};
     psx_libetc_control_bits22(c, 0, &layout);
 }
+void harness_etc_timer_elapsed(psx_cpu *c) {
+    static const psx_libetc_timer_mark_layout layout = {0x80100070u, 0x801000A0u};
+    psx_libetc_timer_elapsed(c, 0, &layout);
+}
+void harness_etc_table_half(psx_cpu *c) {
+    static const psx_libetc_table_half_layout layout = {0x80100068u, 0x8010006Cu};
+    psx_libetc_table_store_half(c, 0, &layout);
+}
+void harness_etc_store_changed(psx_cpu *c) {
+    static const psx_libetc_changed_layout layout = {0x80100100u};
+    psx_libetc_store_changed(c, 0, &layout);
+}
+void harness_etc_clear_words(psx_cpu *c) { psx_libetc_clear_words(c, 0); }
 
 /* ---- the libcd test's conversions (tests/test_runtime.py) ---------------------------------------- */
 void harness_pos_to_int(psx_cpu *c) { psx_libcd_pos_to_int(c, 0); }

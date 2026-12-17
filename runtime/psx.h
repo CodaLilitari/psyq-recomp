@@ -159,6 +159,35 @@ typedef struct psx_libetc_control_layout {
 void psx_libetc_control_bits20(psx_cpu *c, uint32_t pc, const psx_libetc_control_layout *layout);
 void psx_libetc_control_bits22(psx_cpu *c, uint32_t pc, const psx_libetc_control_layout *layout);
 
+/* The timer-mark check, over the mark layout: read the timer; when
+ * it has wrapped below the marked word, add the timer's target (at
+ * +8, or 0x10000 when the target is zero); when the mode halfword
+ * (at +4) lacks bit 0x200 the difference shifts down 3; answer 1
+ * once the difference reaches the marked interval word. */
+void psx_libetc_timer_elapsed(psx_cpu *c, uint32_t pc, const psx_libetc_timer_mark_layout *layout);
+
+/* The halfword table store's data: the word holding the table's
+ * address and the word holding the shift count. */
+typedef struct psx_libetc_table_half_layout {
+    uint32_t table_word;
+    uint32_t shift_word;
+} psx_libetc_table_half_layout;
+
+/* Store a halfword into the table at index a0: a1 as-is when a2 is
+ * zero, else a1 shifted down by the shift word's value. */
+void psx_libetc_table_store_half(psx_cpu *c, uint32_t pc, const psx_libetc_table_half_layout *layout);
+
+/* The change-only store's data: the table's base address. */
+typedef struct psx_libetc_changed_layout {
+    uint32_t table;
+} psx_libetc_changed_layout;
+
+/* Store a1 into the table word at index a0 only when it differs. */
+void psx_libetc_store_changed(psx_cpu *c, uint32_t pc, const psx_libetc_changed_layout *layout);
+
+/* Zero a1 words at a0. */
+void psx_libetc_clear_words(psx_cpu *c, uint32_t pc);
+
 /* libcd's position conversions: three BCD bytes (minutes, seconds, frames at 75 a second)
  * at a0 to a sector number in v0, counting the two-second pregap; and back, from a sector
  * in a0 to the bytes at a1, returning a1. Pure: no device, no library state. */
