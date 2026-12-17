@@ -825,6 +825,23 @@ void psx_libgpu_dispatch60(psx_cpu *c, uint32_t pc, const psx_libgpu_dispatch_la
  * the packed colour bytes (a3, a2, a1 high to low). */
 void psx_libgpu_fill_rect(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout *layout);
 
+/* The addresses the debug setters need: the debug level byte (the state
+ * word sits ten bytes past it), the word holding the print routine, and
+ * the entry's report string. */
+typedef struct psx_libgpu_debug_layout {
+    uint32_t debug_base;
+    uint32_t print_word;
+    uint32_t str_name;
+} psx_libgpu_debug_layout;
+
+/* The debug-level setter: store a0's low byte, report the state when it
+ * is nonzero, and answer the previous level byte either way. */
+void psx_libgpu_set_debug_level(psx_cpu *c, uint32_t pc, const psx_libgpu_debug_layout *layout);
+
+/* The state-word setter: optional level-2 print, then exchange the word
+ * ten bytes past the debug base with a0 and answer what was there. */
+void psx_libgpu_set_state_word(psx_cpu *c, uint32_t pc, const psx_libgpu_debug_layout *layout);
+
 /* libgpu's CLUT identifier for the position (a0, a1): y high, x in
  * 16-word steps low, as a halfword. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc);

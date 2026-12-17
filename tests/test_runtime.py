@@ -2744,6 +2744,58 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x08), uword(0x0C), uword(0x10), uword(0x14)),
                          (0xABCD, DATA + 0x300, 8, (0x78 << 16) | (0x34 << 8) | 0x12))
 
+    def test_native_libgpu_debug_setters(self):
+        """The two debug setters over a recording print stub: setting the
+        level answers the old byte and reports the three state bytes only
+        for a nonzero new level; setting the state word answers the old
+        word, stores the new one, and prints only at level 2."""
+        a = Asm(BASE)
+        a.label("printstub")
+        a.li(T9, DATA)
+        a.lw(T2, 0x30, T9); a.nop(); a.sll(T2, T2, 4); a.addu(T2, T2, T9)
+        a.sw(A0, 0x00, T2); a.sw(A1, 0x04, T2); a.sw(A2, 0x08, T2); a.sw(A3, 0x0C, T2)
+        a.lw(T2, 0x30, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x30, T9)
+        a.jr(RA); a.nop()
+        a.label("setlevel"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("setword"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["printstub"]); a.sw(T1, 0x290, S0)
+        a.li(T1, 9); a.sb(T1, 0x280, S0)
+        a.li(T1, 3); a.sb(T1, 0x282, S0)
+        a.li(T1, 7); a.sb(T1, 0x283, S0)
+        a.li(T1, 0xFEED); a.sw(T1, 0x28C, S0)
+        a.addiu(A0, ZERO, 0)
+        a.jal("setlevel"); a.nop(); a.sw(V0, 0x100, S0)
+        a.lbu(T1, 0x282, S0); a.nop(); a.sw(T1, 0x104, S0)
+        a.lw(T1, 0x30, S0); a.nop(); a.sw(T1, 0x108, S0)
+        a.addiu(A0, ZERO, 2)
+        a.jal("setlevel"); a.nop(); a.sw(V0, 0x10C, S0)
+        a.lbu(T1, 0x282, S0); a.nop(); a.sw(T1, 0x110, S0)
+        a.lw(T1, 0x30, S0); a.nop(); a.sw(T1, 0x114, S0)
+        for i in range(4):
+            a.lw(T1, 4 * i, S0); a.nop(); a.sw(T1, 0x118 + 4 * i, S0)
+        a.li(A0, 0xBEEF)
+        a.jal("setword"); a.nop(); a.sw(V0, 0x128, S0)
+        a.lw(T1, 0x28C, S0); a.nop(); a.sw(T1, 0x12C, S0)
+        a.lw(T1, 0x30, S0); a.nop(); a.sw(T1, 0x130, S0)
+        a.lw(T1, 0x10, S0); a.nop(); a.sw(T1, 0x134, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpudebug",
+            overrides={"setlevel": "harness_gpu_set_debug_level",
+                       "setword": "harness_gpu_set_state_word"},
+            roots=["printstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x100), uword(0x104), uword(0x108)), (3, 0, 0))
+        self.assertEqual((uword(0x10C), uword(0x110), uword(0x114)), (0, 2, 1))
+        self.assertEqual(tuple(uword(0x118 + 4 * i) for i in range(4)),
+                         (DATA + 0x2D8, 2, 9, 7))
+        self.assertEqual((uword(0x128), uword(0x12C), uword(0x130)), (0xFEED, 0xBEEF, 2))
+        self.assertEqual(uword(0x134), DATA + 0x2DC)
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

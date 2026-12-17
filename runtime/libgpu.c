@@ -376,6 +376,62 @@ void psx_libgpu_fill_rect(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout
     c->r[29] += 40u;
 }
 
+/* The debug-level setter: store a0's low byte at the layout's debug
+ * base; when it is nonzero, report the state (the layout's string with
+ * the bytes at base, base-2 and base+1) through the layout's print
+ * pointer. Answers the previous level byte either way. */
+void psx_libgpu_set_debug_level(psx_cpu *c, uint32_t pc, const psx_libgpu_debug_layout *l) {
+    uint32_t value = c->r[4];
+    c->cycles += 17;
+    c->r[29] -= 24u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 20u, c->r[31], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    uint32_t old = psx_lbu(c, l->debug_base, pc);
+    psx_sb(c, l->debug_base, value, pc);
+    if ((value & 0xFFu) != 0) {
+        c->cycles += 24;
+        c->r[5] = psx_lbu(c, l->debug_base, pc);
+        c->r[6] = psx_lbu(c, l->debug_base - 2u, pc);
+        c->r[7] = psx_lbu(c, l->debug_base + 1u, pc);
+        c->r[4] = l->str_name;
+        psx_call(c, psx_lw(c, l->print_word, pc), pc);
+        c->cycles += 1;
+    }
+    c->cycles += 12;
+    c->r[2] = old;
+    c->r[31] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}
+
+/* The state-word setter: at debug level 2 and up it prints the layout's
+ * name with a0, then it puts a0 in the word ten bytes past the layout's
+ * debug base and answers the word that was there. */
+void psx_libgpu_set_state_word(psx_cpu *c, uint32_t pc, const psx_libgpu_debug_layout *l) {
+    uint32_t value = c->r[4];
+    c->cycles += 18;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    if (psx_lbu(c, l->debug_base, pc) >= 2) {
+        c->cycles += 10;
+        c->r[4] = l->str_name;
+        c->r[5] = value;
+        psx_call(c, psx_lw(c, l->print_word, pc), pc);
+    }
+    c->cycles += 24;
+    uint32_t old = psx_lw(c, l->debug_base + 10u, pc);
+    psx_sw(c, l->debug_base + 10u, value, pc);
+    c->r[2] = old;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
 /* The CLUT identifier for the position (a0, a1): the y in the high bits,
  * the x in 16-word steps in the low six. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc) {
