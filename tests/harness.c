@@ -385,6 +385,33 @@ void harness_gpu_set_state_word(psx_cpu *c) {
     static const psx_libgpu_debug_layout l = {0x80100282u, 0x80100290u, 0x801002DCu};
     psx_libgpu_set_state_word(c, 0, &l);
 }
+void harness_gpu_tag_swap(psx_cpu *c) { psx_libgpu_tag_swap(c, 0); }
+void harness_gpu_tag_terminate(psx_cpu *c) { psx_libgpu_tag_terminate(c, 0); }
+void harness_gpu_prim_semi_trans(psx_cpu *c) { psx_libgpu_prim_semi_trans(c, 0); }
+void harness_gpu_prim_header7(psx_cpu *c) { psx_libgpu_set_prim_header(c, 0, 7, 36); }
+void harness_gpu_draw_mode_word(psx_cpu *c) { psx_libgpu_draw_mode_word(c, 0); }
+void harness_gpu_offset_word(psx_cpu *c) { psx_libgpu_offset_word(c, 0); }
+static void gpu_ports(psx_libgpu_port_layout *l) {
+    l->ports_base = 0x80100294u;
+    l->byte_base = 0x80100470u;
+}
+void harness_gpu_status(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l); psx_libgpu_gpu_status(c, 0, &l); }
+void harness_gpu_send_word(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l); psx_libgpu_send_word(c, 0, &l); }
+void harness_gpu_read_byte(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l); psx_libgpu_read_byte(c, 0, &l); }
+void harness_gpu_send_list(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l); psx_libgpu_send_list(c, 0, &l); }
+void harness_gpu_setup_transfer(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l); psx_libgpu_setup_transfer(c, 0, &l); }
+void harness_gpu_read_start(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l); psx_libgpu_read_start(c, 0, &l); }
+void harness_gpu_forward3(psx_cpu *c) {
+    psx_libgpu_entry_layout l;
+    l.entry = psx_lw(c, 0x80100258u, 0);
+    psx_libgpu_forward3(c, 0, &l);
+}
+void harness_gpu_arm_deadline(psx_cpu *c) {
+    psx_libgpu_deadline_layout l;
+    l.sync = psx_lw(c, 0x8010025Cu, 0);
+    l.deadline_word = 0x801002A8u;
+    psx_libgpu_arm_deadline(c, 0, &l);
+}
 void harness_gpu_font_load(psx_cpu *c) {
     psx_libgpu_font_load_layout l;
     l.font_info = 0x80100390u;

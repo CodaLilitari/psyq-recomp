@@ -1702,6 +1702,165 @@ void psx_libgpu_font_load(psx_cpu *c, uint32_t pc, const psx_libgpu_font_load_la
     c->r[29] += 48u;
 }
 
+/* The tag swap: link the packet at a1 behind the one at a0 — a1's
+ * word keeps its top byte over a0's low 24 bits, a0's word keeps its
+ * top byte over a1's address in the low 24. */
+void psx_libgpu_tag_swap(psx_cpu *c, uint32_t pc) {
+    uint32_t a0 = c->r[4], a1 = c->r[5];
+    c->cycles += 29;
+    uint32_t w1 = psx_lw(c, a1, pc);
+    uint32_t w0 = psx_lw(c, a0, pc);
+    psx_sw(c, a1, (w1 & 0xFF000000u) | (w0 & 0x00FFFFFFu), pc);
+    w0 = psx_lw(c, a0, pc);
+    psx_sw(c, a0, (w0 & 0xFF000000u) | (a1 & 0x00FFFFFFu), pc);
+}
+
+/* The tag terminator: set the low 24 bits of the word at a0. */
+void psx_libgpu_tag_terminate(psx_cpu *c, uint32_t pc) {
+    c->cycles += 11;
+    psx_sw(c, c->r[4], psx_lw(c, c->r[4], pc) | 0x00FFFFFFu, pc);
+}
+
+/* The semi-transparency setter: set bit 1 of the byte at a0+7 when
+ * a1 is nonzero, clear it when zero. */
+void psx_libgpu_prim_semi_trans(psx_cpu *c, uint32_t pc) {
+    uint32_t at = c->r[4] + 7u;
+    c->cycles += 2;
+    c->cycles += 7;
+    uint32_t b = psx_lbu(c, at, pc);
+    b = (c->r[5] != 0) ? (b | 2u) : (b & 0xFDu);
+    c->cycles += 3;
+    psx_sb(c, at, b, pc);
+}
+
+/* A packet header: the count byte at a0+3, the code byte at a0+7. */
+void psx_libgpu_set_prim_header(psx_cpu *c, uint32_t pc, uint32_t count, uint32_t code) {
+    c->cycles += 7;
+    psx_sb(c, c->r[4] + 3u, count, pc);
+    psx_sb(c, c->r[4] + 7u, code, pc);
+}
+
+/* The draw-mode word: 0xE1000000 with bit 9 when a1 is nonzero, bit
+ * 10 when a0 is, and a2's bits under the 0x9FF mask. */
+void psx_libgpu_draw_mode_word(psx_cpu *c, uint32_t pc) {
+    (void)pc;
+    c->cycles += 2;
+    uint32_t v1 = 0xE1000000u;
+    if (c->r[5] != 0) {
+        c->cycles += 1;
+        v1 |= 0x0200u;
+    }
+    c->cycles += 2;
+    uint32_t v0 = c->r[6] & 0x09FFu;
+    if (c->r[4] != 0) {
+        c->cycles += 1;
+        v0 |= 0x0400u;
+    }
+    c->cycles += 2;
+    c->r[2] = v1 | v0;
+}
+
+/* The offset word: 0xE5000000 with a0's low 11 bits and a1's above. */
+void psx_libgpu_offset_word(psx_cpu *c, uint32_t pc) {
+    (void)pc;
+    c->cycles += 7;
+    c->r[2] = 0xE5000000u | (c->r[4] & 0x07FFu) | ((c->r[5] & 0x07FFu) << 11);
+}
+
+/* The status read: the word at the pointer the layout's +4 word
+ * holds. */
+void psx_libgpu_gpu_status(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *l) {
+    c->cycles += 14;
+    c->r[2] = psx_lw(c, psx_lw(c, l->ports_base + 4u, pc), pc);
+}
+
+/* The word send: a0 to the +4 pointer's address, and a0's low byte
+ * to the layout's byte base plus a0's top byte. */
+void psx_libgpu_send_word(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *l) {
+    uint32_t v = c->r[4];
+    c->cycles += 15;
+    psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), v, pc);
+    psx_sb(c, l->byte_base + (v >> 24), v, pc);
+}
+
+/* The byte read: the byte at the layout's byte base plus a0. */
+void psx_libgpu_read_byte(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *l) {
+    c->cycles += 9;
+    c->r[2] = psx_lbu(c, l->byte_base + c->r[4], pc);
+}
+
+/* The list send: 0x04000000 to the +4 pointer (always), then a1
+ * words from a0 to the +0 pointer. Answers 0. */
+void psx_libgpu_send_list(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *l) {
+    uint32_t src = c->r[4];
+    uint32_t left = c->r[5] - 1u;
+    c->cycles += 11;
+    psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x04000000u, pc);
+    if (c->r[5] != 0) {
+        c->cycles += 1;
+        for (;;) {
+            c->cycles += 16;
+            uint32_t w = psx_lw(c, src, pc);
+            src += 4u;
+            psx_sw(c, psx_lw(c, l->ports_base, pc), w, pc);
+            left -= 1u;
+            if (left == 0xFFFFFFFFu) break;
+            PSX_LOOP(c, pc + 0x90u);
+        }
+    }
+    c->cycles += 2;
+    c->r[2] = 0;
+}
+
+/* The transfer set-up: 0x04000002, a0, 0, 0x01000401 to the
+ * pointers in the layout's +4, +8, +12, +16 words. */
+void psx_libgpu_setup_transfer(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *l) {
+    c->cycles += 38;
+    psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x04000002u, pc);
+    psx_sw(c, psx_lw(c, l->ports_base + 8u, pc), c->r[4], pc);
+    psx_sw(c, psx_lw(c, l->ports_base + 12u, pc), 0, pc);
+    psx_sw(c, psx_lw(c, l->ports_base + 16u, pc), 0x01000401u, pc);
+}
+
+/* The read start: a0 with the 0x10000000 bit to the +4 pointer;
+ * answers the word at the +0 pointer's address, low 24 bits. */
+void psx_libgpu_read_start(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *l) {
+    c->cycles += 25;
+    psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), c->r[4] | 0x10000000u, pc);
+    c->r[2] = psx_lw(c, psx_lw(c, l->ports_base, pc), pc) & 0x00FFFFFFu;
+}
+
+/* The three-argument forwarder: a3 takes a2, a2 becomes 0, and the
+ * layout's entry runs. Answers as it does. */
+void psx_libgpu_forward3(psx_cpu *c, uint32_t pc, const psx_libgpu_entry_layout *l) {
+    c->cycles += 6;
+    c->r[29] -= 24u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[31], pc);
+    c->r[7] = c->r[6];
+    c->r[6] = 0;
+    psx_call(c, l->entry, pc);
+    c->cycles += 8;
+    c->r[31] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}
+
+/* The deadline arm: run the layout's sync entry with -1, put its
+ * answer plus 240 at the deadline word, and zero the next word. */
+void psx_libgpu_arm_deadline(psx_cpu *c, uint32_t pc, const psx_libgpu_deadline_layout *l) {
+    c->cycles += 5;
+    c->r[29] -= 24u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[31], pc);
+    c->r[4] = 0xFFFFFFFFu;
+    psx_call(c, l->sync, pc);
+    c->cycles += 15;
+    psx_sw(c, l->deadline_word, c->r[2] + 240u, pc);
+    psx_sw(c, l->deadline_word + 4u, 0, pc);
+    c->r[31] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}
+
 /* The debug-level setter: store a0's low byte at the layout's debug
  * base; when it is nonzero, report the state (the layout's string with
  * the bytes at base, base-2 and base+1) through the layout's print

@@ -939,6 +939,67 @@ typedef struct psx_libgpu_font_load_layout {
  * reset, and the 384-byte stream clear. */
 void psx_libgpu_font_load(psx_cpu *c, uint32_t pc, const psx_libgpu_font_load_layout *layout);
 
+/* The tag swap: link the packet at a1 behind the one at a0. */
+void psx_libgpu_tag_swap(psx_cpu *c, uint32_t pc);
+
+/* The tag terminator: set the low 24 bits of the word at a0. */
+void psx_libgpu_tag_terminate(psx_cpu *c, uint32_t pc);
+
+/* The semi-transparency setter: bit 1 of the byte at a0+7 from a1. */
+void psx_libgpu_prim_semi_trans(psx_cpu *c, uint32_t pc);
+
+/* A packet header: the count byte at a0+3, the code byte at a0+7. */
+void psx_libgpu_set_prim_header(psx_cpu *c, uint32_t pc, uint32_t count, uint32_t code);
+
+/* The draw-mode word (0xE1000000-based) from two flags and a2. */
+void psx_libgpu_draw_mode_word(psx_cpu *c, uint32_t pc);
+
+/* The offset word (0xE5000000-based) from a0 and a1. */
+void psx_libgpu_offset_word(psx_cpu *c, uint32_t pc);
+
+/* The port-pointer words (five consecutive) and the byte-mirror
+ * base, for the direct GPU/DMA layer. */
+typedef struct psx_libgpu_port_layout {
+    uint32_t ports_base;
+    uint32_t byte_base;
+} psx_libgpu_port_layout;
+
+/* The status read: the word at the +4 pointer's address. */
+void psx_libgpu_gpu_status(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *layout);
+
+/* The word send: a0 to the +4 pointer, its low byte mirrored by
+ * top byte. */
+void psx_libgpu_send_word(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *layout);
+
+/* The byte read at the byte base plus a0. */
+void psx_libgpu_read_byte(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *layout);
+
+/* The list send: a header word, then a1 words from a0. Answers 0. */
+void psx_libgpu_send_list(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *layout);
+
+/* The transfer set-up: four words through the +4..+16 pointers. */
+void psx_libgpu_setup_transfer(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *layout);
+
+/* The read start: a0 | 0x10000000 out; the first word back, low 24. */
+void psx_libgpu_read_start(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *layout);
+
+/* One entry address, for plain forwarders. */
+typedef struct psx_libgpu_entry_layout {
+    uint32_t entry;
+} psx_libgpu_entry_layout;
+
+/* The three-argument forwarder (a3 = a2, a2 = 0). */
+void psx_libgpu_forward3(psx_cpu *c, uint32_t pc, const psx_libgpu_entry_layout *layout);
+
+/* The sync entry and the deadline word it arms. */
+typedef struct psx_libgpu_deadline_layout {
+    uint32_t sync;
+    uint32_t deadline_word;
+} psx_libgpu_deadline_layout;
+
+/* The deadline arm: sync(-1) + 240 into the deadline word. */
+void psx_libgpu_arm_deadline(psx_cpu *c, uint32_t pc, const psx_libgpu_deadline_layout *layout);
+
 /* The print-then-+8 dispatch: optional level-2 print, then the +8
  * worker with (the table's +24 word, a0, 0, 0). */
 void psx_libgpu_print_dispatch8(psx_cpu *c, uint32_t pc, const psx_libgpu_dispatch_layout *layout);
