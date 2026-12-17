@@ -180,7 +180,9 @@ static void display_rect(uint32_t *dx, uint32_t *dy, uint32_t *w, uint32_t *h) {
     *w = psx_gpu_hres_dots();
     uint32_t range = display[7] & 0xFFFFFFu;
     *h = range ? ((range >> 10) & 0x3FF) - (range & 0x3FF) : 0;
-    if (!*h || *h > VRAM_H) *h = ((stat_bits >> 19) & 1) && ((stat_bits >> 22) & 1) ? 480 : 240;
+    int interlace480 = ((stat_bits >> 19) & 1) && ((stat_bits >> 22) & 1);
+    if (interlace480 && *h && *h <= 256) *h *= 2;
+    if (!*h || *h > VRAM_H) *h = interlace480 ? 480 : 240;
 }
 
 static const int8_t dither_table[4][4] = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}};
@@ -188,7 +190,8 @@ static const int8_t dither_table[4][4] = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1
 /* One pixel of a primitive: clip, display-area and mask rules, semi-transparency, dither. */
 static void plot(int x, int y, col f, int semi, int abr, int dither, int tex_bit15) {
     if (x < draw_x1() || x > draw_x2() || y < draw_y1() || y > draw_y2()) return;
-    if (!((draw_env[1] >> 10) & 1)) {           /* drawing to the display area is prohibited */
+    int interlace480 = ((stat_bits >> 19) & 1) && ((stat_bits >> 22) & 1);
+    if (!((draw_env[1] >> 10) & 1) && !interlace480) { /* drawing to display area prohibited (240p) */
         uint32_t dx, dy, dw, dh;
         display_rect(&dx, &dy, &dw, &dh);
         if (((uint32_t)(x - (int)dx) & (VRAM_W - 1)) < dw && ((uint32_t)(y - (int)dy) & (VRAM_H - 1)) < dh) return;

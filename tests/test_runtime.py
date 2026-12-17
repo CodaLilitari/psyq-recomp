@@ -9259,6 +9259,20 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x104), 0xBFC69D68)
         self.assertEqual(word(0x108), 0xFFFFFFFF)
 
+    def test_gpu_interlace_480i_display_and_draw(self):
+        """480i interlaced mode allows drawing into the single 480-line display buffer with dfe=0."""
+        def body(a):
+            a.lui(T0, 0x1F80)
+            for cmd in (0x08000026, 0x05000000, 0x07040010):
+                a.li(T1, cmd); a.sw(T1, 0x1814, T0)
+            gp0(a, 0xE1000200, 0xE3000000, 0xE4000000 | (479 << 10) | 511, 0xE5000000)  # dfe=0
+            gp0(a, 0x600000F8, (300 << 16) | 10, (16 << 16) | 16)  # solid red 16x16 at (10, 300)
+            gpu_readback(a, 10, 300, 2, 1, 0x00)
+        stop, _, ram = self.run_program(self.gpu_main(body), "main", "gpu-480i")
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0), 0x001F001F)
+
     def test_bios_strncpy_bcopy_qsort_calloc(self):
         """BIOS A(1Ah) strncpy, A(27h) bcopy, A(2Ch) memmove, A(2Dh) memcmp, A(31h) qsort, A(37h) calloc."""
         a = Asm(BASE)
