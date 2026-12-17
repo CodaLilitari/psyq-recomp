@@ -2645,6 +2645,44 @@ class Runtime(unittest.TestCase):
         self.assertEqual(tuple(hword(0x80 + 2 * i) for i in range(10)),
                          (0x1111, -2, 33, 44, 0, 0, 0, 0, 0, 0))
 
+    def test_native_libgpu_set_prim28(self):
+        """The 28-byte structure setter over seeded garbage: the argument
+        halfwords land twice, the constants and zeroes land, and the byte
+        at +23 follows the flag word's limit (257 when it reads zero, 289
+        otherwise) on the stack argument at the boundary value 270."""
+        a = Asm(BASE)
+        a.label("flagword"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("prim28"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -48); a.sw(RA, 44, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["flagword"]); a.sw(T1, 0x264, S0)
+        a.li(T1, 270); a.sw(T1, 16, SP)
+
+        def run(flag, slot):
+            for i in range(7):
+                a.li(T1, 0xDEADBEEF); a.sw(T1, 0x80 + 4 * i, S0)
+            a.li(T1, flag); a.sw(T1, 0x260, S0)
+            a.li(A0, DATA + 0x80); a.li(A1, 11); a.li(A2, 22); a.li(A3, 33)
+            a.jal("prim28"); a.nop(); a.sw(V0, slot, S0)
+            for i in range(7):
+                a.lw(T1, 0x80 + 4 * i, S0); a.nop(); a.sw(T1, slot + 4 + 4 * i, S0)
+
+        run(0, 0x100)
+        run(1, 0x120)
+        a.lw(RA, 44, SP); a.jr(RA); a.addiu(SP, SP, 48)
+        stop, _, ram = self.run_program(
+            a, "main", "gpuprim28", overrides={"flagword": "harness_gpu_get_flag_word",
+                                               "prim28": "harness_gpu_set_prim28"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        hword = lambda o: int.from_bytes(ram[o:o + 2], "little", signed=True)  # noqa: E731
+        self.assertEqual((uword(0x100), uword(0x120)), (DATA + 0x80, DATA + 0x80))
+        self.assertEqual(tuple(hword(0x104 + 2 * i) for i in range(11)),
+                         (11, 22, 33, 270, 11, 22, 0, 0, 0, 0, 10))
+        self.assertEqual(tuple(ram[0x104 + 22 + i] for i in range(6)), (1, 0, 0, 0, 0, 0))
+        self.assertEqual(ram[0x124 + 23], 1)
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

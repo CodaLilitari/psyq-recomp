@@ -795,6 +795,17 @@ typedef struct psx_libgpu_flag_layout {
 /* The flag-word getter: answers the layout's word. */
 void psx_libgpu_get_flag_word(psx_cpu *c, uint32_t pc, const psx_libgpu_flag_layout *layout);
 
+/* The flag-word getter entry the 28-byte structure setter runs, at its
+ * address in the game's library copy. */
+typedef struct psx_libgpu_prim28_layout {
+    uint32_t flag_getter;
+} psx_libgpu_prim28_layout;
+
+/* The 28-byte structure setter: a1, a2, a3 and the stack word into the
+ * structure at a0 (a1/a2 twice), constants at +20/+22, an under-limit
+ * byte at +23 from the getter's answer, the rest zeroed; answers a0. */
+void psx_libgpu_set_prim28(psx_cpu *c, uint32_t pc, const psx_libgpu_prim28_layout *layout);
+
 /* libgpu's CLUT identifier for the position (a0, a1): y high, x in
  * 16-word steps low, as a halfword. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc);

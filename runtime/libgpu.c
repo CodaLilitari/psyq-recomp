@@ -256,6 +256,63 @@ void psx_libgpu_get_flag_word(psx_cpu *c, uint32_t pc, const psx_libgpu_flag_lay
     c->r[2] = psx_lw(c, l->flag_word, pc);
 }
 
+/* The 28-byte structure setter: a1, a2, a3 and the stack word become the
+ * halfwords at +0, +2, +4 and +6 of the structure at a0 (a1 and a2 again
+ * at +8 and +10), the halfword at +20 takes 10, the byte at +22 takes 1,
+ * the byte at +23 records whether the stack word is under the limit the
+ * layout's flag word selects (257 when it reads zero, else 289), the
+ * remaining halfwords and bytes are zeroed, and a0 is answered. */
+void psx_libgpu_set_prim28(psx_cpu *c, uint32_t pc, const psx_libgpu_prim28_layout *l) {
+    uint32_t dst = c->r[4], a1 = c->r[5], a2 = c->r[6], a3 = c->r[7];
+    uint32_t entry_sp = c->r[29];
+    c->cycles += 23;
+    c->r[29] -= 40u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    uint32_t s5 = psx_lw(c, entry_sp + 16u, pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 28u, c->r[19], pc);
+    psx_sw(c, sp + 32u, c->r[20], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 36u, c->r[31], pc);
+    psx_call(c, l->flag_getter, pc);
+    c->cycles += 26;
+    psx_sh(c, dst, a1, pc);
+    psx_sh(c, dst + 2u, a2, pc);
+    psx_sh(c, dst + 4u, a3, pc);
+    psx_sh(c, dst + 12u, 0, pc);
+    psx_sh(c, dst + 14u, 0, pc);
+    psx_sh(c, dst + 16u, 0, pc);
+    psx_sh(c, dst + 18u, 0, pc);
+    psx_sb(c, dst + 25u, 0, pc);
+    psx_sb(c, dst + 26u, 0, pc);
+    psx_sb(c, dst + 27u, 0, pc);
+    psx_sb(c, dst + 22u, 1, pc);
+    psx_sh(c, dst + 6u, s5, pc);
+    uint32_t under;
+    if (c->r[2] == 0) {
+        c->cycles += 1;
+        under = (int32_t)s5 < 257;
+    } else {
+        c->cycles += 2;
+        under = (int32_t)s5 < 289;
+    }
+    c->cycles += 44;
+    psx_sb(c, dst + 23u, under, pc);
+    psx_sh(c, dst + 8u, a1, pc);
+    psx_sh(c, dst + 10u, a2, pc);
+    psx_sh(c, dst + 20u, 10, pc);
+    psx_sb(c, dst + 24u, 0, pc);
+    c->r[2] = dst;
+    c->r[31] = psx_lw(c, sp + 36u, pc);
+    c->r[20] = psx_lw(c, sp + 32u, pc);
+    c->r[19] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 40u;
+}
+
 /* The CLUT identifier for the position (a0, a1): the y in the high bits,
  * the x in 16-word steps in the low six. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc) {

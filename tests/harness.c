@@ -360,6 +360,11 @@ void harness_gpu_get_flag_word(psx_cpu *c) {
     static const psx_libgpu_flag_layout l = {0x80100260u};
     psx_libgpu_get_flag_word(c, 0, &l);
 }
+void harness_gpu_set_prim28(psx_cpu *c) {
+    psx_libgpu_prim28_layout l;
+    l.flag_getter = psx_lw(c, 0x80100264u, 0);
+    psx_libgpu_set_prim28(c, 0, &l);
+}
 void harness_gpu_load_image(psx_cpu *c) {
     psx_libgpu_queue_layout l;
     l.guard = psx_lw(c, 0x80100248u, 0);
