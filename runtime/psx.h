@@ -479,6 +479,22 @@ typedef struct psx_libetc_blockclose_layout {
  * stub B; clear the guard and answer the block. */
 void psx_libetc_block_close(psx_cpu *c, uint32_t pc, const psx_libetc_blockclose_layout *layout);
 
+/* A saved-return cell, a stub, a BIOS vector and number, two
+ * six-word sets, and two tail stubs, each call with its return
+ * address. */
+typedef struct psx_libetc_patchcheck_layout {
+    uint32_t saved_word, stub_a, ret_a, bios_vec, bios_no, ret_b,
+        check_words, patch_words, tail_a, tail_ret_a, tail_b, tail_ret_b;
+} psx_libetc_patchcheck_layout;
+
+/* Save the return address in the cell, run stub A, then the
+ * BIOS vector with its number in t1; the destination is the
+ * answer's word at +0x18 plus 0x28. When its six words match
+ * the check set, overwrite them with the patch set. Either
+ * way run the two tail stubs and take the return address back
+ * from the cell. */
+void psx_libetc_check_patch(psx_cpu *c, uint32_t pc, const psx_libetc_patchcheck_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
@@ -1170,6 +1186,10 @@ void psx_libgte_square_root0(psx_cpu *c, uint32_t pc, const psx_libgte_tables_la
  * and stored to out; the sum is left in the answer register. */
 void psx_libgte_normalize_long(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *layout);
 void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *layout);
+
+/* The register entry into the same body: components in and
+ * out in t0, t1 and t2. */
+void psx_libgte_normalize_regs(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *layout);
 
 /* The long-in/short-out normalize some library copies carry beside the long
  * and short forms: same body, word loads in, halfword stores out. */

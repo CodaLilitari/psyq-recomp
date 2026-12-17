@@ -483,6 +483,26 @@ void harness_cd_indexed_swap(psx_cpu *c) {
     static const psx_libcd_swap_layout layout = {0x80100180u, 0x80100170u};
     psx_libcd_indexed_swap(c, 0, &layout);
 }
+void harness_gte_normalize_regs(psx_cpu *c) {
+    static const psx_libgte_tables_layout layout = {0x80100300u, 0x80100400u};
+    psx_libgte_normalize_regs(c, 0, &layout);
+}
+void harness_etc_check_patch(psx_cpu *c) {
+    psx_libetc_patchcheck_layout layout;
+    layout.saved_word = 0x801001C0u;
+    layout.stub_a = psx_lw(c, 0x80100050u, 0);
+    layout.ret_a = 0xE1u;
+    layout.bios_vec = psx_lw(c, 0x80100058u, 0);
+    layout.bios_no = 0x56u;
+    layout.ret_b = 0xE2u;
+    layout.check_words = 0x80100100u;
+    layout.patch_words = 0x80100120u;
+    layout.tail_a = psx_lw(c, 0x80100054u, 0);
+    layout.tail_ret_a = 0xE3u;
+    layout.tail_b = psx_lw(c, 0x8010005Cu, 0);
+    layout.tail_ret_b = 0xE4u;
+    psx_libetc_check_patch(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

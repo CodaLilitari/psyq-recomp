@@ -1417,6 +1417,63 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x18C), 0)                    # slot cleared last
         self.assertEqual(word(0x140), 0x00923456)           # masked, bit 23, bit 19 off
 
+    def test_native_normalize_regs_and_patch(self):
+        """The register normalize entry and the verify-and-patch
+        body. The normalize takes (3, 4, 0) in t0-t2 against
+        the constant-4096 table, as the long form's case does.
+        The patch body finds its destination through the BIOS
+        stub's answer; a mismatch at word 2 leaves it alone, a
+        full match installs the patch set; the tail stubs run
+        either way."""
+        a = Asm(BASE)
+        self._record_stub(a, "sA", 0x60, 0x170)
+        self._record_stub(a, "sB", 0x70, 0x174)
+        self._record_stub(a, "bios", 0x80, 0x178)
+        self._record_stub(a, "sC", 0x90, 0x17C)
+        a.label("regs"); a.jr(RA); a.nop()                  # natives (tests/harness.c)
+        a.label("patch"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T9, DATA + 0x400); a.addiu(T3, ZERO, 0)        # rsqrt table: all 4096
+        a.label("fillregs")
+        a.li(T1, 4096); a.sh(T1, 0, T9); a.addiu(T9, T9, 2); a.addiu(T3, T3, 1)
+        a.addiu(T1, T3, -128); a.bne(T1, ZERO, "fillregs"); a.nop()
+        a.li(T0, 3); a.li(T1, 4); a.li(T2, 0); a.jal("regs"); a.nop()
+        a.sw(T0, 0x1A0, S0); a.sw(T1, 0x1A4, S0); a.sw(T2, 0x1A8, S0); a.sw(V0, 0x1AC, S0)
+        a.li(T1, a.labels["sA"]); a.sw(T1, 0x50, S0)
+        a.li(T1, a.labels["sB"]); a.sw(T1, 0x54, S0)
+        a.li(T1, a.labels["bios"]); a.sw(T1, 0x58, S0)
+        a.li(T1, a.labels["sC"]); a.sw(T1, 0x5C, S0)
+        a.li(T1, DATA + 0x140); a.sw(T1, 0x178, S0)         # the BIOS answer
+        a.li(T1, 0x5C); a.sw(T1, 0x17C, S0)                 # the last tail's answer
+        a.li(T1, DATA + 0x180 - 0x28); a.sw(T1, 0x158, S0)  # answer+0x18
+        for i, v in enumerate((11, 22, 33, 44, 55, 66)):
+            a.li(T1, v); a.sw(T1, 0x100 + 4 * i, S0)        # the check set
+        for i in range(6):
+            a.li(T1, 0xA1 + i); a.sw(T1, 0x120 + 4 * i, S0)  # the patch set
+        for i, v in enumerate((11, 22, 77, 44, 55, 66)):
+            a.li(T1, v); a.sw(T1, 0x180 + 4 * i, S0)        # mismatch at word 2
+        a.jal("patch"); a.nop(); a.sw(V0, 0x1B0, S0)
+        a.li(T1, 33); a.sw(T1, 0x188, S0)                   # now a full match
+        a.jal("patch"); a.nop(); a.sw(V0, 0x1B4, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "regspatch",
+            overrides={"regs": "harness_gte_normalize_regs", "patch": "harness_etc_check_patch"},
+            roots=["sA", "sB", "bios", "sC"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x1A0 + 4 * i) for i in range(4)], [3072, 4096, 0, 25])
+        self.assertEqual([word(0x180 + 4 * i) for i in range(6)],
+                         [0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6])
+        self.assertEqual([word(0x1B0), word(0x1B4)], [0x5C, 0x5C])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60)[2:], [0xE1, 2])
+        self.assertEqual(got(0x70)[2:], [0xE3, 2])
+        self.assertEqual(got(0x80)[2:], [0xE2, 2])
+        self.assertEqual(got(0x90)[2:], [0xE4, 2])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

@@ -189,6 +189,16 @@ void psx_libgte_normalize_short(psx_cpu *c, uint32_t pc, const psx_libgte_tables
     psx_sh(c, out + 4u, z, pc);
 }
 
+/* The register entry into the same body: the components enter
+ * and leave in t0, t1 and t2. */
+void psx_libgte_normalize_regs(psx_cpu *c, uint32_t pc, const psx_libgte_tables_layout *l) {
+    uint32_t x = c->r[8], y = c->r[9], z = c->r[10];
+    normalize(c, pc, l, &x, &y, &z);
+    c->r[8] = x;
+    c->r[9] = y;
+    c->r[10] = z;
+}
+
 /* The matrix composition: the matrix at a0 is installed as the rotation
  * matrix, each column of the matrix at a1 is multiplied by it (MVMVA with
  * no translation), and the packed product replaces one matrix's rotation
