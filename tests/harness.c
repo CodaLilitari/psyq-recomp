@@ -801,6 +801,42 @@ void harness_etc_pending_dispatch(psx_cpu *c) {
     layout.text_line = 0xA002u;
     psx_libetc_pending_dispatch(c, 0, &layout);
 }
+void harness_etc_dma_start(psx_cpu *c) {
+    psx_libetc_dmastart_layout layout;
+    layout.flags_ptr = 0x80100100u;
+    layout.enable_ptr = 0x80100104u;
+    layout.status_ptr = 0x80100108u;
+    layout.report_fn = psx_lw(c, 0x80100040u, 0);
+    layout.report_ret = 0xE1u;
+    layout.text_timeout = 0xA001u;
+    psx_libetc_dma_start(c, 0, &layout);
+}
+void harness_etc_slot_claim(psx_cpu *c) {
+    psx_libetc_slotclaim_layout layout;
+    layout.slot = 0x80100100u;
+    layout.name = 0xB001u;
+    layout.report_fn = psx_lw(c, 0x80100040u, 0);
+    layout.report_ret_busy = 0xE1u;
+    layout.report_ret_block = 0xE2u;
+    layout.format_fn = psx_lw(c, 0x80100044u, 0);
+    layout.format_ret = 0xE3u;
+    layout.copy_fn = psx_lw(c, 0x80100048u, 0);
+    layout.copy_ret = 0xE4u;
+    layout.mid_fn = psx_lw(c, 0x8010004Cu, 0);
+    layout.mid_ret = 0xE5u;
+    layout.open_fn = psx_lw(c, 0x80100050u, 0);
+    layout.open_ret = 0xE6u;
+    layout.step_fn = psx_lw(c, 0x80100054u, 0);
+    layout.step_ret_first = 0xE7u;
+    layout.step_ret_again = 0xE8u;
+    layout.claim_fn = psx_lw(c, 0x80100058u, 0);
+    layout.claim_ret = 0xE9u;
+    layout.sync_fn = psx_lw(c, 0x8010005Cu, 0);
+    layout.sync_ret = 0xEAu;
+    layout.text_busy = 0xA001u;
+    layout.text_block = 0xA002u;
+    psx_libetc_slot_claim(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

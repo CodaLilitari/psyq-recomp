@@ -781,6 +781,59 @@ typedef struct psx_libetc_dispatch_layout {
  * 16-byte list entry behind list_ptr. */
 void psx_libetc_pending_dispatch(psx_cpu *c, uint32_t pc, const psx_libetc_dispatch_layout *layout);
 
+/* Three pointer words (a flags-byte block, the DMA
+ * enable word and a status byte), and the timeout report
+ * callee with its return address and text. */
+typedef struct psx_libetc_dmastart_layout {
+    uint32_t flags_ptr, enable_ptr, status_ptr,
+        report_fn, report_ret, text_timeout;
+} psx_libetc_dmastart_layout;
+
+/* Start DMA channel a0: poll its control register's busy
+ * bit (0x1f801088+16*a0, bit 24) up to 0x10000 times,
+ * reporting the timeout text with the control word on a
+ * timeout and carrying on regardless. Move bit a0 of the
+ * byte two past the flags pointer (set when the sixth
+ * stack argument byte reads 1, cleared otherwise), set
+ * the channel's enable bit (4*a0+3) in the word behind
+ * enable_ptr, write the address register from a1 and the
+ * block register from (a2 << 16) | a3, wait for bit 6 of
+ * the byte behind status_ptr, write the control register
+ * from the fifth stack argument and answer it read
+ * back. */
+void psx_libetc_dma_start(psx_cpu *c, uint32_t pc, const psx_libetc_dmastart_layout *layout);
+
+/* The slot word, a claim name, seven callees with their
+ * return addresses (the step callee has two), and two
+ * report texts. */
+typedef struct psx_libetc_slotclaim_layout {
+    uint32_t slot, name,
+        report_fn, report_ret_busy, report_ret_block,
+        format_fn, format_ret, copy_fn, copy_ret,
+        mid_fn, mid_ret, open_fn, open_ret,
+        step_fn, step_ret_first, step_ret_again,
+        claim_fn, claim_ret, sync_fn, sync_ret,
+        text_busy, text_block;
+} psx_libetc_slotclaim_layout;
+
+/* Claim the slot for code a0. While the slot word reads
+ * nonnegative, report the busy text and answer -1. Else
+ * format a0 at slot+0x10, copy it to a1, keep a0 at
+ * slot-4, and attempt: run the middle callee, then the
+ * open callee on (slot+0x10, a2 | 0x8000), keeping its
+ * answer in the slot — a nonnegative answer answers 0.
+ * Else run the step callee on 0, keeping its answer at
+ * slot+0x44; while the word at slot-0x10 reads above 0,
+ * report the block text, and while it reads at or below
+ * 0, plant 2 there, clear the next two words, keep a0
+ * at slot-4 again and claim under the name. Then sync
+ * on (0, 0, &out) through the sync callee, run the step
+ * callee on the kept word, and read out: 3 retries the
+ * attempt at once, 2 retries while a counter stays
+ * below 5, anything else is the answer with 0 answered
+ * as 5. */
+void psx_libetc_slot_claim(psx_cpu *c, uint32_t pc, const psx_libetc_slotclaim_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {

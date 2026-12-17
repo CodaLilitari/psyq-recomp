@@ -2500,6 +2500,155 @@ class Runtime(unittest.TestCase):
         self.assertEqual([word(0x1A0), word(0x1A4)], [0xA001, 0x8000])
         self.assertEqual([word(0x1AC + 4 * i) for i in range(21)], lines)
 
+    def test_native_dma_start(self):
+        """The DMA channel start. The control register
+        starts clear (no busy wait) and the status byte has
+        bit 6 set (no status wait); the busy poll with its
+        timeout report and the status spin are not iterated
+        here because the model completes DMA at once and
+        nothing sets the status byte mid-call. What lands
+        is checked exactly: the flags byte's channel bit
+        (sixth stack byte 1 sets it, 0 clears it), the
+        enable word's channel bit, the address and block
+        registers, and the control register written from
+        the fifth stack argument and answered read back.
+        The fifth and sixth arguments ride the caller's
+        stack slots."""
+        a = Asm(BASE)
+        self._record_stub(a, "report", 0x60, 0xC0)
+        a.label("dstart"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x180
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        a.li(T1, a.labels["report"]); a.sw(T1, 0x40, S0)
+        plant(0x100, DATA + 0x110)                          # the flags pointer
+        plant(0x104, 0x1F8010F0)                            # the enable pointer (DPCR)
+        plant(0x108, DATA + 0x114)                          # the status pointer
+        plant(0x110, 0x00F00000)                            # flags byte at +2
+        plant(0x114, 0x43)                                  # status byte, bit 6 set
+        a.lui(T9, 0x1F80)
+        a.sw(ZERO, 0x10F0, T9)                              # DPCR = 0
+        a.sw(ZERO, 0x10B8, T9)                              # channel 3 control = 0
+
+        def case(madr, blocks, words, chcr, flag):
+            nonlocal out
+            a.li(T1, chcr); a.sw(T1, 16, SP)                # the fifth argument
+            a.li(T1, flag); a.sw(T1, 20, SP)                # the sixth argument
+            a.li(A0, 3); a.li(A1, madr); a.li(A2, blocks); a.li(A3, words)
+            a.jal("dstart"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            a.lw(T1, 0x110, S0); a.nop(); a.sw(T1, out, S0); out += 4
+            a.lui(T9, 0x1F80)
+            for off in (0x10F0, 0x10B0, 0x10B4, 0x10B8):
+                a.lw(T1, off, T9); a.nop(); a.sw(T1, out, S0); out += 4
+
+        case(DATA + 0x400, 1, 2, 0x185, 1)                  # set the flags bit
+        case(DATA + 0x500, 2, 3, 0x185, 0)                  # clear it again
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "dmastart",
+            overrides={"dstart": "harness_etc_dma_start"},
+            roots=["report"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x180 + 4 * i) for i in range(12)],
+                         [0x185, 0x00F80000, 0x8000, 0x100400, 0x00010002, 0x185,
+                          0x185, 0x00F00000, 0x8000, 0x100500, 0x00020003, 0x185])
+        self.assertEqual(word(0x6C), 0)                     # no timeout report
+
+    def test_native_slot_claim(self):
+        """The slot claim driver. A nonnegative slot reports
+        busy and answers -1; a nonnegative open answer
+        lands in the slot and answers 0. Past a negative
+        open answer, a clear block word takes the claim arm
+        (block 2, next words cleared, code kept, claim
+        under the name) while a set one reports the block
+        text; the synced word then decides — 7 answers,
+        0 answers as 5, a steady 2 retries five attempts
+        and answers 2, and a 3 retries at once (the step
+        stub flips the sync word to 7 after the first pass
+        so the second pass answers)."""
+        a = Asm(BASE)
+        self._record_stub(a, "report", 0x60, 0x160)
+        self._record_stub(a, "format", 0x70, 0x164)
+        self._record_stub(a, "copy", 0x80, 0x168)
+        self._record_stub(a, "mid", 0x90, 0x16C)
+        self._record_stub(a, "open", 0xA0, 0x150)
+        self._record_stub(a, "claim", 0xB0, 0x170)
+        a.label("step")                                     # records, answers, maybe flips
+        a.li(T9, DATA)
+        a.lw(T2, 0xCC, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0xCC, T9)
+        a.sw(A0, 0xC0, T9); a.sw(A1, 0xC4, T9); a.sw(RA, 0xC8, T9)
+        a.lw(T3, 0x158, T9); a.nop()
+        a.bne(T2, T3, "step_done"); a.nop()
+        a.lw(T3, 0x15C, T9); a.nop(); a.sw(T3, 0x148, T9)
+        a.label("step_done")
+        a.lw(V0, 0x154, T9); a.jr(RA); a.nop()
+        a.label("sync")                                     # records, writes *a2
+        a.li(T9, DATA)
+        a.lw(T2, 0xDC, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0xDC, T9)
+        a.sw(A0, 0xD0, T9); a.sw(A1, 0xD4, T9); a.sw(RA, 0xD8, T9)
+        a.lw(T2, 0x148, T9); a.nop(); a.sw(T2, 0, A2)
+        a.li(V0, 1); a.jr(RA); a.nop()
+        a.label("claim_call"); a.jr(RA); a.nop()            # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x180
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        def case(plants, snaps):
+            nonlocal out
+            for off, v in plants:
+                plant(off, v)
+            a.li(A0, 0x11); a.li(A1, 0x22); a.li(A2, 0x33)
+            a.jal("claim_call"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            for off in snaps:
+                a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+
+        for name, off in (("report", 0x40), ("format", 0x44), ("copy", 0x48), ("mid", 0x4C),
+                          ("open", 0x50), ("step", 0x54), ("claim", 0x58), ("sync", 0x5C)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+        plant(0x154, 0x51)                                  # the step answer (kept word)
+        case([(0x100, 0)], [0x100, 0x60, 0x68])             # busy slot
+        case([(0x100, -1), (0x150, 0)], [0x100, 0xFC])      # opens at once
+        case([(0x100, -1), (0xF0, 0), (0xF4, 0xEE), (0xF8, 0xEE), (0xFC, 0xEE),
+              (0x150, -1), (0x148, 7)], [0x100, 0xF0, 0xF4, 0xF8, 0xFC, 0x144])
+        case([(0x100, -1), (0xF0, 2), (0x148, 0)], [0xF0])  # block report, 0 as 5
+        case([(0x100, -1), (0xF0, 0), (0x148, 2)], [])      # five attempts on 2
+        case([(0x100, -1), (0xF0, 0), (0x148, 3), (0x158, 16), (0x15C, 7)], [])
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "slotclaim",
+            overrides={"claim_call": "harness_etc_slot_claim"},
+            roots=["report", "format", "copy", "mid", "open", "step", "claim", "sync"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x180 + 4 * i) for i in range(18)],
+                         [0xFFFFFFFF, 0, 0xA001, 0xE1,
+                          0, 0, 0x11,
+                          7, 0xFFFFFFFF, 2, 0, 0, 0x11, 0x51,
+                          5, 2,
+                          2,
+                          7])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual([word(0x60), word(0x68), word(0x6C)], [0xA002, 0xE2, 7])
+        self.assertEqual(got(0x70), [0x11, DATA + 0x110, 0xE3, 5])
+        self.assertEqual(got(0x80), [DATA + 0x110, 0x22, 0xE4, 5])
+        self.assertEqual(got(0x90)[2:], [0xE5, 10])
+        self.assertEqual(got(0xA0), [DATA + 0x110, 0x8033, 0xE6, 10])
+        self.assertEqual([word(0xB0), word(0xB8), word(0xBC)], [0xB001, 0xE9, 3])
+        self.assertEqual(got(0xC0), [0x51, 0, 0xE8, 18])
+        self.assertEqual(got(0xD0), [0, 0, 0xEA, 9])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""
