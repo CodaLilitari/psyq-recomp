@@ -24,6 +24,7 @@
 
 #include "devices.h"
 #include "gpu_hw.h"
+#include "net.h"
 
 extern const psx_function recomp_functions[];
 extern const unsigned recomp_function_count;
@@ -32,10 +33,10 @@ extern const unsigned recomp_overlay_count;
 
 static uint32_t number(const char *text) { return (uint32_t)strtoul(text, NULL, 0); }
 
-/* ---- --input: the pad's buttons, by frame (as headless.c) --------------------------------------- */
+/* ---- --input / --input2: pad buttons by frame (as headless.c) ---------------------------------- */
 typedef struct held { uint64_t first, frames; uint16_t buttons; } held;
-static held script[1024];
-static unsigned script_count;
+static held script[1024], script2[1024];
+static unsigned script_count, script2_count;
 
 static const struct { const char *name; uint16_t bit; } button_names[] = {
     {"select", PSX_PAD_SELECT}, {"l3", PSX_PAD_L3}, {"r3", PSX_PAD_R3}, {"start", PSX_PAD_START},
@@ -56,7 +57,7 @@ static int button_bit(const char *word, size_t length) {
     return -1;
 }
 
-static int load_input(const char *path) {
+static int load_input_list(const char *path, held *dst, unsigned *count, unsigned cap) {
     FILE *f = fopen(path, "r");
     if (!f) { perror(path); return 1; }
     char line[256];
@@ -68,12 +69,12 @@ static int load_input(const char *path) {
         char first[32] = "", buttons[160] = "", frames[32] = "";
         int got = sscanf(line, "%31s %159s %31s", first, buttons, frames);
         if (got <= 0) continue;
-        if (got < 2 || script_count == sizeof script / sizeof script[0]) {
+        if (got < 2 || *count == cap) {
             fprintf(stderr, "%s:%u: expected FRAME BUTTON[+BUTTON...] [FRAMES]\n", path, number_of_line);
             fclose(f);
             return 1;
         }
-        held *h = &script[script_count++];
+        held *h = &dst[(*count)++];
         h->first = strtoull(first, NULL, 0);
         h->frames = got >= 3 ? strtoull(frames, NULL, 0) : 6;
         h->buttons = 0;
@@ -93,13 +94,25 @@ static int load_input(const char *path) {
     return 0;
 }
 
-static void apply_script(uint64_t frame) {
+static uint16_t script_buttons_at(const held *list, unsigned count, uint64_t frame) {
     uint16_t buttons = 0;
-    for (unsigned i = 0; i < script_count; i++)
-        if (frame >= script[i].first && frame < script[i].first + script[i].frames) buttons |= script[i].buttons;
+    for (unsigned i = 0; i < count; i++)
+        if (frame >= list[i].first && frame < list[i].first + list[i].frames) buttons |= list[i].buttons;
+    return buttons;
+}
+
+static void apply_script(uint64_t frame) {
+    uint16_t buttons = script_buttons_at(script, script_count, frame);
     if (buttons != psx_pad_buttons[0])
         psx_trace_event(0, "pad: buttons %04x from frame %llu", buttons, (unsigned long long)frame);
     psx_pad_buttons[0] = buttons;
+}
+
+static void apply_script2(uint64_t frame) {
+    uint16_t buttons = script_buttons_at(script2, script2_count, frame);
+    if (buttons != psx_pad_buttons[1])
+        psx_trace_event(0, "pad2: buttons %04x from frame %llu", buttons, (unsigned long long)frame);
+    psx_pad_buttons[1] = buttons;
 }
 
 /* ---- --mouse-script: scripted mouse deltas by frame (for deterministic aiming tests) ----------- */
@@ -160,15 +173,48 @@ static int kb_wasd;
 static SDL_AtomicInt in_buttons;                 /* PSX_PAD_* bits, written by the SDL thread */
 static SDL_AtomicInt in_sticks;                  /* RX | RY<<8 | LX<<16 | LY<<24 */
 static SDL_AtomicInt guest_done;
+static SDL_AtomicInt want_quit;
 static SDL_AudioStream *audio;
 static psx_gpu_hw_ctx *gpu_hw;
 static psx_cpu guest_cpu;
 static psx_stop_kind guest_stop = PSX_STOP_NONE;
-static int scripted, muted, unthrottled;
+static int scripted, scripted2, muted, unthrottled, p2_connect;
 static uint64_t pace_epoch;                      /* SDL ticks (ns) at frame 0 */
-static const char *arg_exe, *arg_disc, *arg_input, *arg_mscript, *arg_trace, *arg_vram_in, *arg_vram_out;
+static const char *arg_exe, *arg_disc, *arg_input, *arg_input2, *arg_mscript, *arg_trace, *arg_vram_in, *arg_vram_out;
 static const char *arg_cards[2];
+static const char *arg_net_host, *arg_net_join, *arg_net_relay, *arg_net_log;
+static uint32_t arg_net_room = 1999;
+static int arg_net_relay_host;
+static unsigned arg_net_delay = 2;
 static uint32_t arg_stack;
+static psx_net *net_session;
+static FILE *net_log_file;
+static char net_status_copy[160];
+
+static void copy_net_status(const char *s) {
+    if (!lock) return;
+    SDL_LockMutex(lock);
+    snprintf(net_status_copy, sizeof net_status_copy, "%s", s ? s : "");
+    SDL_UnlockMutex(lock);
+}
+
+static int parse_host_arg(const char *spec, char *addr_out, size_t addr_cap, unsigned short *port_out) {
+    const char *colon = strrchr(spec, ':');
+    const char *port_s = colon ? colon + 1 : spec;
+    char *end = NULL;
+    unsigned long p = strtoul(port_s, &end, 10);
+    if (!*port_s || *end || p > 65535) return 0;
+    *port_out = (unsigned short)p;
+    if (colon) {
+        size_t len = (size_t)(colon - spec);
+        if (!len || len >= addr_cap) return 0;
+        memcpy(addr_out, spec, len);
+        addr_out[len] = 0;
+    } else {
+        addr_out[0] = 0;
+    }
+    return 1;
+}
 
 static void on_audio(const int16_t *stereo, unsigned pairs) {
     if (!audio) return;
@@ -177,16 +223,51 @@ static void on_audio(const int16_t *stereo, unsigned pairs) {
 }
 
 static void on_frame(uint64_t frame) {
-    if (scripted) {
+    if (net_session) {
+        if (frame % PSX_NET_CHECK_INTERVAL == 0) {
+            uint64_t fp = psx_net_state_hash(&guest_cpu);
+            psx_net_fingerprint(net_session, frame, fp);
+            if (net_log_file) {
+                fprintf(net_log_file, "%llu %016llx\n", (unsigned long long)frame, (unsigned long long)fp);
+                fflush(net_log_file);
+            }
+            copy_net_status(psx_net_status(net_session));
+        }
+        psx_net_pad local = {0, {0x80, 0x80, 0x80, 0x80}};
+        if (scripted) {
+            local.buttons = script_buttons_at(script, script_count, frame + psx_net_delay(net_session));
+        } else {
+            local.buttons = (uint16_t)SDL_GetAtomicInt(&in_buttons);
+            int sticks = SDL_GetAtomicInt(&in_sticks);
+            for (int i = 0; i < 4; i++) local.sticks[i] = (uint8_t)(sticks >> (8 * i));
+        }
+        psx_net_local(net_session, frame + psx_net_delay(net_session), &local);
+        psx_net_poll(net_session, 0);
+        psx_net_pad pads[PSX_NET_PORTS];
+        int stalled = 0;
+        while (!psx_net_frame(net_session, frame, pads)) {
+            if (!stalled) { psx_net_note_stall(net_session); stalled = 1; }
+            if (SDL_GetAtomicInt(&want_quit) || !psx_net_poll(net_session, 2)) {
+                copy_net_status(psx_net_status(net_session));
+                psx_stop(PSX_STOP_EXIT, 0, "online session ended: %s", psx_net_status(net_session));
+            }
+        }
+        psx_pad_buttons[0] = pads[0].buttons;
+        memcpy(psx_pad_sticks, pads[0].sticks, 4);
+        psx_pad_buttons[1] = pads[1].buttons;
+        memcpy(psx_pad_sticks_p2, pads[1].sticks, 4);
+    } else if (scripted) {
         apply_script(frame);
+        if (scripted2) apply_script2(frame);
     } else {
         psx_pad_buttons[0] = (uint16_t)SDL_GetAtomicInt(&in_buttons);
         int sticks = SDL_GetAtomicInt(&in_sticks);
         for (int i = 0; i < 4; i++) psx_pad_sticks[i] = (uint8_t)(sticks >> (8 * i));
+        if (scripted2) apply_script2(frame);
     }
-    if (mscript_count > 0) {
+    if (!net_session && mscript_count > 0) {
         apply_mouse_script(frame);
-    } else if (psx_mouse_is_enabled()) {
+    } else if (!net_session && psx_mouse_is_enabled()) {
         SDL_LockMutex(lock);
         float dx = mouse_raw_dx, dy = mouse_raw_dy, wh = mouse_raw_wheel;
         uint32_t btns = mouse_raw_buttons;
@@ -222,6 +303,7 @@ static void on_frame(uint64_t frame) {
     const uint64_t frame_ns = (uint64_t)PSX_CYCLES_PER_FRAME * 1000000000ull / 33868800u;
     uint64_t now = SDL_GetTicksNS();
     if (!pace_epoch) pace_epoch = now;
+    if (net_session && psx_net_ahead(net_session, frame) > 0.5) pace_epoch += 2500000ull; /* gentle time-sync */
     uint64_t target = pace_epoch + (frame + 1) * frame_ns;
     if (target > now) SDL_DelayPrecise(target - now);
     else if (now - target > 250000000u) pace_epoch = now - frame * frame_ns;   /* too far behind: resync */
@@ -253,6 +335,8 @@ static int SDLCALL guest_thread(void *unused) {
     }
     fclose(f);
     if (b_addr && b_size) memset(psx_ram + (b_addr & (PSX_RAM_SIZE - 1)), 0, b_size);
+    int online_modes = (arg_net_host != NULL) + (arg_net_join != NULL) + (arg_net_relay != NULL);
+    if (online_modes || p2_connect) psx_pad_connected[1] = 1;
     psx_devices_reset();
     if (arg_vram_in) {
         FILE *vf = fopen(arg_vram_in, "rb");
@@ -267,12 +351,67 @@ static int SDLCALL guest_thread(void *unused) {
         SDL_SetAtomicInt(&guest_done, 1);
         return 1;
     }
-    for (unsigned slot = 0; slot < 2; slot++)
-        if (arg_cards[slot] && psx_card_open(slot, arg_cards[slot])) {
-            perror(arg_cards[slot]);
+    if (!online_modes) {
+        for (unsigned slot = 0; slot < 2; slot++)
+            if (arg_cards[slot] && psx_card_open(slot, arg_cards[slot])) {
+                perror(arg_cards[slot]);
+                SDL_SetAtomicInt(&guest_done, 1);
+                return 1;
+            }
+    }
+    if (online_modes) {
+        uint64_t identity = psx_net_identity(recomp_functions, recomp_function_count,
+                                             recomp_overlays, recomp_overlay_count, pc0);
+        char net_err[256] = "";
+        if (arg_net_host) {
+            char bind_addr[256] = "";
+            unsigned short port = PSX_NET_DEFAULT_PORT;
+            if (!parse_host_arg(arg_net_host, bind_addr, sizeof bind_addr, &port)) {
+                fprintf(stderr, "invalid --host %s\n", arg_net_host);
+                SDL_SetAtomicInt(&guest_done, 1);
+                return 1;
+            }
+            net_session = psx_net_host(bind_addr[0] ? bind_addr : NULL, port, 2, arg_net_delay, identity,
+                                       net_err, sizeof net_err);
+        } else if (arg_net_join) {
+            net_session = psx_net_join(arg_net_join, identity, net_err, sizeof net_err);
+        } else {
+            net_session = psx_net_relay(arg_net_relay, arg_net_room, arg_net_relay_host, 2, arg_net_delay,
+                                        identity, net_err, sizeof net_err);
+        }
+        if (!net_session) {
+            fprintf(stderr, "netplay: %s\n", net_err);
+            copy_net_status(net_err);
             SDL_SetAtomicInt(&guest_done, 1);
             return 1;
         }
+        if (arg_net_log) {
+            net_log_file = fopen(arg_net_log, "w");
+            if (!net_log_file) {
+                perror(arg_net_log);
+                psx_net_close(net_session);
+                net_session = NULL;
+                SDL_SetAtomicInt(&guest_done, 1);
+                return 1;
+            }
+        }
+        copy_net_status(psx_net_status(net_session));
+        fprintf(stderr, "netplay: %s\n", psx_net_status(net_session));
+        while (!psx_net_ready(net_session) && !SDL_GetAtomicInt(&want_quit)) {
+            if (!psx_net_poll(net_session, 10)) break;
+        }
+        copy_net_status(psx_net_status(net_session));
+        if (!psx_net_ready(net_session)) {
+            fprintf(stderr, "netplay: %s\n", psx_net_status(net_session));
+            if (net_log_file) { fclose(net_log_file); net_log_file = NULL; }
+            psx_net_close(net_session);
+            net_session = NULL;
+            guest_stop = PSX_STOP_EXIT;
+            SDL_SetAtomicInt(&guest_done, 1);
+            return 0;
+        }
+        fprintf(stderr, "netplay: connected (%s)\n", psx_net_status(net_session));
+    }
     if (arg_trace) {
         psx_trace = fopen(arg_trace, "w");
         if (!psx_trace) { perror(arg_trace); SDL_SetAtomicInt(&guest_done, 1); return 1; }
@@ -295,6 +434,11 @@ static int SDLCALL guest_thread(void *unused) {
                     arg_exe, pc0, t_addr, t_size, gp0, stack, c->cop0[COP0_SR], recomp_function_count,
                     arg_disc ? arg_disc : "none");
     guest_stop = psx_run_from(c, pc0);
+    if (net_session) {
+        psx_net_drain(net_session, 450);
+        copy_net_status(psx_net_status(net_session));
+    }
+    if (net_log_file) { fclose(net_log_file); net_log_file = NULL; }
     SDL_SetAtomicInt(&guest_done, 1);
     return 0;
 }
@@ -380,25 +524,38 @@ static void poll_pad(void) {
 }
 
 static void update_gpu_title(SDL_Window *window) {
-    if (!window || !gpu_hw) return;
-    static const char *const aspects[] = {"4:3", "16:9-wide", "16:9", "native"};
-    char title[220];
-    snprintf(title, sizeof title, "psyq-recomp play [%s %dx %s %s %s%s%s]",
-             psx_gpu_hw_driver_name(gpu_hw),
-             psx_gpu_hw_res_scale(gpu_hw),
-             aspects[psx_gpu_hw_aspect_mode(gpu_hw) & 3],
-             psx_gpu_hw_filter(gpu_hw) ? "linear" : "nearest",
-             psx_gpu_hw_dither(gpu_hw) ? "15-bit" : "24-bit",
-             psx_gpu_hw_texture_pack_enabled(gpu_hw) ? " HD-tex" : "",
-             psx_mouse_is_enabled() ? (mouse_captured ? " mouse:locked" : " mouse:free") : "");
+    if (!window) return;
+    char net_badge[160] = "";
+    if (lock) {
+        SDL_LockMutex(lock);
+        snprintf(net_badge, sizeof net_badge, "%s", net_status_copy);
+        SDL_UnlockMutex(lock);
+    }
+    char title[384];
+    if (gpu_hw) {
+        static const char *const aspects[] = {"4:3", "16:9-wide", "16:9", "native"};
+        snprintf(title, sizeof title, "psyq-recomp play [%s %dx %s %s %s%s%s]%s%s",
+                 psx_gpu_hw_driver_name(gpu_hw),
+                 psx_gpu_hw_res_scale(gpu_hw),
+                 aspects[psx_gpu_hw_aspect_mode(gpu_hw) & 3],
+                 psx_gpu_hw_filter(gpu_hw) ? "linear" : "nearest",
+                 psx_gpu_hw_dither(gpu_hw) ? "15-bit" : "24-bit",
+                 psx_gpu_hw_texture_pack_enabled(gpu_hw) ? " HD-tex" : "",
+                 psx_mouse_is_enabled() ? (mouse_captured ? " mouse:locked" : " mouse:free") : "",
+                 net_badge[0] ? " — " : "", net_badge);
+    } else {
+        snprintf(title, sizeof title, "psyq-recomp play%s%s", net_badge[0] ? " — " : "", net_badge);
+    }
     SDL_SetWindowTitle(window, title);
 }
 
 static int usage(void) {
-    fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--mouse-script FILE] "
+    fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--input2 FILE] [--p2] [--mouse-script FILE] "
                     "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm] [--stack ADDR] "
                     "[--waits N] [--frames N] [--budget CYCLES] [--scale N] [--mute] [--unthrottled] "
                     "[--card FILE.mcd] [--card2 FILE.mcd] [--disable-device NAMES] [--instant-cd] "
+                    "[--host [ADDR:]PORT] [--join HOST[:PORT]] [--relay HOST[:PORT] --room CODE [--relay-host]] "
+                    "[--input-delay N] [--net-log FILE] "
                     "[--renderer auto|gpu|cpu] [--res-scale N] [--aspect 4:3|16:9-wide|16:9|native] "
                     "[--widescreen] [--texture-filter nearest|linear] [--dither|--true-color] "
                     "[--gpu-driver NAME] [--dump-textures DIR] [--texture-pack DIR] "
@@ -426,6 +583,15 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) psx_frame_budget = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--disc") && i + 1 < argc) arg_disc = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) arg_input = argv[++i];
+        else if (!strcmp(argv[i], "--input2") && i + 1 < argc) { arg_input2 = argv[++i]; p2_connect = 1; }
+        else if (!strcmp(argv[i], "--p2")) p2_connect = 1;
+        else if (!strcmp(argv[i], "--host") && i + 1 < argc) arg_net_host = argv[++i];
+        else if (!strcmp(argv[i], "--join") && i + 1 < argc) arg_net_join = argv[++i];
+        else if (!strcmp(argv[i], "--relay") && i + 1 < argc) arg_net_relay = argv[++i];
+        else if (!strcmp(argv[i], "--room") && i + 1 < argc) arg_net_room = number(argv[++i]);
+        else if (!strcmp(argv[i], "--relay-host")) arg_net_relay_host = 1;
+        else if (!strcmp(argv[i], "--input-delay") && i + 1 < argc) arg_net_delay = number(argv[++i]);
+        else if (!strcmp(argv[i], "--net-log") && i + 1 < argc) arg_net_log = argv[++i];
         else if (!strcmp(argv[i], "--mouse-script") && i + 1 < argc) { arg_mscript = argv[++i]; use_mouse = 1; }
         else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
         else if (!strcmp(argv[i], "--vram-in") && i + 1 < argc) arg_vram_in = argv[++i];
@@ -503,9 +669,18 @@ int main(int argc, char **argv) {
         else arg_exe = argv[i];
     }
     if (!arg_exe || scale < 1) return usage();
+    int online_req = (arg_net_host != NULL) + (arg_net_join != NULL) + (arg_net_relay != NULL);
+    if (online_req > 1) {
+        fprintf(stderr, "choose at most one of --host, --join, or --relay\n");
+        return 2;
+    }
     if (arg_input) {
-        if (load_input(arg_input)) return 1;
+        if (load_input_list(arg_input, script, &script_count, sizeof script / sizeof script[0])) return 1;
         scripted = 1;
+    }
+    if (arg_input2) {
+        if (load_input_list(arg_input2, script2, &script2_count, sizeof script2 / sizeof script2[0])) return 1;
+        scripted2 = 1;
     }
     if (arg_mscript && load_mouse_script(arg_mscript)) return 1;
     kb_wasd = (kb_layout_opt >= 0) ? kb_layout_opt : use_mouse;
@@ -584,9 +759,16 @@ int main(int argc, char **argv) {
 
     SDL_Texture *texture = NULL;
     uint32_t tex_w = 0, tex_h = 0;
-    uint64_t last_present_ns = 0;
+    uint64_t last_present_ns = 0, last_title_ns = 0;
     int running = 1, announced = 0;
     while (running) {
+        if (online_req) {
+            uint64_t now_t = SDL_GetTicksNS();
+            if (now_t - last_title_ns >= 250000000ull) {
+                update_gpu_title(window);
+                last_title_ns = now_t;
+            }
+        }
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) running = 0;
@@ -696,8 +878,9 @@ int main(int argc, char **argv) {
         if (!active) SDL_Delay(gpu_hw ? 1 : 2);
     }
 
+    SDL_SetAtomicInt(&want_quit, 1);
     if (gpu_hw) psx_gpu_hw_shutdown(gpu_hw);
-    if (SDL_GetAtomicInt(&guest_done)) SDL_WaitThread(guest, NULL);
+    if (SDL_GetAtomicInt(&guest_done) || online_req) SDL_WaitThread(guest, NULL);
     /* else the guest is still running and the process is ending anyway (the window was closed). */
     if (SDL_GetAtomicInt(&guest_done) && arg_vram_out) {
         FILE *vf = fopen(arg_vram_out, "wb");
@@ -749,8 +932,13 @@ int main(int argc, char **argv) {
         psx_card_report(out);
         psx_sio0_report(out);
         psx_libpad_report(out);
+        if (net_session) psx_net_report(net_session, out);
         psx_memory_report(out);
         if (out != stdout) fclose(out);
+    }
+    if (net_session) {
+        psx_net_close(net_session);
+        net_session = NULL;
     }
     if (gpu_hw) {
         psx_gpu_hw_destroy(gpu_hw);

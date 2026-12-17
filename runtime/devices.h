@@ -121,6 +121,7 @@ void psx_gpu_report(FILE *out);
 void psx_gpu_write_frame(FILE *out);                   /* the display area, as a binary PPM */
 void psx_gpu_load_vram(const uint16_t *src);           /* load raw 1 MB (1024x512x16-bit) VRAM snapshot */
 void psx_gpu_save_vram(uint16_t *dst);                 /* save raw 1 MB (1024x512x16-bit) VRAM snapshot */
+uint64_t psx_gpu_vram_hash(void);                      /* deterministic 64-bit FNV-1a hash of VRAM + GPU state */
 void psx_gpu_read_display(uint32_t *rgba, uint32_t *width, uint32_t *height);
     /* the display area as 0xFFBBGGRR pixels, row by row; rgba must hold 1024*512 pixels */
 
@@ -219,6 +220,8 @@ enum {   /* a standard pad's buttons, in the order it sends them (psx-spx); bits
 };
 extern uint16_t psx_pad_buttons[2];                    /* held now, 1 = pressed; slot 1 has an analog pad */
 extern uint8_t psx_pad_sticks[4];                      /* slot 1 sticks: RX, RY, LX, LY (0x80 centred) */
+extern uint8_t psx_pad_sticks_p2[4];                   /* slot 2 sticks: RX, RY, LX, LY (0x80 centred) */
+extern int psx_pad_connected[2];                       /* 1 = controller plugged into slot 0/1 (default {1, 0}) */
 uint32_t psx_sio0_read(psx_cpu *c, uint32_t physical, int size);
 void psx_sio0_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_sio0_reset(void);

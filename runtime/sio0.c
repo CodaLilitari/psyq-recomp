@@ -25,7 +25,9 @@
 #include "devices.h"
 
 uint16_t psx_pad_buttons[2];        /* 1 = pressed, in psx-spx's bit order (PSX_PAD_*) */
-uint8_t psx_pad_sticks[4] = {0x80, 0x80, 0x80, 0x80};   /* slot 1: right X, right Y, left X, left Y */
+uint8_t psx_pad_sticks[4] = {0x80, 0x80, 0x80, 0x80};      /* slot 1: right X, right Y, left X, left Y */
+uint8_t psx_pad_sticks_p2[4] = {0x80, 0x80, 0x80, 0x80};   /* slot 2: right X, right Y, left X, left Y */
+int psx_pad_connected[2] = {1, 0};  /* slot 1 plugged in by default; slot 2 enabled for 2P / netplay */
 
 enum { ACK_DELAY = 400, ACK_LENGTH = 100 };   /* cycles after the last bit; /ACK low for about 3 us */
 
@@ -115,14 +117,16 @@ static uint8_t pad_id(void) {
 
 /* One of the data bytes (transfer positions 3 on) of the current command's reply. */
 static uint8_t data_byte(unsigned pos) {
+    unsigned s = slot();
     if (cur_cmd == 0x42 || (cur_cmd == 0x43 && !pad_config)) {
-        uint16_t pressed = psx_pad_buttons[0];
+        uint16_t pressed = psx_pad_buttons[s];
         if (!pad_analog && !pad_config) pressed &= (uint16_t)~(PSX_PAD_L3 | PSX_PAD_R3);
         uint16_t pad = (uint16_t)~pressed;      /* the pad sends 0 for a pressed button */
         if (pos == 3) return (uint8_t)pad;
         if (pos == 4) return (uint8_t)(pad >> 8);
         if (!(pad_analog || pad_config)) return 0x00;
-        return pos <= 8 ? psx_pad_sticks[pos - 5] : 0x80;   /* right X, right Y, left X, left Y */
+        const uint8_t *sticks = s == 0 ? psx_pad_sticks : psx_pad_sticks_p2;
+        return pos <= 8 ? sticks[pos - 5] : 0x80;   /* right X, right Y, left X, left Y */
     }
     switch (cur_cmd) {                          /* config mode from here */
     case 0x45:                                  /* type, modes, LED, actuators, combiner lists */
@@ -167,7 +171,7 @@ static void take_byte(unsigned pos, uint8_t byte) {
 /* The selected slot's answer to one byte: what it sends back, and whether it pulls /ACK. */
 static uint8_t answer(uint8_t byte, int *ack) {
     *ack = 0;
-    if (slot() != 0) return 0xFF;                  /* slot 2: nothing plugged in */
+    if (!psx_pad_connected[slot()]) return 0xFF;   /* nothing plugged in on this slot */
     unsigned pos = (unsigned)step++;
     if (pos == 0) {
         if (byte != 0x01) { device = DEV_NONE; step = 99; return 0xFF; }   /* 81h: a memory card's address */

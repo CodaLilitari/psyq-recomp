@@ -267,7 +267,7 @@ static void bios_pad_refresh(void) {
         psx_guest_write(pad_buffers[0], pkt, 4);
     }
     if (pad_buffers[2] && pad_buffers[3] >= 4) {
-        if (psx_pad_buttons[1]) {
+        if (psx_pad_connected[1] || psx_pad_buttons[1]) {
             uint16_t b = (uint16_t)~psx_pad_buttons[1];
             uint8_t pkt[4] = {0x00u, 0x41u, (uint8_t)(b & 0xFFu), (uint8_t)(b >> 8)};
             psx_guest_write(pad_buffers[2], pkt, 4);

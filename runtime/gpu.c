@@ -751,6 +751,24 @@ void psx_gpu_save_vram(uint16_t *dst) {
     memcpy(dst, vram, sizeof vram);
 }
 
+uint64_t psx_gpu_vram_hash(void) {
+    uint64_t h = 14695981039346656037ull;
+    const uint8_t *raw = (const uint8_t *)(const void *)vram;
+    for (size_t i = 0; i < sizeof vram; i += 8) {
+        uint64_t w;
+        memcpy(&w, raw + i, 8);
+        h ^= w;
+        h *= 1099511628211ull;
+    }
+    h ^= (uint64_t)stat_bits;
+    h *= 1099511628211ull;
+    for (int i = 0; i < 8; i++) {
+        h ^= (uint64_t)display[i] | ((uint64_t)draw_env[i] << 32);
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
 void psx_gpu_write_frame(FILE *out) {
     uint32_t dx, dy, w, h;
     display_rect(&dx, &dy, &w, &h);

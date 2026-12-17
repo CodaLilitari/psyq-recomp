@@ -47,8 +47,8 @@ static void write_disconnected(uint32_t buf) {
 void psx_libpad_reset(void) {
     memset(ports, 0, sizeof ports);
     for (int i = 0; i < 2; i++) memset(ports[i].act_align, 0xFF, sizeof ports[i].act_align);
-    ports[0].connected = 1;
-    ports[1].connected = 0;
+    ports[0].connected = psx_pad_connected[0];
+    ports[1].connected = psx_pad_connected[1];
     pad_started = 0;
     pad_polled = 0;
     pad_vblank_flag = 0;
@@ -58,6 +58,7 @@ void psx_libpad_reset(void) {
 void psx_libpad_vblank(void) {
     if (!pad_started) return;
     for (int slot = 0; slot < 2; slot++) {
+        ports[slot].connected = psx_pad_connected[slot];
         uint32_t buf = ports[slot].buf;
         if (!buf) continue;
         if (!ports[slot].connected) {
@@ -73,8 +74,7 @@ void psx_libpad_vblank(void) {
         pkt[2] = (uint8_t)(buttons & 0xFFu);
         pkt[3] = (uint8_t)(buttons >> 8);
         if (ports[slot].analog) {
-            if (slot == 0) memcpy(pkt + 4, psx_pad_sticks, 4);
-            else memset(pkt + 4, 0x80, 4);
+            memcpy(pkt + 4, slot == 0 ? psx_pad_sticks : psx_pad_sticks_p2, 4);
             psx_guest_write(buf, pkt, 8);
         } else {
             psx_guest_write(buf, pkt, 4);
