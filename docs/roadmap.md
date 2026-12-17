@@ -57,4 +57,9 @@ In this order, each checked against the baseline and enforced via `--disable-dev
 
 ## Phase 5: features
 
-At the boundary, as katana-recomp has them: texture dumps and packs, keyboard and mouse, rebinding, resolution and widescreen, precise vertices, save states. Which ones, and in what order, is up to each game's project.
+At the boundary, as katana-recomp has them:
+
+- **Done, 17 December:** true expanded-FOV 16:9 widescreen projection (`psx_gte_set_widescreen`, `--widescreen` / `F3`, automatic 4:3 pillarboxing on 24-bit MDEC FMVs and 2D-only screens).
+- **Done, 17 December:** clean-room zero-dependency C11 PNG I/O (`runtime/png_io.c`), position-independent VRAM-hashed texture dumping (`--dump-textures DIR`), and recursive lazy-loaded HD texture replacement packs (`--texture-pack DIR`, `F6` live toggle, embedded SPIR-V + DXIL HD sampler).
+- **Done, 17 December:** keyboard (WASD) + mouse input (`--mouse`, `--mouse-sens`, `--mouse-invert-y`, `--mouse-script`, `--kb-layout classic|wasd`, `F5` live capture toggle) and per-vblank `psx_game_frame_hook` for game-specific aiming glue (with generic Right-Stick fallback).
+- **Remaining:** save states, key rebinding config, precise subpixel vertices, and additional game-driven features.
