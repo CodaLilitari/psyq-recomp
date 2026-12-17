@@ -1682,6 +1682,63 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x74), [0xA0, 0xB1, 0xE7, 1])
         self.assertEqual(got(0x88), [0x1A, 0x2B, 0xE8, 1])
 
+    def test_native_entry_mode_and_code_claim(self):
+        """The entry mode builder and the code claim. The mode
+        cases cover each flag branch and the out-of-range
+        answer 0 (with a sentinel past the table). The claim
+        refuses a busy state at -1, else sets the named mask
+        bit and answers the map stub's word."""
+        a = Asm(BASE)
+        self._record_stub(a, "format", 0x60, 0x1D0)
+        self._record_stub(a, "mida", 0x74, 0x1D4)
+        self._record_stub(a, "midb", 0x88, 0x1D8)
+        self._record_stub(a, "midc", 0x9C, 0x1DC)
+        self._record_stub(a, "map", 0xB0, 0x1E0)
+        self._record_stub(a, "busy", 0xC4, 0x1E4)
+        a.label("mode"); a.jr(RA); a.nop()                  # natives (tests/harness.c)
+        a.label("claim"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x190
+        a.li(T1, DATA + 0x140); a.sw(T1, 0x100, S0)         # the mode table
+        a.li(T1, 0x5EED5EED); a.sw(T1, 0x170, S0)           # past-the-table sentinel
+        for index, value, flags in ((0, 0xBEEF, 0), (1, 0x1234, 0x11), (1, 0x55, 0x1010),
+                                    (2, 0x77, 0), (2, 0x88, 0x1001), (3, 0x99, 0)):
+            a.li(A0, index); a.li(A1, value); a.li(A2, flags); a.jal("mode"); a.nop()
+            a.sw(V0, out, S0); out += 4
+        for name, off in (("format", 0x40), ("mida", 0x44), ("midb", 0x48),
+                          ("midc", 0x4C), ("map", 0x50), ("busy", 0x54)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+        a.li(T1, 0x64); a.sw(T1, 0x1DC, S0)                 # mid C's answer
+        a.li(T1, 0x77); a.sw(T1, 0x1E0, S0)                 # the map's answer
+        a.li(T1, 5); a.sw(T1, 0x180, S0)                    # busy state
+        a.li(A0, 0x42); a.jal("claim"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x180, S0)
+        a.li(T1, 3); a.sw(T1, 0x18C, S0)                    # the mask shift
+        a.li(T1, 0x100); a.sw(T1, 0x17C, S0)                # the mask word
+        a.li(A0, 0x42); a.jal("claim"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "modeclaim",
+            overrides={"mode": "harness_etc_entry_mode", "claim": "harness_etc_code_claim"},
+            roots=["format", "mida", "midb", "midc", "map", "busy"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        half = lambda o: int.from_bytes(ram[o:o + 2], "little")  # noqa: E731
+        self.assertEqual([word(0x190 + 4 * i) for i in range(6)], [1, 1, 1, 1, 1, 0])
+        self.assertEqual([(half(0x144 + 16 * i), half(0x148 + 16 * i)) for i in range(3)],
+                         [(0x148, 0xBEEF), (0x159, 0x55), (0x58, 0x88)])
+        self.assertEqual(word(0x170), 0x5EED5EED)
+        self.assertEqual([word(0x1A8), word(0x1AC)], [0xFFFFFFFF, 0x77])
+        self.assertEqual(word(0x17C), 0x108)                # mask bit 3 set
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual([got(0x60)[0]] + got(0x60)[2:], [0x42, 0xE1, 1])
+        self.assertEqual([got(0xB0)[0]] + got(0xB0)[2:], [0x64, 0xE5, 1])
+        self.assertEqual([got(0xC4)[0]] + got(0xC4)[2:], [0xBEE5, 0xE6, 1])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

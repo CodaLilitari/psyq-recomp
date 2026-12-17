@@ -586,6 +586,29 @@ static void harness_init_sequence(psx_cpu *c, uint32_t final_cell, uint32_t fina
 }
 void harness_etc_init_seq_a(psx_cpu *c) { harness_init_sequence(c, 0x80100058u, 0xE7u); }
 void harness_etc_init_seq_b(psx_cpu *c) { harness_init_sequence(c, 0x8010005Cu, 0xE8u); }
+void harness_etc_entry_mode(psx_cpu *c) {
+    static const psx_libetc_entrymode_layout layout = {0x80100100u};
+    psx_libetc_entry_mode(c, 0, &layout);
+}
+void harness_etc_code_claim(psx_cpu *c) {
+    psx_libetc_codeclaim_layout layout;
+    layout.state = 0x80100180u;
+    layout.mask_word = 0x8010017Cu;
+    layout.format_fn = psx_lw(c, 0x80100040u, 0);
+    layout.format_ret = 0xE1u;
+    layout.mid_a = psx_lw(c, 0x80100044u, 0);
+    layout.ret_a = 0xE2u;
+    layout.mid_b = psx_lw(c, 0x80100048u, 0);
+    layout.ret_b = 0xE3u;
+    layout.mid_c = psx_lw(c, 0x8010004Cu, 0);
+    layout.ret_c = 0xE4u;
+    layout.map_fn = psx_lw(c, 0x80100050u, 0);
+    layout.map_ret = 0xE5u;
+    layout.busy_fn = psx_lw(c, 0x80100054u, 0);
+    layout.busy_arg = 0xBEE5u;
+    layout.busy_ret = 0xE6u;
+    psx_libetc_code_claim(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

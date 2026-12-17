@@ -562,6 +562,37 @@ typedef struct psx_libetc_initseq_layout {
  * and answer 1. */
 void psx_libetc_init_sequence(psx_cpu *c, uint32_t pc, const psx_libetc_initseq_layout *layout);
 
+/* A word holding a table's address. */
+typedef struct psx_libetc_entrymode_layout {
+    uint32_t table_word;
+} psx_libetc_entrymode_layout;
+
+/* With a0's low halfword at 3 or above, answer 0. Else clear
+ * the entry's halfword at +4 (entries stride 16), store a1's
+ * halfword at +8, build a mode from a2's bits 0, 4 and 12
+ * (0x48, or 0x49 under bit 4 for entries under 2, or 0x248
+ * for entry 2 without bit 0; plus 0x100 for entries under 2
+ * without bit 0, plus 0x10 under bit 12), store it at +4 and
+ * answer 1. */
+void psx_libetc_entry_mode(psx_cpu *c, uint32_t pc, const psx_libetc_entrymode_layout *layout);
+
+/* A state block, a mask word, five sequence callees and a
+ * busy reporter with its fixed argument, the calls with
+ * return addresses. */
+typedef struct psx_libetc_codeclaim_layout {
+    uint32_t state, mask_word, format_fn, format_ret, mid_a, ret_a,
+        mid_b, ret_b, mid_c, ret_c, map_fn, map_ret,
+        busy_fn, busy_arg, busy_ret;
+} psx_libetc_codeclaim_layout;
+
+/* With the state word set, run the busy reporter on its
+ * argument and answer -1. Else set the mask bit the state's
+ * +0xc word names, format a0 into a stack buffer through the
+ * format callee, run the three middle callees (the second on
+ * the buffer), map the third's answer through the map callee
+ * and answer that. */
+void psx_libetc_code_claim(psx_cpu *c, uint32_t pc, const psx_libetc_codeclaim_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
