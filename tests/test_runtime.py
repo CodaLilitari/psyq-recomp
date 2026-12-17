@@ -2796,6 +2796,63 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x128), uword(0x12C), uword(0x130)), (0xFEED, 0xBEEF, 2))
         self.assertEqual(uword(0x134), DATA + 0x2DC)
 
+    def test_native_libgpu_display(self):
+        """The byte fill and the display setter: the fill writes the byte
+        count times (and nothing at count zero, answering -1 either way);
+        switching on runs the +16 worker with 0x03000000 silently at
+        level 0; switching off at level 2 prints, fills the twenty
+        scratch bytes with 0xFF, and runs the worker with 0x03000001."""
+        a = Asm(BASE)
+        a.label("printstub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9); a.sw(A1, 0x04, T9)
+        a.lw(T2, 0x30, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x30, T9)
+        a.jr(RA); a.nop()
+        a.label("workerstub")
+        a.li(T9, DATA); a.sw(A0, 0x08, T9); a.addiu(V0, ZERO, 7); a.jr(RA); a.nop()
+        a.label("fillb"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("display"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["printstub"]); a.sw(T1, 0x290, S0)
+        a.li(T1, a.labels["fillb"]); a.sw(T1, 0x268, S0)
+        a.li(T1, DATA + 0x2A0); a.sw(T1, 0x240, S0)
+        a.li(T1, a.labels["workerstub"]); a.sw(T1, 0x2A0 + 16, S0)   # table +16
+        a.li(A0, DATA + 0x80); a.li(A1, 0xAB); a.addiu(A2, ZERO, 5)
+        a.jal("fillb"); a.nop(); a.sw(V0, 0x100, S0)
+        a.li(A0, DATA + 0x90); a.li(A1, 0xCD); a.addiu(A2, ZERO, 0)
+        a.jal("fillb"); a.nop(); a.sw(V0, 0x104, S0)
+        a.sb(ZERO, 0x282, S0)
+        a.addiu(A0, ZERO, 1)
+        a.jal("display"); a.nop()
+        a.lw(T1, 0x08, S0); a.nop(); a.sw(T1, 0x108, S0)
+        a.lw(T1, 0x30, S0); a.nop(); a.sw(T1, 0x10C, S0)
+        a.li(T1, 2); a.sb(T1, 0x282, S0)
+        a.addiu(A0, ZERO, 0)
+        a.jal("display"); a.nop()
+        a.lw(T1, 0x08, S0); a.nop(); a.sw(T1, 0x110, S0)
+        a.lw(T1, 0x30, S0); a.nop(); a.sw(T1, 0x114, S0)
+        a.lw(T1, 0x00, S0); a.nop(); a.sw(T1, 0x118, S0)
+        a.lw(T1, 0x04, S0); a.nop(); a.sw(T1, 0x11C, S0)
+        a.li(T2, DATA + 0x120); a.li(T3, DATA + 0x2EC); a.addiu(T0, ZERO, 20)
+        a.label("cpy"); a.lbu(T1, 0, T3); a.addiu(T3, T3, 1)
+        a.sb(T1, 0, T2); a.addiu(T2, T2, 1)
+        a.addiu(T0, T0, -1); a.bne(T0, ZERO, "cpy"); a.nop()
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpudisplay",
+            overrides={"fillb": "harness_gpu_fill_bytes",
+                       "display": "harness_gpu_set_display"},
+            roots=["printstub", "workerstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(tuple(ram[0x80 + i] for i in range(7)), (0xAB,) * 5 + (0, 0))
+        self.assertEqual((uword(0x100), uword(0x104)), (0xFFFFFFFF, 0xFFFFFFFF))
+        self.assertEqual((uword(0x108), uword(0x10C)), (0x03000000, 0))
+        self.assertEqual((uword(0x110), uword(0x114)), (0x03000001, 1))
+        self.assertEqual((uword(0x118), uword(0x11C)), (DATA + 0x2E0, 0))
+        self.assertEqual(tuple(ram[0x120 + i] for i in range(20)), (0xFF,) * 20)
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

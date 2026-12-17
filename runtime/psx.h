@@ -842,6 +842,24 @@ void psx_libgpu_set_debug_level(psx_cpu *c, uint32_t pc, const psx_libgpu_debug_
  * ten bytes past the debug base with a0 and answer what was there. */
 void psx_libgpu_set_state_word(psx_cpu *c, uint32_t pc, const psx_libgpu_debug_layout *layout);
 
+/* The byte fill: a1's low byte, a2 times from a0 on. */
+void psx_libgpu_fill_bytes(psx_cpu *c, uint32_t pc);
+
+/* The addresses the display setter needs: the debug level byte (its
+ * scratch fill lands 106 bytes past it), the print pointer word, its
+ * name string, the queue-table word, and the byte-fill entry. */
+typedef struct psx_libgpu_display_layout {
+    uint32_t debug_base;
+    uint32_t print_word;
+    uint32_t str_name;
+    uint32_t table_word;
+    uint32_t fill;
+} psx_libgpu_display_layout;
+
+/* The display setter: optional level-2 print, a 20-byte 0xFF fill when
+ * switching off, then the table's +16 worker with the display command. */
+void psx_libgpu_set_display(psx_cpu *c, uint32_t pc, const psx_libgpu_display_layout *layout);
+
 /* libgpu's CLUT identifier for the position (a0, a1): y high, x in
  * 16-word steps low, as a halfword. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc);

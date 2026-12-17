@@ -432,6 +432,70 @@ void psx_libgpu_set_state_word(psx_cpu *c, uint32_t pc, const psx_libgpu_debug_l
     c->r[29] += 32u;
 }
 
+/* The byte fill: store a1's low byte a2 times from a0 on. As in the guest
+ * the answer register ends at -1 either way (the count, decremented). */
+void psx_libgpu_fill_bytes(psx_cpu *c, uint32_t pc) {
+    uint32_t at = c->r[4], count = c->r[6];
+    c->cycles += 2;
+    c->r[2] = count - 1u;
+    if (count != 0) {
+        c->cycles += 1;
+        for (;;) {
+            c->cycles += 5;
+            psx_sb(c, at, c->r[5], pc);
+            at += 1u;
+            c->r[2] -= 1u;
+            if (c->r[2] == 0xFFFFFFFFu) break;
+            PSX_LOOP(c, pc + 0x14u);
+        }
+    }
+    c->cycles += 2;
+}
+
+/* The display setter: at debug level 2 and up it prints the layout's
+ * name with the switch a0; switching off first fills twenty bytes past
+ * the debug base (+106) with 0xFF through the layout's fill entry; then
+ * the queue table's +16 worker runs with the display command word
+ * (0x03000000, plus 1 when switching off). */
+void psx_libgpu_set_display(psx_cpu *c, uint32_t pc, const psx_libgpu_display_layout *l) {
+    uint32_t on = c->r[4];
+    c->cycles += 18;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    if (psx_lbu(c, l->debug_base, pc) >= 2) {
+        c->cycles += 11;
+        c->r[4] = l->str_name;
+        c->r[5] = on;
+        psx_call(c, psx_lw(c, l->print_word, pc), pc);
+    }
+    c->cycles += 2;
+    if (on == 0) {
+        c->cycles += 3;
+        c->r[4] = l->debug_base + 106u;
+        c->r[5] = 0xFFFFFFFFu;
+        c->r[6] = 20;
+        psx_call(c, l->fill, pc);
+    }
+    c->cycles += 9;
+    c->r[4] = 0x03000000u;
+    if (on == 0) {
+        c->r[4] |= 1u;
+    } else {
+        c->cycles += 1;
+    }
+    c->cycles += 8;
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    psx_call(c, psx_lw(c, table + 16u, pc), pc);
+    c->cycles += 17;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
 /* The CLUT identifier for the position (a0, a1): the y in the high bits,
  * the x in 16-word steps in the low six. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc) {
