@@ -280,3 +280,67 @@ void psx_libetc_clear_words(psx_cpu *c, uint32_t pc) {
     }
     c->cycles += 2;
 }
+
+static uint32_t call_frame_open(psx_cpu *c, uint32_t pc) {
+    c->r[29] -= 24u;
+    psx_sw(c, c->r[29] + 16u, c->r[31], pc);
+    return c->r[29];
+}
+
+static void call_frame_close(psx_cpu *c, uint32_t pc, uint32_t sp) {
+    c->r[31] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}
+
+void psx_libetc_call_plain(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *l) {
+    c->cycles += 5;
+    uint32_t sp = call_frame_open(c, pc);
+    c->r[31] = l->ret;
+    psx_call(c, l->callee, pc);
+    c->cycles += 8;
+    call_frame_close(c, pc, sp);
+}
+
+void psx_libetc_call_shifted(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *l) {
+    c->cycles += 6;
+    uint32_t sp = call_frame_open(c, pc);
+    c->r[5] = c->r[4];
+    c->r[31] = l->ret;
+    c->r[4] = l->a0_value;
+    psx_call(c, l->callee, pc);
+    c->cycles += 8;
+    call_frame_close(c, pc, sp);
+}
+
+void psx_libetc_call_fixed(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *l) {
+    c->cycles += 7;
+    uint32_t sp = call_frame_open(c, pc);
+    c->r[4] = l->a0_value;
+    c->r[31] = l->ret;
+    c->r[5] = l->a1_value;
+    psx_call(c, l->callee, pc);
+    c->cycles += 8;
+    call_frame_close(c, pc, sp);
+}
+
+void psx_libetc_call_store_pair(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *l) {
+    c->cycles += 10;
+    uint32_t sp = call_frame_open(c, pc);
+    psx_sw(c, l->word, c->r[4], pc);
+    c->r[31] = l->ret;
+    psx_sw(c, l->word + 4u, c->r[5], pc);
+    psx_call(c, l->callee, pc);
+    c->cycles += 8;
+    call_frame_close(c, pc, sp);
+}
+
+void psx_libetc_call_invert_word(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *l) {
+    c->cycles += 5;
+    uint32_t sp = call_frame_open(c, pc);
+    c->r[31] = l->ret;
+    psx_call(c, l->callee, pc);
+    c->cycles += 14;
+    uint32_t value = psx_lw(c, l->word, pc);
+    call_frame_close(c, pc, sp);
+    c->r[2] = ~value;
+}

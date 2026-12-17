@@ -459,6 +459,64 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x174), word(0x178), word(0x17C)), (0xFF, 0, 9))
         self.assertEqual([word(0x180 + 4 * i) for i in range(5)], [270, 16, 200, 0x1230, 0])
 
+    def test_native_libetc_call_wrappers(self):
+        """The one-call wrappers: each runs the callee with the
+        layout's return address in ra and answers as it does. The
+        plain shape passes the arguments through; the shifted
+        shape moves a0 to a1 under a fixed a0; the fixed shape
+        supplies both; the store pair writes a0/a1 to two words
+        first; the invert shape answers the inverted word after
+        the call. The stub records (a0, a1, ra) for each."""
+        a = Asm(BASE)
+        a.label("callee")
+        a.li(T9, DATA); a.lw(T2, 0x30, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x30, T9)
+        a.sw(A0, 0x34, T9); a.sw(A1, 0x38, T9); a.sw(RA, 0x3C, T9)
+        a.li(V0, 0x123); a.jr(RA); a.nop()
+        a.label("plain"); a.jr(RA); a.nop()                 # natives (tests/harness.c)
+        a.label("shifted"); a.jr(RA); a.nop()
+        a.label("fixed"); a.jr(RA); a.nop()
+        a.label("storepair"); a.jr(RA); a.nop()
+        a.label("invert"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+
+        def record():
+            nonlocal out
+            a.sw(V0, out, S0); out += 4
+            for off in (0x34, 0x38, 0x3C):
+                a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+
+        a.li(T1, a.labels["callee"]); a.sw(T1, 0x50, S0)
+        a.li(T1, 0x0000FFFF); a.sw(T1, 0x68, S0)            # the invert shape's word
+        a.li(A0, 11); a.li(A1, 22); a.jal("plain"); a.nop(); record()
+        a.li(A0, 77); a.li(A1, 88); a.jal("shifted"); a.nop(); record()
+        a.li(A0, 1); a.li(A1, 2); a.jal("fixed"); a.nop(); record()
+        a.li(A0, 0xAAAA); a.li(A1, 0xBBBB); a.jal("storepair"); a.nop(); record()
+        a.li(A0, 5); a.li(A1, 6); a.jal("invert"); a.nop(); record()
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "etcwrap",
+            overrides={"plain": "harness_etc_call_plain",
+                       "shifted": "harness_etc_call_shifted",
+                       "fixed": "harness_etc_call_fixed",
+                       "storepair": "harness_etc_call_store_pair",
+                       "invert": "harness_etc_call_invert_word"},
+            roots=["callee"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        ret = 0x0BADF00D
+        rows = [[word(0x100 + 16 * i + 4 * j) for j in range(4)] for i in range(5)]
+        self.assertEqual(rows, [
+            [0x123, 11, 22, ret],
+            [0x123, 4, 77, ret],
+            [0x123, 0xF0000003, 0x20, ret],
+            [0x123, 0xAAAA, 0xBBBB, ret],
+            [0xFFFF0000, 5, 6, ret],
+        ])
+        self.assertEqual((word(0x30), word(0x60), word(0x64)), (5, 0xAAAA, 0xBBBB))
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

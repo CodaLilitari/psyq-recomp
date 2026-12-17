@@ -153,6 +153,38 @@ void harness_etc_adjust_value(psx_cpu *c) {
     psx_libetc_adjust_value(c, 0, &layout);
 }
 void harness_etc_busy_delay(psx_cpu *c) { psx_libetc_busy_delay(c, 0); }
+/* The one-call wrappers run a guest callee, so their layouts take
+ * the callee the test leaves in the word at DATA+0x50. */
+static psx_libetc_call_layout etc_call_layout(psx_cpu *c) {
+    psx_libetc_call_layout layout = {0, 0x0BADF00Du, 0, 0, 0};
+    layout.callee = psx_lw(c, 0x80100050u, 0);
+    return layout;
+}
+void harness_etc_call_plain(psx_cpu *c) {
+    psx_libetc_call_layout layout = etc_call_layout(c);
+    psx_libetc_call_plain(c, 0, &layout);
+}
+void harness_etc_call_shifted(psx_cpu *c) {
+    psx_libetc_call_layout layout = etc_call_layout(c);
+    layout.a0_value = 4;
+    psx_libetc_call_shifted(c, 0, &layout);
+}
+void harness_etc_call_fixed(psx_cpu *c) {
+    psx_libetc_call_layout layout = etc_call_layout(c);
+    layout.a0_value = 0xF0000003u;
+    layout.a1_value = 0x20u;
+    psx_libetc_call_fixed(c, 0, &layout);
+}
+void harness_etc_call_store_pair(psx_cpu *c) {
+    psx_libetc_call_layout layout = etc_call_layout(c);
+    layout.word = 0x80100060u;
+    psx_libetc_call_store_pair(c, 0, &layout);
+}
+void harness_etc_call_invert_word(psx_cpu *c) {
+    psx_libetc_call_layout layout = etc_call_layout(c);
+    layout.word = 0x80100068u;
+    psx_libetc_call_invert_word(c, 0, &layout);
+}
 
 /* ---- the libcd test's conversions (tests/test_runtime.py) ---------------------------------------- */
 void harness_pos_to_int(psx_cpu *c) { psx_libcd_pos_to_int(c, 0); }

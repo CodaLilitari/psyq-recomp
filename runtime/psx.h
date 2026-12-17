@@ -220,6 +220,30 @@ void psx_libetc_adjust_value(psx_cpu *c, uint32_t pc, const psx_libetc_adjust_la
  * stack, no arguments and no answer. */
 void psx_libetc_busy_delay(psx_cpu *c, uint32_t pc);
 
+/* One-call wrappers: each keeps the guest body's frame (sp drops
+ * 24, ra saved at sp+16), leaves layout.ret in ra for the callee,
+ * runs layout.callee and answers as it does. The other fields
+ * serve one shape each. */
+typedef struct psx_libetc_call_layout {
+    uint32_t callee;
+    uint32_t ret;
+    uint32_t a0_value;
+    uint32_t a1_value;
+    uint32_t word;
+} psx_libetc_call_layout;
+
+/* The arguments go to the callee unchanged. */
+void psx_libetc_call_plain(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
+/* The original a0 moves to a1 and layout.a0_value takes a0. */
+void psx_libetc_call_shifted(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
+/* a0 and a1 become layout.a0_value and layout.a1_value. */
+void psx_libetc_call_fixed(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
+/* a0 and a1 are stored at layout.word and layout.word+4 first,
+ * then passed to the callee unchanged. */
+void psx_libetc_call_store_pair(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
+/* After the call, v0 answers the inverted word at layout.word. */
+void psx_libetc_call_invert_word(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
+
 /* libcd's position conversions: three BCD bytes (minutes, seconds, frames at 75 a second)
  * at a0 to a sector number in v0, counting the two-second pregap; and back, from a sector
  * in a0 to the bytes at a1, returning a1. Pure: no device, no library state. */
