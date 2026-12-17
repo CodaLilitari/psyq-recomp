@@ -9241,6 +9241,54 @@ class Runtime(unittest.TestCase):
         self.assertEqual(ram[0x100:0x105], b"abcd\x00")
         self.assertEqual(word(0x144), 0x12345678)
 
+    def test_bios_strncpy_bcopy_qsort_calloc(self):
+        """BIOS A(1Ah) strncpy, A(27h) bcopy, A(2Ch) memmove, A(2Dh) memcmp, A(31h) qsort, A(37h) calloc."""
+        a = Asm(BASE)
+        a.label("strncpy"); a.li(T2, 0xA0); a.jr(T2); a.li(T1, 0x1A)
+        a.label("bcopy"); a.li(T2, 0xA0); a.jr(T2); a.li(T1, 0x27)
+        a.label("memcmp"); a.li(T2, 0xA0); a.jr(T2); a.li(T1, 0x2D)
+        a.label("qsort"); a.li(T2, 0xA0); a.jr(T2); a.li(T1, 0x31)
+        a.label("calloc"); a.li(T2, 0xA0); a.jr(T2); a.li(T1, 0x37)
+        a.label("init_heap"); a.li(T2, 0xA0); a.jr(T2); a.li(T1, 0x39)
+        a.label("cmp_i32")
+        a.lw(T0, 0, A0); a.lw(T1, 0, A1); a.nop()
+        a.subu(V0, T0, T1); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        # strncpy("hi\0", n=6) pads trailing NULs
+        a.li(T0, 0x00006968); a.sw(T0, 0x100, S0)
+        a.li(T0, 0x58585858); a.sw(T0, 0x110, S0); a.sw(T0, 0x114, S0)
+        a.addiu(A0, S0, 0x110); a.addiu(A1, S0, 0x100); a.li(A2, 6)
+        a.jal("strncpy"); a.nop()
+        # overlapping bcopy(DATA+0x120, DATA+0x122, 4) of "ABCD" -> "ABABCD"
+        a.li(T0, 0x44434241); a.sw(T0, 0x120, S0)
+        a.addiu(A0, S0, 0x120); a.addiu(A1, S0, 0x122); a.li(A2, 4)
+        a.jal("bcopy"); a.nop()
+        # qsort 4 words [30, 10, 40, 20] at DATA+0x140
+        for i, v in enumerate((30, 10, 40, 20)):
+            a.li(T0, v); a.sw(T0, 0x140 + 4 * i, S0)
+        a.addiu(A0, S0, 0x140); a.li(A1, 4); a.li(A2, 4); a.li(A3, a.labels["cmp_i32"])
+        a.jal("qsort"); a.nop()
+        # InitHeap + calloc(4, 4)
+        a.li(T0, 0xDEADBEEF); a.sw(T0, 0x180, S0); a.sw(T0, 0x184, S0)
+        a.addiu(A0, S0, 0x180); a.li(A1, 0x80); a.jal("init_heap"); a.nop()
+        a.li(A0, 4); a.li(A1, 4); a.jal("calloc"); a.nop()
+        a.sw(V0, 0x160, S0)
+        # memcmp equal -> 0
+        a.addiu(A0, S0, 0x110); a.addiu(A1, S0, 0x100); a.li(A2, 3)
+        a.jal("memcmp"); a.nop(); a.sw(V0, 0x164, S0)
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(a, "main", "bios-std", roots=["cmp_i32"])
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(ram[0x110:0x116], b"hi\x00\x00\x00\x00")
+        self.assertEqual(ram[0x120:0x126], b"ABABCD")
+        self.assertEqual([word(0x140 + 4 * i) for i in range(4)], [10, 20, 30, 40])
+        self.assertEqual(word(0x160), DATA + 0x180)
+        self.assertEqual(ram[0x180:0x190], bytes(16))
+        self.assertEqual(word(0x164), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

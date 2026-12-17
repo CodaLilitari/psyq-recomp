@@ -52,7 +52,7 @@ static const bios_name names[] = {
     {'B', 0x17, "ReturnFromException"}, {'B', 0x18, "SetDefaultExitFromException"},
     {'B', 0x19, "SetCustomExitFromException"}, {'B', 0x20, "UnDeliverEvent"},
     {'B', 0x32, "FileOpen"}, {'B', 0x33, "FileSeek"}, {'B', 0x34, "FileRead"}, {'B', 0x35, "FileWrite"},
-    {'B', 0x36, "FileClose"}, {'B', 0x3A, "FileGetc"}, {'B', 0x3B, "FilePutc"},
+    {'B', 0x36, "FileClose"}, {'B', 0x38, "exit"}, {'B', 0x3A, "FileGetc"}, {'B', 0x3B, "FilePutc"},
     {'B', 0x3D, "std_out_putchar"}, {'B', 0x3F, "std_out_puts"},
     {'B', 0x40, "chdir"}, {'B', 0x41, "FormatDevice"}, {'B', 0x42, "firstfile"}, {'B', 0x43, "nextfile"},
     {'B', 0x44, "FileRename"}, {'B', 0x45, "FileDelete"}, {'B', 0x46, "FileUndelete"}, {'B', 0x47, "AddDevice"},
@@ -604,6 +604,63 @@ static void missing(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
 
 #define RET(value) do { c->r[2] = (uint32_t)(value); result = c->r[2]; has_result = 1; } while (0)
 
+static void guest_swap_bytes(uint32_t a, uint32_t b, uint32_t width) {
+    if (a == b || width == 0) return;
+    uint8_t buf_a[64], buf_b[64];
+    for (uint32_t off = 0; off < width; off += sizeof buf_a) {
+        uint32_t n = width - off < sizeof buf_a ? width - off : (uint32_t)sizeof buf_a;
+        psx_guest_read(a + off, buf_a, n);
+        psx_guest_read(b + off, buf_b, n);
+        psx_guest_write(a + off, buf_b, n);
+        psx_guest_write(b + off, buf_a, n);
+    }
+}
+
+static int32_t qsort_cmp(psx_cpu *c, uint32_t cmp, uint32_t a, uint32_t b, uint32_t pc) {
+    uint32_t saved_ra = c->r[31];
+    c->r[4] = a;
+    c->r[5] = b;
+    psx_call(c, cmp, pc);
+    c->r[31] = saved_ra;
+    return (int32_t)c->r[2];
+}
+
+static void guest_qsort(psx_cpu *c, uint32_t base, uint32_t nel, uint32_t width, uint32_t cmp, uint32_t pc) {
+    if (nel < 2 || width == 0 || !cmp) return;
+    /* In-place heapsort: O(n log n) worst-case, O(1) extra stack, deterministic. */
+    for (uint32_t start = nel / 2; start > 0; start--) {
+        uint32_t root = start - 1;
+        while (root * 2 + 1 < nel) {
+            uint32_t child = root * 2 + 1;
+            if (child + 1 < nel &&
+                qsort_cmp(c, cmp, base + child * width, base + (child + 1) * width, pc) < 0)
+                child++;
+            if (qsort_cmp(c, cmp, base + root * width, base + child * width, pc) < 0) {
+                guest_swap_bytes(base + root * width, base + child * width, width);
+                root = child;
+            } else {
+                break;
+            }
+        }
+    }
+    for (uint32_t end = nel - 1; end > 0; end--) {
+        guest_swap_bytes(base, base + end * width, width);
+        uint32_t root = 0;
+        while (root * 2 + 1 < end) {
+            uint32_t child = root * 2 + 1;
+            if (child + 1 < end &&
+                qsort_cmp(c, cmp, base + child * width, base + (child + 1) * width, pc) < 0)
+                child++;
+            if (qsort_cmp(c, cmp, base + root * width, base + child * width, pc) < 0) {
+                guest_swap_bytes(base + root * width, base + child * width, width);
+                root = child;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
 void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
     uint32_t a0 = c->r[4], a1 = c->r[5], a2 = c->r[6], a3 = c->r[7];
     uint32_t result = 0;
@@ -620,6 +677,9 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         case 0x02: RET(file_read(a0, a1, a2)); break;
         case 0x03: RET(file_write(a0, a1, a2)); break;
         case 0x04: RET(file_close(a0)); break;
+        case 0x06:
+            psx_stop(PSX_STOP_EXIT, pc, "BIOS exit(%d)", (int32_t)a0);
+            break;
         case 0x08: RET(file_getc(a0)); break;
         case 0x09: RET(file_putc(a0, a1)); break;
         case 0x13: { /* SaveState(buf): setjmp */
@@ -664,6 +724,17 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             RET(a0);
             break;
         }
+        case 0x1A: { /* strncpy */
+            uint32_t i = 0;
+            for (; i < a2; i++) {
+                uint8_t ch = read8(a1 + i);
+                write8(a0 + i, ch);
+                if (!ch) break;
+            }
+            for (; i < a2; i++) write8(a0 + i, 0);
+            RET(a0);
+            break;
+        }
         case 0x1B: RET(psx_guest_strlen(a0)); break;   /* strlen */
         case 0x1E: { /* strchr */
             uint32_t found = 0;
@@ -685,10 +756,28 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             RET(found);
             break;
         }
+        case 0x27: { /* bcopy(src, dst, len): overlap-safe */
+            if (a1 < a0 || a1 >= a0 + a2) {
+                for (uint32_t i = 0; i < a2; i++) write8(a1 + i, read8(a0 + i));
+            } else if (a1 > a0) {
+                for (uint32_t i = a2; i > 0; i--) write8(a1 + i - 1, read8(a0 + i - 1));
+            }
+            RET(a1);
+            break;
+        }
         case 0x28: /* bzero(dst, len) */
             for (uint32_t i = 0; i < a1; i++) write8(a0 + i, 0);
             RET(a0);
             break;
+        case 0x29: case 0x2D: { /* bcmp, memcmp(a, b, len) */
+            int32_t r = 0;
+            for (uint32_t i = 0; i < a2; i++) {
+                uint8_t x = read8(a0 + i), y = read8(a1 + i);
+                if (x != y) { r = (int32_t)x - (int32_t)y; break; }
+            }
+            RET(r);
+            break;
+        }
         case 0x2A: /* memcpy(dst, src, len) */
             for (uint32_t i = 0; i < a2; i++) write8(a0 + i, read8(a1 + i));
             RET(a0);
@@ -697,6 +786,15 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             for (uint32_t i = 0; i < a2; i++) write8(a0 + i, (uint8_t)a1);
             RET(a0);
             break;
+        case 0x2C: { /* memmove(dst, src, len) */
+            if (a0 < a1 || a0 >= a1 + a2) {
+                for (uint32_t i = 0; i < a2; i++) write8(a0 + i, read8(a1 + i));
+            } else if (a0 > a1) {
+                for (uint32_t i = a2; i > 0; i--) write8(a0 + i - 1, read8(a1 + i - 1));
+            }
+            RET(a0);
+            break;
+        }
         case 0x2E: { /* memchr(src, value, len) */
             uint32_t found = 0;
             for (uint32_t i = 0; i < a2; i++) if (read8(a0 + i) == (uint8_t)a1) { found = a0 + i; break; }
@@ -708,8 +806,16 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             RET((rand_state >> 16) & 0x7FFF);
             break;
         case 0x30: rand_state = a0; break;   /* srand */
+        case 0x31: guest_qsort(c, a0, a1, a2, a3, pc); break;
         case 0x33: RET(heap_alloc(a0)); break;
         case 0x34: if (!heap_free(a0)) snprintf(detail, sizeof detail, " (not a block from malloc)"); break;
+        case 0x37: { /* calloc(sizx, sizy) */
+            uint64_t total = (uint64_t)a0 * (uint64_t)a1;
+            uint32_t ptr = total > 0x00200000u ? 0 : heap_alloc((uint32_t)total);
+            if (ptr) for (uint32_t i = 0; i < (uint32_t)total; i++) write8(ptr + i, 0);
+            RET(ptr);
+            break;
+        }
         case 0x39: heap_init(a0, a1); break;  /* InitHeap(addr, size) */
         case 0x3F: RET(guest_printf(c, pc, 1)); break;
         case 0x44: break;                      /* FlushCache: the recompiled program has no instruction cache */
@@ -815,6 +921,9 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         case 0x34: RET(file_read(a0, a1, a2)); break;
         case 0x35: RET(file_write(a0, a1, a2)); break;
         case 0x36: RET(file_close(a0)); break;
+        case 0x38:
+            psx_stop(PSX_STOP_EXIT, pc, "BIOS exit(%d)", (int32_t)a0);
+            break;
         case 0x3A: RET(file_getc(a0)); break;
         case 0x3B: RET(file_putc(a0, a1)); break;
         case 0x40: { /* chdir(name): cards have no directories; the device name stays in every name */
