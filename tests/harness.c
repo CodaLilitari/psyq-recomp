@@ -747,6 +747,34 @@ static void harness_args_claim(psx_cpu *c, uint32_t mark, uint32_t name) {
 }
 void harness_etc_args_claim_a(psx_cpu *c) { harness_args_claim(c, 3u, 0xB003u); }
 void harness_etc_args_claim_b(psx_cpu *c) { harness_args_claim(c, 4u, 0xB004u); }
+void harness_etc_state_sync(psx_cpu *c) {
+    psx_libetc_statesync_layout layout;
+    layout.state = 0x80100100u;
+    psx_libetc_state_sync(c, 0, &layout);
+}
+static void harness_code_state(psx_cpu *c, uint32_t counter, uint32_t wait_off,
+                               uint32_t wait_ret, uint32_t chain) {
+    psx_libetc_codestate_layout layout;
+    layout.slot = 0x80100100u;
+    layout.result = 0x80100140u;
+    layout.counter = counter;
+    layout.loop_fn = psx_lw(c, 0x80100040u, 0);
+    layout.loop_ret = 0xE1u;
+    layout.mid_fn = psx_lw(c, 0x80100044u, 0);
+    layout.mid_ret = 0xE2u;
+    layout.wait_fn = psx_lw(c, wait_off, 0);
+    layout.wait_ret = wait_ret;
+    layout.probe_fn = psx_lw(c, 0x8010004Cu, 0);
+    layout.probe_ret = 0xE4u;
+    layout.next_fn = psx_lw(c, 0x80100050u, 0);
+    layout.next_ret = 0xE5u;
+    layout.finish_fn = psx_lw(c, 0x80100054u, 0);
+    layout.finish_ret = 0xE6u;
+    layout.chain = chain;
+    psx_libetc_code_state(c, 0, &layout);
+}
+void harness_etc_code_state_a(psx_cpu *c) { harness_code_state(c, 0x80100144u, 0x80100048u, 0xE3u, 1u); }
+void harness_etc_code_state_b(psx_cpu *c) { harness_code_state(c, 0x80100148u, 0x80100058u, 0xE7u, 0u); }
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

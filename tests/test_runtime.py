@@ -2159,6 +2159,157 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x88), [DATA + 0x120, 0xBB, 0xE2, 2])
         self.assertEqual(got(0x9C), [0xA004, 0, 0xE3, 4])
 
+    def test_native_state_sync(self):
+        """The state-block sync. An empty block (first and
+        done words zero) answers -1 in both modes; a poll
+        while the done word is clear copies the pending pair
+        and answers 0; a set done word copies the result
+        pair, clears the flag and answers 1 — including when
+        only the done word is set at entry. The wait mode's
+        spin itself is not exercised (nothing in a synthetic
+        test sets the done word); the wait cases enter with
+        it already set, which covers the wait path's copy
+        and clear tail."""
+        a = Asm(BASE)
+        a.label("sync"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, 0x333); a.sw(T1, 0x148, S0)                # the result pair
+        a.li(T1, 0x444); a.sw(T1, 0x14C, S0)
+        out = 0x180
+        cases = [
+            (0, 0x222, 0, 1, True),                         # empty, poll
+            (0, 0x222, 0, 0, True),                         # empty, wait
+            (0x111, 0x222, 0, 1, True),                     # poll, pending
+            (0x111, 0x222, 0, 1, False),                    # poll, pending, no pointers
+            (0x111, 0x222, 1, 1, True),                     # poll, done
+            (0, 0x222, 2, 1, True),                         # poll, done word only
+            (0x111, 0x222, 3, 0, True),                     # wait, already done
+            (0, 0x222, 4, 0, True),                         # wait, done word only
+        ]
+        for first, second, done, mode, ptrs in cases:
+            a.li(T1, first); a.sw(T1, 0x100, S0)
+            a.li(T1, second); a.sw(T1, 0x104, S0)
+            a.li(T1, done); a.sw(T1, 0x108, S0)
+            a.li(T1, 0xEE); a.sw(T1, 0x160, S0); a.sw(T1, 0x164, S0)
+            a.li(A0, mode)
+            if ptrs:
+                a.li(A1, DATA + 0x160); a.li(A2, DATA + 0x164)
+            else:
+                a.li(A1, 0); a.li(A2, 0)
+            a.jal("sync"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            a.lw(T1, 0x160, S0); a.nop(); a.sw(T1, out, S0); out += 4
+            a.lw(T1, 0x164, S0); a.nop(); a.sw(T1, out, S0); out += 4
+            a.lw(T1, 0x108, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "statesync",
+            overrides={"sync": "harness_etc_state_sync"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x180 + 4 * i) for i in range(32)],
+                         [0xFFFFFFFF, 0xEE, 0xEE, 0,
+                          0xFFFFFFFF, 0xEE, 0xEE, 0,
+                          0, 0x111, 0x222, 0,
+                          0, 0xEE, 0xEE, 0,
+                          1, 0x333, 0x444, 0,
+                          1, 0x333, 0x444, 0,
+                          1, 0x333, 0x444, 0,
+                          1, 0x333, 0x444, 0])
+        self.assertEqual([word(0x100), word(0x104), word(0x148), word(0x14C)],
+                         [0, 0x222, 0x333, 0x444])
+
+    def test_native_code_states(self):
+        """The twin code-word drivers. Other codes answer 0
+        untouched; code 0 clears its counter and becomes 10
+        (twin A chains into the drive at once, twin B waits
+        for the next call); code 10 runs the loop callee
+        until its answer matches slot[1] — the stub answers
+        its own count and slot[1] is 2, so two passes — then
+        the middle callee, then the twin's own wait callee
+        (answers -1, then 0 from its count planted at -2),
+        and becomes 30. Code 30 stops at a 0 probe answer;
+        a 0 next answer finishes at once; a nonzero next
+        answer counts up, retries at code 10 while the count
+        stays below 4, and finishes at 4 with the finish
+        answer in the result word."""
+        a = Asm(BASE)
+        self._record_stub(a, "loop", 0x60, 0x6C)            # answers its count
+        self._record_stub(a, "mid", 0x70, 0xD0)
+        self._record_stub(a, "waita", 0x80, 0x8C)           # answers its count
+        self._record_stub(a, "waitb", 0x90, 0x9C)           # answers its count
+        self._record_stub(a, "probe", 0xA0, 0xD4)
+        self._record_stub(a, "nexts", 0xB0, 0xD8)
+        self._record_stub(a, "finish", 0xC0, 0xDC)
+        a.label("cstatea"); a.jr(RA); a.nop()               # natives (tests/harness.c)
+        a.label("cstateb"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x150
+        for name, off in (("loop", 0x40), ("mid", 0x44), ("waita", 0x48), ("probe", 0x4C),
+                          ("nexts", 0x50), ("finish", 0x54), ("waitb", 0x58)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        def case(entry, code, plants, snaps):
+            nonlocal out
+            plant(0x110, code)
+            for off, val in plants:
+                plant(off, val)
+            a.li(A0, DATA + 0x110); a.jal(entry); a.nop()
+            a.sw(V0, out, S0); out += 4
+            for off in (0x110,) + tuple(snaps):
+                a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+
+        for off, val in ((0x100, 0x51), (0x104, 2), (0x108, 0x53), (0x10C, 0x54)):
+            plant(off, val)                                 # the slot block
+        plant(0xD0, 0x99)                                   # mid's ignored answer
+        plant(0xDC, 0x77)                                   # the finish answer
+        case("cstatea", 7, [], [])                         # other code
+        case("cstatea", 11, [], [])                        # other code
+        case("cstatea", 0, [(0x144, 9), (0x6C, 0), (0x8C, -2)], [0x6C, 0x8C])
+        case("cstatea", 10, [(0x6C, 0), (0x8C, -2)], [0x6C, 0x8C])
+        case("cstatea", 30, [(0xD4, 0)], [])               # probe says not yet
+        case("cstatea", 30, [(0xD4, 1), (0xD8, 0), (0x140, 0xEE)], [0x140])
+        case("cstatea", 30, [(0xD4, 1), (0xD8, 5), (0x144, 2)], [0x144])
+        case("cstatea", 30, [(0xD4, 1), (0xD8, 5), (0x144, 3), (0x140, 0xEE)], [0x144, 0x140])
+        case("cstateb", 0, [(0x148, 9)], [0x148])          # twin B does not chain
+        case("cstateb", 10, [(0x6C, 0), (0x9C, -2)], [0x6C, 0x9C])
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "codestate",
+            overrides={"cstatea": "harness_etc_code_state_a", "cstateb": "harness_etc_code_state_b"},
+            roots=["loop", "mid", "waita", "waitb", "probe", "nexts", "finish"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x150 + 4 * i) for i in range(31)],
+                         [0, 7,
+                          0, 11,
+                          0, 30, 2, 0,
+                          0, 30, 2, 0,
+                          0, 30,
+                          1, 30, 0x77,
+                          0, 10, 3,
+                          1, 30, 4, 0x77,
+                          0, 10, 0,
+                          0, 30, 2, 0])
+        self.assertEqual([word(0x110), word(0x140), word(0x144), word(0x148)],
+                         [30, 0x77, 4, 0])
+        self.assertEqual([word(0x100 + 4 * i) for i in range(4)], [0x51, 2, 0x53, 0x54])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60), [0x51, 2, 0xE1, 2])
+        self.assertEqual(got(0x70), [0x51, 2, 0xE2, 3])
+        self.assertEqual(got(0x80), [0x51, 0x54, 0xE3, 0])
+        self.assertEqual(got(0x90), [0x51, 0x54, 0xE7, 0])
+        self.assertEqual([word(0xA0), word(0xA8), word(0xAC)], [DATA + 0x110, 0xE4, 4])
+        self.assertEqual([word(0xB0), word(0xB8), word(0xBC)], [DATA + 0x110, 0xE5, 3])
+        self.assertEqual([word(0xC0), word(0xC8), word(0xCC)], [5, 0xE6, 2])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

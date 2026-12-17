@@ -690,6 +690,48 @@ typedef struct psx_libetc_argsclaim_layout {
  * +0x18 and +0x1c, claim under the name and answer 1. */
 void psx_libetc_args_claim(psx_cpu *c, uint32_t pc, const psx_libetc_argsclaim_layout *layout);
 
+/* A state block: the words at +0x0 and +0x4 hold a pending
+ * pair, the word at +0x8 is a done flag, and the words at
+ * +0x48 and +0x4c hold the result pair. */
+typedef struct psx_libetc_statesync_layout {
+    uint32_t state;
+} psx_libetc_statesync_layout;
+
+/* Answer -1 when the first and done words both read zero.
+ * Else, with a0 nonzero (a poll): while the done word reads
+ * zero, copy the pending pair to *a1 and *a2 where those
+ * pointers are set and answer 0; once it reads set, copy
+ * the result pair, clear the done word and answer 1. With
+ * a0 zero (a wait), spin on the done word first, then do
+ * the same result copy, clear and answer. */
+void psx_libetc_state_sync(psx_cpu *c, uint32_t pc, const psx_libetc_statesync_layout *layout);
+
+/* A slot block, a result word, a counter word, six callees
+ * with their return addresses, and a chain flag. */
+typedef struct psx_libetc_codestate_layout {
+    uint32_t slot, result, counter,
+        loop_fn, loop_ret, mid_fn, mid_ret,
+        wait_fn, wait_ret, probe_fn, probe_ret,
+        next_fn, next_ret, finish_fn, finish_ret, chain;
+} psx_libetc_codestate_layout;
+
+/* Drive the word at a0 as a code. 0 clears the counter
+ * word, becomes 10 and answers 0 — or, with chain set,
+ * falls into the 10 case at once. 10 runs the loop callee
+ * on (slot[0], slot[1], 0) until its answer matches
+ * slot[1] read again after the call, runs the middle
+ * callee, then runs the wait callee on (slot[0], slot[3],
+ * slot[2]) until it answers 0; the code becomes 30 and
+ * the answer is 0. 30 runs the probe callee: a 0 answer
+ * from it answers 0 at once; else the next callee runs —
+ * a nonzero answer counts the counter word up, and while
+ * the new count reads below 4 the code becomes 10 with
+ * answer 0; otherwise the finish callee runs on that
+ * answer (or on 0 when the next callee answered 0), its
+ * own answer lands in the result word and the answer is
+ * 1. Any other code answers 0 untouched. */
+void psx_libetc_code_state(psx_cpu *c, uint32_t pc, const psx_libetc_codestate_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
