@@ -983,6 +983,22 @@ void psx_libgpu_setup_transfer(psx_cpu *c, uint32_t pc, const psx_libgpu_port_la
 /* The read start: a0 | 0x10000000 out; the first word back, low 24. */
 void psx_libgpu_read_start(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *layout);
 
+/* The image-transfer worker's data: the dimension limit halfwords,
+ * the port-pointer words, and the deadline arm and wait entries. */
+typedef struct psx_libgpu_transfer_layout {
+    uint32_t limits;
+    uint32_t ports_base;
+    uint32_t arm;
+    uint32_t wait;
+} psx_libgpu_transfer_layout;
+
+/* The image load worker (rect at a0, data at a1): arm the deadline,
+ * clamp the rect's width and height in place against the limits,
+ * wait for the DMA-ready status bit, then send the A0 transfer —
+ * the remainder words by CPU, the 16-word blocks by DMA. An empty
+ * area, or a wait that reports an error, answers -1; else 0. */
+void psx_libgpu_load_image_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_transfer_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;

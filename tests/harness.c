@@ -439,6 +439,14 @@ void harness_gpu_read_byte(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l)
 void harness_gpu_send_list(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l); psx_libgpu_send_list(c, 0, &l); }
 void harness_gpu_setup_transfer(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l); psx_libgpu_setup_transfer(c, 0, &l); }
 void harness_gpu_read_start(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l); psx_libgpu_read_start(c, 0, &l); }
+void harness_gpu_load_worker(psx_cpu *c) {
+    psx_libgpu_transfer_layout l;
+    l.limits = 0x801002B0u;
+    l.ports_base = 0x80100294u;
+    l.arm = psx_lw(c, 0x80100258u, 0);
+    l.wait = psx_lw(c, 0x8010025Cu, 0);
+    psx_libgpu_load_image_worker(c, 0, &l);
+}
 void harness_gpu_forward3(psx_cpu *c) {
     psx_libgpu_entry_layout l;
     l.entry = psx_lw(c, 0x80100258u, 0);

@@ -2177,3 +2177,113 @@ void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc) {
     c->cycles += 6;
     c->r[2] = ((c->r[5] << 6) | (((uint32_t)((int32_t)c->r[4] >> 4)) & 0x3Fu)) & 0xFFFFu;
 }
+
+/* One clamped dimension, as the guest clamps it: a negative value
+ * becomes 0; a value past the signed limit becomes the limit read
+ * unsigned. (first) picks the block charges of the first pass. */
+static uint32_t transfer_clamp(psx_cpu *c, uint32_t pc, int32_t value, uint32_t limit_at, int first) {
+    if (value < 0) {
+        c->cycles += 1;
+        if (!first) c->cycles += 1;
+        return 0;
+    }
+    c->cycles += 16;
+    if ((int32_t)psx_lh(c, limit_at, pc) < value) {
+        c->cycles += 2;
+        if (!first) c->cycles += 1;
+        return psx_lhu(c, limit_at, pc);
+    }
+    return (uint32_t)(uint16_t)value;
+}
+
+/* The image load worker: see the declaration. The port pointers come
+ * from the layout's five words (+0 data, +4 control/status, then the
+ * DMA address, block and channel words), re-read for each access as
+ * in the guest. */
+void psx_libgpu_load_image_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_transfer_layout *l) {
+    uint32_t rect = c->r[4], src = c->r[5];
+    c->cycles += 18;
+    c->r[29] -= 48u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    psx_sw(c, sp + 40u, c->r[31], pc);
+    psx_sw(c, sp + 36u, c->r[21], pc);
+    psx_sw(c, sp + 32u, c->r[20], pc);
+    psx_sw(c, sp + 28u, c->r[19], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_call(c, l->arm, pc);
+    c->cycles += 12;
+    uint32_t width = transfer_clamp(c, pc, (int32_t)psx_lh(c, rect + 4u, pc), l->limits, 1);
+    c->cycles += 13;
+    psx_sh(c, rect + 4u, width, pc);
+    uint32_t height = transfer_clamp(c, pc, (int32_t)psx_lh(c, rect + 6u, pc), l->limits + 2u, 0);
+    c->cycles += 24;
+    psx_sh(c, rect + 6u, height, pc);
+    uint32_t words = (uint32_t)((int32_t)(int16_t)width * (int32_t)(int16_t)height) + 1u;
+    words += words >> 31;
+    int32_t cells = (int32_t)words >> 1;
+    uint32_t blocks = (uint32_t)((int32_t)words >> 5);
+    if (cells <= 0) {
+        c->cycles += 2;
+        c->r[2] = 0xFFFFFFFFu;
+        goto out;
+    }
+    c->cycles += 19;
+    uint32_t rem = (uint32_t)cells - (blocks << 4);
+    if (!(psx_lw(c, psx_lw(c, l->ports_base + 4u, pc), pc) & 0x04000000u)) {
+        c->cycles += 1;
+        for (;;) {
+            c->cycles += 2;
+            psx_call(c, l->wait, pc);
+            c->cycles += 2;
+            if (c->r[2] != 0) {
+                c->r[2] = 0xFFFFFFFFu;
+                goto out;
+            }
+            c->cycles += 16;
+            if (psx_lw(c, psx_lw(c, l->ports_base + 4u, pc), pc) & 0x04000000u) break;
+            PSX_LOOP(c, pc + 0x134u);
+        }
+    }
+    c->cycles += 26;
+    psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x04000000u, pc);
+    psx_sw(c, psx_lw(c, l->ports_base, pc), 0x01000000u, pc);
+    c->cycles += 33;
+    psx_sw(c, psx_lw(c, l->ports_base, pc), 0xA0000000u, pc);
+    psx_sw(c, psx_lw(c, l->ports_base, pc), psx_lw(c, rect, pc), pc);
+    psx_sw(c, psx_lw(c, l->ports_base, pc), psx_lw(c, rect + 4u, pc), pc);
+    rem -= 1u;
+    if (rem != 0xFFFFFFFFu) {
+        c->cycles += 1;
+        for (;;) {
+            c->cycles += 16;
+            uint32_t word = psx_lw(c, src, pc);
+            src += 4u;
+            psx_sw(c, psx_lw(c, l->ports_base, pc), word, pc);
+            rem -= 1u;
+            if (rem == 0xFFFFFFFFu) break;
+            PSX_LOOP(c, pc + 0x1C0u);
+        }
+    }
+    c->cycles += 2;
+    if (blocks != 0) {
+        c->cycles += 37;
+        psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x04000002u, pc);
+        psx_sw(c, psx_lw(c, l->ports_base + 8u, pc), src, pc);
+        psx_sw(c, psx_lw(c, l->ports_base + 12u, pc), (blocks << 16) | 0x10u, pc);
+        psx_sw(c, psx_lw(c, l->ports_base + 16u, pc), 0x01000201u, pc);
+    }
+    c->cycles += 1;
+    c->r[2] = 0;
+out:
+    c->cycles += 37;
+    c->r[31] = psx_lw(c, sp + 40u, pc);
+    c->r[21] = psx_lw(c, sp + 36u, pc);
+    c->r[20] = psx_lw(c, sp + 32u, pc);
+    c->r[19] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 48u;
+}
