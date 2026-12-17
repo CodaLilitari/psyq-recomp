@@ -6,6 +6,18 @@ A clean-room toolkit for native PC ports of PlayStation games built with Sony's 
 
 **First project** · [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) ([screenshots](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/screenshots/README.md)), a native PC port of *Mortal Kombat: Special Forces* (PlayStation, USA). It uses this toolkit as a submodule.
 
+## Screenshots
+
+[OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) running on `psyq-recomp`'s SDL3 GPU renderer (`direct3d12`, `4x` internal HD scale) with six of eight PS1 hardware device models switched off (`--disable-device sio0,cdrom,gpu,mdec,spu,dma`):
+
+| 4:3 Baseline (`--res-scale 4 --aspect 4:3`) | Expanded-FOV 16:9 Widescreen (`--res-scale 4 --widescreen`) |
+| :---: | :---: |
+| ![OpenMKSF 4:3 at 4x HD](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/us-warehouse-4x-43.png) | ![OpenMKSF 16:9-wide at 4x HD](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/us-warehouse-4x-wide.png) |
+
+| 4x HD Texture Pack (`--widescreen --texture-pack`) | May 11, 1999 Prototype (`--target p1999 --widescreen`) |
+| :---: | :---: |
+| ![OpenMKSF with 4x HD Texture Pack](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/us-warehouse-4x-wide-hdpack.png) | ![OpenMKSF May 1999 Prototype Sonya 16:9-wide](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/p1999-sonya-4x-wide.png) |
+
 ## Why
 
 - **A port, not an emulator.** No interpreter, no JIT, no BIOS image. The product has no model of the GPU, SPU, CD controller or MDEC wherever the game goes through its libraries; the models live in the baseline, as the reference.
