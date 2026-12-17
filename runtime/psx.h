@@ -277,6 +277,43 @@ typedef struct psx_libetc_abs_layout {
  * negates the callee's answer. */
 void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *layout);
 
+/* The ranged adjust's parts: the adjust callee and its return
+ * address, a halfword cell, a shift word, and the range
+ * [base, base + span]. */
+typedef struct psx_libetc_range_layout {
+    uint32_t callee, ret, half_addr, shift_word, base, span;
+} psx_libetc_range_layout;
+
+/* Out of range (unsigned) answers 0; otherwise run the callee
+ * with (-1, a0), keep its answer in the halfword cell, and
+ * answer it read back and shifted up by the shift word. */
+void psx_libetc_adjust_range(psx_cpu *c, uint32_t pc, const psx_libetc_range_layout *layout);
+
+/* A word holding a flag block's address. */
+typedef struct psx_libetc_flag_layout {
+    uint32_t ptr_word;
+} psx_libetc_flag_layout;
+
+/* Answer 1 only when bit 0 of both block+4 and block+0 is set. */
+void psx_libetc_flag_pair(psx_cpu *c, uint32_t pc, const psx_libetc_flag_layout *layout);
+
+/* A wait then two calls: spin while wait_word is nonzero, run
+ * first with (a0_value, 0), then second. */
+typedef struct psx_libetc_wait_layout {
+    uint32_t wait_word, first, ret1, second, ret2, a0_value;
+} psx_libetc_wait_layout;
+
+void psx_libetc_wait_call2(psx_cpu *c, uint32_t pc, const psx_libetc_wait_layout *layout);
+
+/* A pending-value word, its consumer and the return address. */
+typedef struct psx_libetc_flush_layout {
+    uint32_t word, callee, ret;
+} psx_libetc_flush_layout;
+
+/* When the word is not negative, run the callee on it and mark
+ * the word -1. */
+void psx_libetc_flush_word(psx_cpu *c, uint32_t pc, const psx_libetc_flush_layout *layout);
+
 /* Table calls: the callee is the word at table + entry_off, where
  * table is itself the word at table_word. The frame matches the
  * one-call wrappers above. */

@@ -811,6 +811,62 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x90), [0, 0x4321, 0xF2, 1])
         self.assertEqual((word(0x11C), word(0x154), word(0x15C)), (0x8765, 0x100, 0))
 
+    def test_native_range_flags_wait_flush(self):
+        """The ranged adjust, the flag pair, the wait-then-call
+        and the pending-word flush. The adjust answers 0 outside
+        [base, base+span] and never calls; inside it keeps the
+        callee's answer in the halfword and shifts it back up.
+        The flush consumes a non-negative word once."""
+        a = Asm(BASE)
+        self._record_stub(a, "sA", 0x80, 0x5C)
+        self._record_stub(a, "sB", 0x90, 0x60)
+        a.label("range"); a.jr(RA); a.nop()                # natives (tests/harness.c)
+        a.label("flags"); a.jr(RA); a.nop()
+        a.label("waitcall"); a.jr(RA); a.nop()
+        a.label("flush"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        a.li(T1, a.labels["sA"]); a.sw(T1, 0x50, S0)
+        a.li(T1, a.labels["sB"]); a.sw(T1, 0x54, S0)
+        a.li(T1, 0x1F); a.sw(T1, 0x5C, S0)                  # the adjust stub's answer
+        a.li(T1, 3); a.sw(T1, 0x134, S0)                    # the shift word
+        a.li(T1, 0x77); a.sw(T1, 0x130, S0)                 # the halfword cell, preset
+        for value in (0x1000, 0x1010, 0x7FFF8, 0x7FFF9):
+            a.li(A0, value); a.jal("range"); a.nop()
+            a.sw(V0, out, S0); out += 4
+        a.li(T1, DATA + 0x150); a.sw(T1, 0x140, S0)         # the flag block
+        for b4, b0 in ((0, 1), (1, 1), (3, 2)):
+            a.li(T1, b0); a.sw(T1, 0x150, S0)
+            a.li(T1, b4); a.sw(T1, 0x154, S0)
+            a.jal("flags"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.jal("waitcall"); a.nop()                          # the wait word is already 0
+        a.li(T1, 5); a.sw(T1, 0x164, S0)
+        a.jal("flush"); a.nop()
+        a.jal("flush"); a.nop()                             # now -1: no second call
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "rangeflg",
+            overrides={"range": "harness_etc_adjust_range",
+                       "flags": "harness_etc_flag_pair",
+                       "waitcall": "harness_etc_wait_call2",
+                       "flush": "harness_etc_flush_word"},
+            roots=["sA", "sB"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        got = lambda base: [word(base + 4 * i) for i in range(4)]  # noqa: E731
+        # range: below -> 0, at base and at span edge -> 0x1F << 3, past -> 0
+        self.assertEqual([word(0x100 + 4 * i) for i in range(4)], [0, 0xF8, 0xF8, 0])
+        self.assertEqual(int.from_bytes(ram[0x130:0x132], "little"), 0x1F)
+        # flags: both bits needed
+        self.assertEqual([word(0x110 + 4 * i) for i in range(3)], [0, 1, 0])
+        # A was the adjust twice, the wait's first (7, 0), the flush once (5);
+        # its last record is the flush's, count 4. B ran once as the second.
+        self.assertEqual(got(0x80), [5, 0, 0xE3, 4])
+        self.assertEqual(got(0x90), [7, 0, 0xE2, 1])
+        self.assertEqual(word(0x164), 0xFFFFFFFF)
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

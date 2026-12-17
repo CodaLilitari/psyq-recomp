@@ -251,6 +251,37 @@ void harness_etc_tail_call_loaded(psx_cpu *c) {
     layout.word = 0x80100078u;
     psx_libetc_tail_call_loaded(c, 0, &layout);
 }
+void harness_etc_adjust_range(psx_cpu *c) {
+    psx_libetc_range_layout layout;
+    layout.callee = psx_lw(c, 0x80100050u, 0);
+    layout.ret = 0x0BADF00Du;
+    layout.half_addr = 0x80100130u;
+    layout.shift_word = 0x80100134u;
+    layout.base = 0x1010u;
+    layout.span = 0x7EFE8u;
+    psx_libetc_adjust_range(c, 0, &layout);
+}
+void harness_etc_flag_pair(psx_cpu *c) {
+    static const psx_libetc_flag_layout layout = {0x80100140u};
+    psx_libetc_flag_pair(c, 0, &layout);
+}
+void harness_etc_wait_call2(psx_cpu *c) {
+    psx_libetc_wait_layout layout;
+    layout.wait_word = 0x80100160u;
+    layout.first = psx_lw(c, 0x80100050u, 0);
+    layout.ret1 = 0xE1u;
+    layout.second = psx_lw(c, 0x80100054u, 0);
+    layout.ret2 = 0xE2u;
+    layout.a0_value = 7u;
+    psx_libetc_wait_call2(c, 0, &layout);
+}
+void harness_etc_flush_word(psx_cpu *c) {
+    psx_libetc_flush_layout layout;
+    layout.word = 0x80100164u;
+    layout.callee = psx_lw(c, 0x80100050u, 0);
+    layout.ret = 0xE3u;
+    psx_libetc_flush_word(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);
