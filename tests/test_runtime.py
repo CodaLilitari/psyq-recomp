@@ -8889,6 +8889,79 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x60), 0)           # format ok
         self.assertEqual(word(0x64), 5)           # read after format -> FileNotExist
 
+    def test_direct_libgpu_runs_with_gpu_disabled(self):
+        """Direct libgpu renders ClearImage, LoadImage, MoveImage, ClearOTagR+DrawOTag, StoreImage with gpu disabled."""
+        a = Asm(BASE)
+        stubs = ("g_reset", "g_mask", "g_sync", "g_clear", "g_load", "g_store",
+                 "g_move", "g_otcr", "g_drawot", "g_putdraw", "g_putdisp")
+        for s in stubs:
+            a.label(s); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        # ResetGraph(0), SetDispMask(1)
+        a.li(A0, 0); a.jal("g_reset"); a.nop()
+        a.li(A0, 1); a.jal("g_mask"); a.nop()
+        # DRAWENV at DATA+0x00: clip={0,0,320,240}, ofs={0,0}, dfe=1 (byte +23)
+        a.li(T0, 320); a.sh(T0, 4, S0)
+        a.li(T0, 240); a.sh(T0, 6, S0)
+        a.li(T0, 1); a.sb(T0, 23, S0)
+        a.addu(A0, S0, ZERO); a.jal("g_putdraw"); a.nop()
+        # DISPENV at DATA+0x60: disp={0,0,320,240}
+        a.li(T0, 320); a.sh(T0, 0x64, S0)
+        a.li(T0, 240); a.sh(T0, 0x66, S0)
+        a.addiu(A0, S0, 0x60); a.jal("g_putdisp"); a.nop()
+        # LoadImage({16, 16, 2, 1}, &pixels) with pixels 0x1234, 0x5678
+        a.li(T0, 16); a.sh(T0, 0x80, S0); a.sh(T0, 0x82, S0)
+        a.li(T0, 2); a.sh(T0, 0x84, S0); a.li(T0, 1); a.sh(T0, 0x86, S0)
+        a.li(T0, 0x56781234); a.sw(T0, 0x88, S0)
+        a.addiu(A0, S0, 0x80); a.addiu(A1, S0, 0x88); a.jal("g_load"); a.nop()
+        # MoveImage({16, 16, 2, 1}, 32, 32)
+        a.addiu(A0, S0, 0x80); a.li(A1, 32); a.li(A2, 32); a.jal("g_move"); a.nop()
+        # StoreImage({32, 32, 2, 1}, DATA+0x90) -> verify VRAM round-trip == 0x56781234
+        a.li(T0, 32); a.sh(T0, 0x80, S0); a.sh(T0, 0x82, S0)
+        a.addiu(A0, S0, 0x80); a.addiu(A1, S0, 0x90); a.jal("g_store"); a.nop()
+        # ClearOTagR(DATA+0x100, 4) -> link a GP0(0x60) monochrome rect (10,10,4,4, color 0x00FF00) into ot[2]
+        a.addiu(A0, S0, 0x100); a.li(A1, 4); a.jal("g_otcr"); a.nop()
+        # Build 3-word tile packet at DATA+0x120: tag = (3<<24) | (ot[2] & 0xFFFFFF)
+        a.lw(T0, 0x108, S0); a.nop()
+        a.li(T1, 0x03000000); a.or_(T0, T0, T1); a.sw(T0, 0x120, S0)
+        a.li(T0, 0x6000FF00); a.sw(T0, 0x124, S0)      # flat green rect (r=0,g=255,b=0 -> 5-bit g=31 -> 0x03E0)
+        a.li(T0, 0x000A000A); a.sw(T0, 0x128, S0)      # x=10, y=10
+        a.li(T0, 0x00040004); a.sw(T0, 0x12C, S0)      # w=4, h=4
+        a.li(T0, (DATA + 0x120) & 0xFFFFFF); a.sw(T0, 0x108, S0)
+        # DrawOTag(DATA+0x10C) [ot[3]], DrawSync(0)
+        a.addiu(A0, S0, 0x10C); a.jal("g_drawot"); a.nop()
+        a.li(A0, 0); a.jal("g_sync"); a.nop(); a.sw(V0, 0x98, S0)
+        # StoreImage({10, 10, 2, 1}, DATA+0x94) -> verify drawn green pixels 0x03E003E0
+        a.li(T0, 10); a.sh(T0, 0x80, S0); a.sh(T0, 0x82, S0)
+        a.addiu(A0, S0, 0x80); a.addiu(A1, S0, 0x94); a.jal("g_store"); a.nop()
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+
+        overrides = {
+            "g_reset": "harness_gpu_direct_reset_graph",
+            "g_mask": "harness_gpu_direct_set_disp_mask",
+            "g_sync": "harness_gpu_direct_draw_sync",
+            "g_clear": "harness_gpu_direct_clear_image",
+            "g_load": "harness_gpu_direct_load_image",
+            "g_store": "harness_gpu_direct_store_image",
+            "g_move": "harness_gpu_direct_move_image",
+            "g_otcr": "harness_gpu_direct_clear_otag_r",
+            "g_drawot": "harness_gpu_direct_draw_otag",
+            "g_putdraw": "harness_gpu_direct_put_draw_env",
+            "g_putdisp": "harness_gpu_direct_put_disp_env",
+        }
+        stop, _, ram = self.run_program(
+            a, "main", "direct-libgpu", overrides=overrides,
+            env={"HARNESS_DISABLE_DEVICE": "gpu"},
+        )
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0x90), 0x56781234)  # LoadImage -> MoveImage -> StoreImage round-trip
+        self.assertEqual(word(0x94), 0x03E003E0)  # DrawOTag flat green rectangle rendered into VRAM
+        self.assertEqual(word(0x98), 0)           # DrawSync == 0
+        self.assertEqual(word(0x100), 0x00FFFFFF) # ClearOTagR terminator
+
 
 if __name__ == "__main__":
     unittest.main()

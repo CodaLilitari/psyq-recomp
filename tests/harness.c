@@ -1794,6 +1794,19 @@ void harness_mcrd_sync(psx_cpu *c) { psx_libmcrd_sync(c, 0); }
 void harness_mcrd_create_file(psx_cpu *c) { psx_libmcrd_create_file(c, 0); }
 void harness_mcrd_format(psx_cpu *c) { psx_libmcrd_format(c, 0); }
 
+/* ---- direct libgpu test wrappers ---------------------------------------------------------------- */
+void harness_gpu_direct_reset_graph(psx_cpu *c) { psx_libgpu_direct_reset_graph(c, 0, 0); }
+void harness_gpu_direct_set_disp_mask(psx_cpu *c) { psx_libgpu_direct_set_disp_mask(c, 0); }
+void harness_gpu_direct_draw_sync(psx_cpu *c) { psx_libgpu_direct_draw_sync(c, 0); }
+void harness_gpu_direct_clear_image(psx_cpu *c) { psx_libgpu_direct_clear_image(c, 0); }
+void harness_gpu_direct_load_image(psx_cpu *c) { psx_libgpu_direct_load_image(c, 0); }
+void harness_gpu_direct_store_image(psx_cpu *c) { psx_libgpu_direct_store_image(c, 0); }
+void harness_gpu_direct_move_image(psx_cpu *c) { psx_libgpu_direct_move_image(c, 0); }
+void harness_gpu_direct_clear_otag_r(psx_cpu *c) { psx_libgpu_direct_clear_otag_r(c, 0); }
+void harness_gpu_direct_draw_otag(psx_cpu *c) { psx_libgpu_direct_draw_otag(c, 0); }
+void harness_gpu_direct_put_draw_env(psx_cpu *c) { psx_libgpu_direct_put_draw_env(c, 0); }
+void harness_gpu_direct_put_disp_env(psx_cpu *c) { psx_libgpu_direct_put_disp_env(c, 0); }
+
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {

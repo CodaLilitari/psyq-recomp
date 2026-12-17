@@ -101,6 +101,10 @@ static uint32_t gpustat(uint64_t now) {
     return s;
 }
 
+uint32_t psx_gpu_stat(uint64_t now) {
+    return gpustat(now);
+}
+
 void psx_gpu_vblank_event(psx_cpu *c, uint64_t now) {
     psx_frames++;
     psx_irq_raise(IRQ_VBLANK);
@@ -521,9 +525,9 @@ static void gp1(uint32_t value) {
     }
 }
 
-uint32_t psx_gpu_read(psx_cpu *c, uint32_t physical, int size) {
-    (void)size;
-    if ((physical & ~3u) == 0x1F801814u) return gpustat(c->cycles);
+void psx_gpu_gp1(uint32_t value) { gp1(value); }
+
+uint32_t psx_gpu_read_word(void) {
     if (xfer_out.left) {
         counts[COUNT_FROM_VRAM_WORDS]++;
         uint32_t word = *vram_at(xfer_out.x, xfer_out.y);
@@ -536,6 +540,38 @@ uint32_t psx_gpu_read(psx_cpu *c, uint32_t physical, int size) {
         return word;
     }
     return read_latch;
+}
+
+void psx_gpu_direct_otag(uint32_t addr) {
+    uint32_t node = addr & 0x1FFFFCu;
+    for (unsigned guard = 0; guard < (1u << 20); guard++) {
+        uint32_t header = 0;
+        memcpy(&header, psx_ram + node, 4);
+        uint32_t count = header >> 24;
+        for (uint32_t i = 1; i <= count; i++) {
+            uint32_t word = 0;
+            memcpy(&word, psx_ram + ((node + 4u * i) & 0x1FFFFCu), 4);
+            psx_gpu_gp0(word);
+        }
+        if (header & 0x800000u) break;
+        node = header & 0x1FFFFCu;
+    }
+    psx_note_progress();
+}
+
+void psx_gpu_direct_otc_clear(uint32_t addr, uint32_t count) {
+    if (count == 0) return;
+    uint32_t base = addr & 0x1FFFFCu;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t v = (i == 0) ? 0x00FFFFFFu : ((base + (i - 1u) * 4u) & 0x1FFFFFu);
+        memcpy(psx_ram + ((base + i * 4u) & 0x1FFFFCu), &v, 4);
+    }
+}
+
+uint32_t psx_gpu_read(psx_cpu *c, uint32_t physical, int size) {
+    (void)size;
+    if ((physical & ~3u) == 0x1F801814u) return gpustat(c->cycles);
+    return psx_gpu_read_word();
 }
 
 void psx_gpu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {

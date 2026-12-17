@@ -661,6 +661,11 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         case 0x3F: RET(guest_printf(c, pc, 1)); break;
         case 0x44: break;                      /* FlushCache: the recompiled program has no instruction cache */
         case 0x49: { /* GPU_cw(cmd): waits for the GPU to take a command, then writes GP0 */
+            if (psx_device_disabled_mask() & PSX_DEV_GPU) {
+                psx_gpu_gp0(a0);
+                RET(1);
+                break;
+            }
             uint32_t status = psx_read_slow(c, 0x1F801814u, 4, pc);
             if (!(status & (1u << 26)))
                 psx_stop(PSX_STOP_WAIT, pc, "BIOS GPU_cw waits for GPUSTAT bit 26 (ready for a command); GPUSTAT=%08x",

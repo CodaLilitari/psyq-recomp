@@ -13,7 +13,7 @@
  * that can never advance ends in the runtime's spin stop instead. A game that relies on the
  * timeout would need it modelled; none is known to yet.
  */
-#include "psx.h"
+#include "devices.h"
 
 /* Read a hardware counter through the data word that holds its address, twice, until two
  * reads agree: the library does this because a running counter can change between the
@@ -34,6 +34,12 @@ static void wait_counter(psx_cpu *c, uint32_t pc, uint32_t counter, uint32_t tar
         psx_wait_event(c, pc);
 }
 
+static uint32_t read_gpustat(psx_cpu *c, uint32_t pc, uint32_t gpustat_addr) {
+    if ((psx_device_disabled_mask() & PSX_DEV_GPU) && (gpustat_addr & 0x1FFFFFFFu) == 0x1F801814u)
+        return psx_gpu_stat(c->cycles);
+    return psx_lw(c, gpustat_addr, pc);
+}
+
 void psx_libetc_vsync(psx_cpu *c, uint32_t pc, const psx_libetc_vsync_layout *l) {
     int32_t mode = (int32_t)c->r[4];
     uint32_t timer = stable_read(c, pc, l->timer_ptr);
@@ -49,11 +55,11 @@ void psx_libetc_vsync(psx_cpu *c, uint32_t pc, const psx_libetc_vsync_layout *l)
     uint32_t last = psx_lw(c, l->last_counter, pc);
     wait_counter(c, pc, l->counter, mode == 0 ? last : last + (uint32_t)mode - 1u);
     uint32_t gpustat = psx_lw(c, l->gpustat_ptr, pc);
-    uint32_t sample = psx_lw(c, gpustat, pc);
+    uint32_t sample = read_gpustat(c, pc, gpustat);
     wait_counter(c, pc, l->counter, psx_lw(c, l->counter, pc) + 1u);
     if (sample & 0x400000u) {
         /* Interlaced display: also wait for GPUSTAT's top bit to change from the sample. */
-        while (!((psx_lw(c, gpustat, pc) ^ sample) & 0x80000000u))
+        while (!((read_gpustat(c, pc, gpustat) ^ sample) & 0x80000000u))
             psx_wait_event(c, pc);
     }
     psx_sw(c, l->last_counter, psx_lw(c, l->counter, pc), pc);

@@ -82,6 +82,12 @@ void psx_gpu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_gpu_reset(void);
 void psx_gpu_vblank_event(psx_cpu *c, uint64_t now);
 void psx_gpu_gp0(uint32_t word);                       /* a word sent to GP0 by the CPU or by DMA */
+void psx_gpu_gp1(uint32_t word);                       /* direct GP1 control command (bypasses MMIO) */
+uint32_t psx_gpu_stat(uint64_t now);                   /* direct GPUSTAT query (bypasses MMIO) */
+uint32_t psx_gpu_read_word(void);                      /* direct VRAM readback word (StoreImage) */
+void psx_gpu_direct_otag(uint32_t addr);               /* direct linked-list OT walk (bypasses DMA2) */
+void psx_gpu_direct_otc_clear(uint32_t addr, uint32_t count);  /* direct reverse OTC clear (bypasses DMA6) */
+void psx_libgpu_direct_reset(void);
 uint32_t psx_gpu_hres_dots(void);
 void psx_gpu_report(FILE *out);
 void psx_gpu_write_frame(FILE *out);                   /* the display area, as a binary PPM */

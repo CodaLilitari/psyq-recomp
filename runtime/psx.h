@@ -2768,6 +2768,26 @@ void psx_libmcrd_create_file(psx_cpu *c, uint32_t pc);
 void psx_libmcrd_format(psx_cpu *c, uint32_t pc);
 void psx_libmcrd_delete_file(psx_cpu *c, uint32_t pc);
 
+/* ---- native direct libgpu replacement (runtime/libgpu_direct.c; bypasses GPU/DMA2/DMA6) ------- */
+void psx_libgpu_direct_reset_graph(psx_cpu *c, uint32_t pc, uint32_t reset_cb_addr);
+void psx_libgpu_direct_set_debug(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_draw_sync_cb(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_set_disp_mask(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_draw_sync(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_clear_image(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_load_image(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_store_image(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_move_image(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_clear_otag_r(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_draw_prim(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_draw_otag(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_put_draw_env(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_put_disp_env(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_get_draw_env(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_get_disp_env(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_set_video_mode(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_get_video_mode(psx_cpu *c, uint32_t pc);
+
 /* At every backward branch: run what is due (device events, interrupts, the wait detectors). */
 #define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY((c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
 
