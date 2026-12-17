@@ -228,6 +228,35 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x58), 50)                      # 1050 - 1000
         self.assertEqual((word(4), word(8)), (4, 1000))      # last_counter, last_timer left behind
 
+    def test_native_libetc_halfwords(self):
+        """The mode swap (harness_etc_swap_halfword through the pointer
+        word at DATA+0x68) answers the old halfword and stores the new
+        one; the getter (harness_etc_get_halfword at DATA+0x6C) just
+        answers it."""
+        a = Asm(BASE)
+        a.label("swap"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("gethw"); a.jr(RA); a.nop()                 # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, DATA + 0x80); a.sw(T1, 0x68, S0)           # mode halfword lives at +0x80
+        a.li(T1, 0x1234); a.sh(T1, 0x80, S0)
+        a.li(T1, 0xABCD); a.sh(T1, 0x6C, S0)                # the getter's halfword
+        a.li(A0, 0x5678)
+        a.jal("swap"); a.nop(); a.sw(V0, 0x100, S0)
+        a.lhu(T1, 0x80, S0); a.nop(); a.sw(T1, 0x104, S0)
+        a.li(A0, 0x9ABC)
+        a.jal("swap"); a.nop(); a.sw(V0, 0x108, S0)
+        a.jal("gethw"); a.nop(); a.sw(V0, 0x10C, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "etchalfwords",
+            overrides={"swap": "harness_etc_swap_halfword", "gethw": "harness_etc_get_halfword"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0x100), word(0x104), word(0x108), word(0x10C)),
+                         (0x1234, 0x5678, 0x5678, 0xABCD))
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

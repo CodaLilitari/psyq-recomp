@@ -60,3 +60,15 @@ void psx_libetc_vsync(psx_cpu *c, uint32_t pc, const psx_libetc_vsync_layout *l)
     psx_sw(c, l->last_timer, stable_read(c, pc, l->timer_ptr), pc);
     c->r[2] = elapsed;
 }
+
+void psx_libetc_swap_halfword(psx_cpu *c, uint32_t pc, const psx_libetc_swap_layout *l) {
+    c->cycles += 15;
+    uint32_t at = psx_lw(c, l->ptr_word, pc);
+    c->r[2] = psx_lhu(c, at, pc);
+    psx_sh(c, at, c->r[4], pc);
+}
+
+void psx_libetc_get_halfword(psx_cpu *c, uint32_t pc, const psx_libetc_halfword_layout *l) {
+    c->cycles += 8;
+    c->r[2] = psx_lhu(c, l->addr, pc);
+}

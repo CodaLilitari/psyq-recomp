@@ -114,6 +114,24 @@ typedef struct psx_libetc_vsync_layout {
  * exactly as they are inside recompiled code. */
 void psx_libetc_vsync(psx_cpu *c, uint32_t pc, const psx_libetc_vsync_layout *layout);
 
+/* The mode swap's data: a word holding the address of the mode
+ * halfword. */
+typedef struct psx_libetc_swap_layout {
+    uint32_t ptr_word;
+} psx_libetc_swap_layout;
+
+/* The mode swap: answer the halfword the layout's pointer names,
+ * storing a0's low halfword there in its place. */
+void psx_libetc_swap_halfword(psx_cpu *c, uint32_t pc, const psx_libetc_swap_layout *layout);
+
+/* The halfword getter's data: the halfword's own address. */
+typedef struct psx_libetc_halfword_layout {
+    uint32_t addr;
+} psx_libetc_halfword_layout;
+
+/* The halfword getter: answer the halfword at the layout's address. */
+void psx_libetc_get_halfword(psx_cpu *c, uint32_t pc, const psx_libetc_halfword_layout *layout);
+
 /* libcd's position conversions: three BCD bytes (minutes, seconds, frames at 75 a second)
  * at a0 to a sector number in v0, counting the two-second pregap; and back, from a sector
  * in a0 to the bytes at a1, returning a1. Pure: no device, no library state. */

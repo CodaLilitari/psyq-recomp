@@ -110,6 +110,14 @@ void harness_vsync(psx_cpu *c) {
     };
     psx_libetc_vsync(c, 0, &layout);
 }
+void harness_etc_swap_halfword(psx_cpu *c) {
+    static const psx_libetc_swap_layout layout = {0x80100068u};
+    psx_libetc_swap_halfword(c, 0, &layout);
+}
+void harness_etc_get_halfword(psx_cpu *c) {
+    static const psx_libetc_halfword_layout layout = {0x8010006Cu};
+    psx_libetc_get_halfword(c, 0, &layout);
+}
 
 /* ---- the libcd test's conversions (tests/test_runtime.py) ---------------------------------------- */
 void harness_pos_to_int(psx_cpu *c) { psx_libcd_pos_to_int(c, 0); }
