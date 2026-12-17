@@ -219,7 +219,15 @@ def jump_table(image: Image, jr_address: int, register: int) -> JumpTable | None
     return JumpTable(jr_address, table, targets, count is not None)
 
 
-def discover_code(image: Image, roots: set[int], tables: dict[int, JumpTable] | None = None
+def _switch_table(image: Image, pc: int, reg: int,
+                  extra_switches: dict[int, list[int]] | None) -> JumpTable | None:
+    if extra_switches and pc in extra_switches:
+        return JumpTable(pc, 0, list(extra_switches[pc]), True)
+    return jump_table(image, pc, reg)
+
+
+def discover_code(image: Image, roots: set[int], tables: dict[int, JumpTable] | None = None,
+                  extra_switches: dict[int, list[int]] | None = None
                   ) -> tuple[set[int], set[int], collections.Counter, collections.Counter]:
     """Follow control flow from `roots`. Returns code addresses, function starts, jal counts, calls leaving the
     image; switch tables found on the way go into `tables`."""
@@ -273,7 +281,7 @@ def discover_code(image: Image, roots: set[int], tables: dict[int, JumpTable] | 
             if kind == isa.JR:
                 take_delay(pc + 4)
                 if insn.rs != isa.RA:
-                    table = jump_table(image, pc, insn.rs)
+                    table = _switch_table(image, pc, insn.rs, extra_switches)
                     if table:
                         if tables is not None:
                             tables[pc] = table
@@ -372,7 +380,8 @@ class Program:
         return self.entries[index] if index >= 0 else None
 
 
-def _walk_function(image: Image, entry: int, entries: set[int]) -> Function:
+def _walk_function(image: Image, entry: int, entries: set[int],
+                   extra_switches: dict[int, list[int]] | None = None) -> Function:
     func = Function(entry)
     body: set[int] = set()
     walked: set[int] = set()
@@ -433,7 +442,7 @@ def _walk_function(image: Image, entry: int, entries: set[int]) -> Function:
                     break
                 if kind == isa.JR:
                     if insn.rs != isa.RA:
-                        table = jump_table(image, pc, insn.rs)
+                        table = _switch_table(image, pc, insn.rs, extra_switches)
                         if table:
                             func.jump_tables[pc] = table
                             for target in table.targets:
@@ -480,19 +489,20 @@ def _find_load_hazards(image: Image, func: Function, body: set[int]) -> None:
             func.load_hazards[pc] = "next instruction"
 
 
-def analyse(image: Image, extra_roots: set[int] | None = None, use_pointers: bool = True) -> Program:
+def analyse(image: Image, extra_roots: set[int] | None = None, use_pointers: bool = True,
+            extra_switches: dict[int, list[int]] | None = None) -> Program:
     stubs = find_bios_stubs(image)
     roots = set(stubs) | prologue_roots(image) | {a for a in (extra_roots or ()) if image.contains(a)}
     if image.entry is not None:
         roots.add(image.entry)
     tables: dict[int, JumpTable] = {}
-    code, functions, jal_counts, external = discover_code(image, roots, tables)
+    code, functions, jal_counts, external = discover_code(image, roots, tables, extra_switches)
     from_pointers: set[int] = set()
     if use_pointers:
-        slots = {t.table + 4 * i for t in tables.values() for i in range(len(t.targets))}
+        slots = {t.table + 4 * i for t in tables.values() if t.table for i in range(len(t.targets))}
         from_pointers = pointer_roots(image, code, slots)
         if from_pointers:
-            more_code, more_functions, more_jal, more_external = discover_code(image, from_pointers, tables)
+            more_code, more_functions, more_jal, more_external = discover_code(image, from_pointers, tables, extra_switches)
             code |= more_code
             functions |= more_functions
             jal_counts.update(more_jal)
@@ -502,7 +512,7 @@ def analyse(image: Image, extra_roots: set[int] | None = None, use_pointers: boo
         more = address_roots(image, code, functions)
         if not more:
             break
-        more_code, more_functions, more_jal, more_external = discover_code(image, more, tables)
+        more_code, more_functions, more_jal, more_external = discover_code(image, more, tables, extra_switches)
         code |= more_code
         functions |= more_functions | more
         jal_counts.update(more_jal)
@@ -517,5 +527,5 @@ def analyse(image: Image, extra_roots: set[int] | None = None, use_pointers: boo
             functions.add(pc + 8)
     entries = sorted(functions)
     entry_set = set(entries)
-    built = {entry: _walk_function(image, entry, entry_set) for entry in entries}
+    built = {entry: _walk_function(image, entry, entry_set, extra_switches) for entry in entries}
     return Program(image, entries, built, code, stubs, jal_counts, external, from_pointers, tables)

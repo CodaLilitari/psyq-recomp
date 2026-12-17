@@ -325,6 +325,28 @@ class Emitted(unittest.TestCase):
         code = "".join(v for k, v in files.items() if k.startswith("recomp_"))
         self.assertIn("psx_invalid(c, 0x80010004u", code)
 
+    def test_extra_switches_indirect_jr(self):
+        """Explicit extra_switches turn a register-held computed goto (jr reg) into an in-function switch."""
+        a = Asm(0x80010000)
+        a.label("entry")
+        # jr a0; nop  (target passed in a0)
+        a.jr(A0); a.nop()
+        a.label("arm0")
+        a.addiu(V0, ZERO, 11); a.jr(RA); a.nop()
+        a.label("arm1")
+        a.addiu(V0, ZERO, 22); a.jr(RA); a.nop()
+        blob = a.assemble()
+        img = analysis.Image(0x80010000, blob)
+        prog = analysis.analyse(img, {a.labels["entry"]}, extra_switches={
+            a.labels["entry"]: [a.labels["arm0"], a.labels["arm1"]],
+        })
+        self.assertEqual(prog.entries, [0x80010000])
+        files = emit.emit_program(prog, emit.Options())
+        code = "".join(v for k, v in files.items() if k.startswith("recomp_"))
+        self.assertIn("switch (t)", code)
+        self.assertIn(f"case 0x{a.labels['arm0']:08x}u:", code)
+        self.assertIn(f"case 0x{a.labels['arm1']:08x}u:", code)
+
 
 if __name__ == "__main__":
     unittest.main()

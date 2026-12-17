@@ -94,8 +94,10 @@ def main(argv: list[str] | None = None) -> int:
     config = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config else {}
     roots = {parse_address(r) for r in config.get("roots", [])}
     overrides = {parse_address(a): name for a, name in config.get("overrides", {}).items()}
+    switches = {parse_address(k): [parse_address(t) for t in v]
+                for k, v in config.get("switches", {}).items()}
     image = analysis.Image.from_bytes(data, args.base)
-    program = analysis.analyse(image, roots | set(overrides))
+    program = analysis.analyse(image, roots | set(overrides), extra_switches=switches)
     options = emit.Options(overrides=overrides, comments=not args.no_comments)
     files = emit.emit_program(program, options, args.per_file)
 
@@ -118,7 +120,9 @@ def main(argv: list[str] | None = None) -> int:
         ov_roots_cfg = config.get("overlay_roots", {})
         given = {parse_address(r) for r in ov_roots_cfg.get(name, [])}
         ov_overrides = {parse_address(a): n for a, n in config.get("overlay_overrides", {}).get(name, {}).items()}
-        ov_program = analysis.analyse(ov_image, given | set(ov_overrides))
+        ov_switches = {parse_address(k): [parse_address(t) for t in v]
+                       for k, v in config.get("overlay_switches", {}).get(name, {}).items()}
+        ov_program = analysis.analyse(ov_image, given | set(ov_overrides), extra_switches=ov_switches)
         # The main program's calls into the region are meant for whichever overlay is loaded; one that
         # lands inside code this overlay already has (a delay slot, the middle of a function) is meant
         # for another. When the config names this overlay's roots explicitly, keep them exact so calls
@@ -128,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
             extra = {t for t in targets - set(ov_program.entries)
                      if t not in ov_program.code and ov_image.insn(t) is not None}
             if extra:
-                ov_program = analysis.analyse(ov_image, given | set(ov_overrides) | extra)
+                ov_program = analysis.analyse(ov_image, given | set(ov_overrides) | extra, extra_switches=ov_switches)
         ov_roots = {t for t in targets if t in ov_program.functions}
         ov_options = emit.Options(overrides=ov_overrides, comments=not args.no_comments)
         ov_files = emit.emit_program(ov_program, ov_options, args.per_file, overlay=name)
