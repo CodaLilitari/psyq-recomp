@@ -999,6 +999,10 @@ typedef struct psx_libgpu_transfer_layout {
  * area, or a wait that reports an error, answers -1; else 0. */
 void psx_libgpu_load_image_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_transfer_layout *layout);
 
+/* The image store worker: the load worker's mirror, reading the C0
+ * transfer back into the buffer at a1. */
+void psx_libgpu_store_image_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_transfer_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;

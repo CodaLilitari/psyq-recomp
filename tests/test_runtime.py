@@ -2547,6 +2547,58 @@ class Runtime(unittest.TestCase):
         self.assertEqual(uword(0x11C), 0xFFFFFFFF)
         self.assertEqual(uword(0x120), 1024)                  # width clamped, height zeroed
 
+    def test_native_libgpu_store_worker(self):
+        """The image store worker, the load worker's mirror: with both
+        status bits set it sends the C0 header, reads the remainder
+        words from the data port into the buffer (here the port cell
+        holds the last header word written, so that is what lands),
+        and sets the DMA tail up the other way. An empty area is -1."""
+        a = Asm(BASE)
+        a.label("armstub")
+        a.li(T9, DATA); a.lw(T2, 0x1C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x1C, T9)
+        a.jr(RA); a.nop()
+        a.label("waitstub")                                   # raises the status bits again
+        a.li(T9, DATA); a.lw(T2, 0x20, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x20, T9)
+        a.li(T2, 0x0C000000); a.sw(T2, 0x2C4, T9)
+        a.addiu(V0, ZERO, 0); a.jr(RA); a.nop()
+        a.label("worker"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["armstub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, a.labels["waitstub"]); a.sw(T1, 0x25C, S0)
+        for i in range(5):                                    # port pointers
+            a.li(T1, DATA + 0x2C0 + 4 * i); a.sw(T1, 0x294 + 4 * i, S0)
+        a.li(T1, 0x0C000000); a.sw(T1, 0x2C4, S0)             # both status bits
+        a.li(T1, 1024); a.sh(T1, 0x2B0, S0)                   # limits
+        a.li(T1, 512); a.sh(T1, 0x2B2, S0)
+        a.li(T1, (20 << 16) | 10); a.sw(T1, 0x300, S0)        # rect y|x
+        a.li(T1, (3 << 16) | 40); a.sw(T1, 0x304, S0)         # rect h|w
+        a.li(A0, DATA + 0x300); a.li(A1, DATA + 0x140)
+        a.jal("worker"); a.nop(); a.sw(V0, 0x100, S0)
+        for i in range(5):
+            a.lw(T1, 0x2C0 + 4 * i, S0); a.nop(); a.sw(T1, 0x104 + 4 * i, S0)
+        a.li(T1, (0xFFFC << 16) | 2000); a.sw(T1, 0x30C, S0)  # rect2 h|w (h=-4)
+        a.li(A0, DATA + 0x308); a.li(A1, DATA + 0x140)
+        a.jal("worker"); a.nop(); a.sw(V0, 0x118, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpustoreworker", overrides={"worker": "harness_gpu_store_worker"},
+            roots=["armstub", "waitstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(uword(0x1C), 2)                      # arm ran twice
+        self.assertEqual(uword(0x100), 0)
+        self.assertEqual(uword(0x104), (3 << 16) | 40)        # data port: last header word
+        self.assertEqual(uword(0x108), 0x04000003)            # control: DMA read mode
+        self.assertEqual(uword(0x10C), DATA + 0x140 + 48)     # DMA address
+        self.assertEqual(uword(0x110), (3 << 16) | 0x10)      # DMA blocks
+        self.assertEqual(uword(0x114), 0x01000200)            # DMA channel
+        self.assertEqual(uword(0x140), (3 << 16) | 40)        # first word read back
+        self.assertEqual(uword(0x16C), (3 << 16) | 40)        # 12th word read back
+        self.assertEqual(uword(0x20), 1)                      # one wait (the second)
+        self.assertEqual(uword(0x118), 0xFFFFFFFF)
+
     def test_native_libgpu_rect_guard(self):
         """The rect debug guard: level 0 is silent; level 2 prints the
         info string with the name, then the rect string with x, y, w and

@@ -2180,17 +2180,17 @@ void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc) {
 
 /* One clamped dimension, as the guest clamps it: a negative value
  * becomes 0; a value past the signed limit becomes the limit read
- * unsigned. (first) picks the block charges of the first pass. */
-static uint32_t transfer_clamp(psx_cpu *c, uint32_t pc, int32_t value, uint32_t limit_at, int first) {
+ * unsigned. (block) is the non-negative path's charge; (tail) is the
+ * second pass's extra step on the negative and clamped paths. */
+static uint32_t transfer_clamp(psx_cpu *c, uint32_t pc, int32_t value, uint32_t limit_at,
+                               uint32_t block, uint32_t tail) {
     if (value < 0) {
-        c->cycles += 1;
-        if (!first) c->cycles += 1;
+        c->cycles += 1 + tail;
         return 0;
     }
-    c->cycles += 16;
+    c->cycles += block;
     if ((int32_t)psx_lh(c, limit_at, pc) < value) {
-        c->cycles += 2;
-        if (!first) c->cycles += 1;
+        c->cycles += 2 + tail;
         return psx_lhu(c, limit_at, pc);
     }
     return (uint32_t)(uint16_t)value;
@@ -2214,10 +2214,10 @@ void psx_libgpu_load_image_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_tran
     psx_sw(c, sp + 16u, c->r[16], pc);
     psx_call(c, l->arm, pc);
     c->cycles += 12;
-    uint32_t width = transfer_clamp(c, pc, (int32_t)psx_lh(c, rect + 4u, pc), l->limits, 1);
+    uint32_t width = transfer_clamp(c, pc, (int32_t)psx_lh(c, rect + 4u, pc), l->limits, 16, 0);
     c->cycles += 13;
     psx_sh(c, rect + 4u, width, pc);
-    uint32_t height = transfer_clamp(c, pc, (int32_t)psx_lh(c, rect + 6u, pc), l->limits + 2u, 0);
+    uint32_t height = transfer_clamp(c, pc, (int32_t)psx_lh(c, rect + 6u, pc), l->limits + 2u, 16, 1);
     c->cycles += 24;
     psx_sh(c, rect + 6u, height, pc);
     uint32_t words = (uint32_t)((int32_t)(int16_t)width * (int32_t)(int16_t)height) + 1u;
@@ -2286,4 +2286,105 @@ out:
     c->r[17] = psx_lw(c, sp + 20u, pc);
     c->r[16] = psx_lw(c, sp + 16u, pc);
     c->r[29] += 48u;
+}
+
+/* The wait for one status bit, shared by the store worker's two
+ * waits: while the bit reads clear, run the wait entry (its nonzero
+ * answer fails the call) and look again. Returns 0 when the bit is
+ * set, -1 on a failed wait. */
+static int transfer_wait_bit(psx_cpu *c, uint32_t pc, const psx_libgpu_transfer_layout *l,
+                             uint32_t bit, uint32_t loop_pc) {
+    if (psx_lw(c, psx_lw(c, l->ports_base + 4u, pc), pc) & bit) return 0;
+    c->cycles += 1;
+    for (;;) {
+        c->cycles += 2;
+        psx_call(c, l->wait, pc);
+        c->cycles += 2;
+        if (c->r[2] != 0) return -1;
+        c->cycles += 16;
+        if (psx_lw(c, psx_lw(c, l->ports_base + 4u, pc), pc) & bit) return 0;
+        PSX_LOOP(c, loop_pc);
+    }
+}
+
+/* The image store worker: the load worker's mirror — the C0 transfer
+ * reads the remainder words back from the data port into the buffer
+ * at a1 and the DMA tail runs the other way; a second wait, on the
+ * status word's 0x08000000 bit, follows the header. */
+void psx_libgpu_store_image_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_transfer_layout *l) {
+    uint32_t rect = c->r[4], dst = c->r[5];
+    c->cycles += 16;
+    c->r[29] -= 40u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    psx_sw(c, sp + 36u, c->r[31], pc);
+    psx_sw(c, sp + 32u, c->r[20], pc);
+    psx_sw(c, sp + 28u, c->r[19], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_call(c, l->arm, pc);
+    c->cycles += 12;
+    uint32_t width = transfer_clamp(c, pc, (int32_t)psx_lh(c, rect + 4u, pc), l->limits, 15, 0);
+    c->cycles += 13;
+    psx_sh(c, rect + 4u, width, pc);
+    uint32_t height = transfer_clamp(c, pc, (int32_t)psx_lh(c, rect + 6u, pc), l->limits + 2u, 16, 1);
+    c->cycles += 24;
+    psx_sh(c, rect + 6u, height, pc);
+    uint32_t words = (uint32_t)((int32_t)(int16_t)width * (int32_t)(int16_t)height) + 1u;
+    words += words >> 31;
+    int32_t cells = (int32_t)words >> 1;
+    uint32_t blocks = (uint32_t)((int32_t)words >> 5);
+    if (cells <= 0) {
+        c->cycles += 2;
+        c->r[2] = 0xFFFFFFFFu;
+        goto out;
+    }
+    c->cycles += 19;
+    uint32_t rem = (uint32_t)cells - (blocks << 4);
+    if (transfer_wait_bit(c, pc, l, 0x04000000u, pc + 0x12Cu) != 0) {
+        c->r[2] = 0xFFFFFFFFu;
+        goto out;
+    }
+    c->cycles += 71;
+    psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x04000000u, pc);
+    psx_sw(c, psx_lw(c, l->ports_base, pc), 0x01000000u, pc);
+    psx_sw(c, psx_lw(c, l->ports_base, pc), 0xC0000000u, pc);
+    psx_sw(c, psx_lw(c, l->ports_base, pc), psx_lw(c, rect, pc), pc);
+    psx_sw(c, psx_lw(c, l->ports_base, pc), psx_lw(c, rect + 4u, pc), pc);
+    if (transfer_wait_bit(c, pc, l, 0x08000000u, pc + 0x1D8u) != 0) {
+        c->r[2] = 0xFFFFFFFFu;
+        goto out;
+    }
+    c->cycles += 4;
+    rem -= 1u;
+    if (rem != 0xFFFFFFFFu) {
+        for (;;) {
+            c->cycles += 17;
+            uint32_t word = psx_lw(c, psx_lw(c, l->ports_base, pc), pc);
+            rem -= 1u;
+            psx_sw(c, dst, word, pc);
+            dst += 4u;
+            if (rem == 0xFFFFFFFFu) break;
+            PSX_LOOP(c, pc + 0x208u);
+        }
+    }
+    c->cycles += 2;
+    if (blocks != 0) {
+        c->cycles += 37;
+        psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x04000003u, pc);
+        psx_sw(c, psx_lw(c, l->ports_base + 8u, pc), dst, pc);
+        psx_sw(c, psx_lw(c, l->ports_base + 12u, pc), (blocks << 16) | 0x10u, pc);
+        psx_sw(c, psx_lw(c, l->ports_base + 16u, pc), 0x01000200u, pc);
+    }
+    c->cycles += 1;
+    c->r[2] = 0;
+out:
+    c->cycles += 32;
+    c->r[31] = psx_lw(c, sp + 36u, pc);
+    c->r[20] = psx_lw(c, sp + 32u, pc);
+    c->r[19] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 40u;
 }
