@@ -132,6 +132,17 @@ typedef struct psx_libetc_halfword_layout {
 /* The halfword getter: answer the halfword at the layout's address. */
 void psx_libetc_get_halfword(psx_cpu *c, uint32_t pc, const psx_libetc_halfword_layout *layout);
 
+/* A full word's own address, for the word swap and getter. */
+typedef struct psx_libetc_word_layout {
+    uint32_t addr;
+} psx_libetc_word_layout;
+
+/* The word swap: answer the word at the layout's address,
+ * storing a0 there in its place. */
+void psx_libetc_swap_word(psx_cpu *c, uint32_t pc, const psx_libetc_word_layout *layout);
+/* The word getter: answer the word at the layout's address. */
+void psx_libetc_get_word(psx_cpu *c, uint32_t pc, const psx_libetc_word_layout *layout);
+
 /* The timer mark's data: the timer value register and the two
  * destination words (the timer reading at the first, the argument
  * at the second). */
@@ -230,6 +241,7 @@ typedef struct psx_libetc_call_layout {
     uint32_t a0_value;
     uint32_t a1_value;
     uint32_t word;
+    uint32_t a2_value;
 } psx_libetc_call_layout;
 
 /* The arguments go to the callee unchanged. */
@@ -243,6 +255,24 @@ void psx_libetc_call_fixed(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout
 void psx_libetc_call_store_pair(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
 /* After the call, v0 answers the inverted word at layout.word. */
 void psx_libetc_call_invert_word(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
+/* a2 becomes layout.a2_value; afterwards v0 answers whether the
+ * callee's unsigned answer was under 1. */
+void psx_libetc_call_arg2_bool(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
+
+/* Table calls: the callee is the word at table + entry_off, where
+ * table is itself the word at table_word. The frame matches the
+ * one-call wrappers above. */
+typedef struct psx_libetc_table_call_layout {
+    uint32_t table_word;
+    uint32_t entry_off;
+    uint32_t ret;
+    uint32_t a0_value;
+} psx_libetc_table_call_layout;
+
+/* The arguments go to the table entry unchanged. */
+void psx_libetc_call_table(psx_cpu *c, uint32_t pc, const psx_libetc_table_call_layout *layout);
+/* The original a0 moves to a1 and layout.a0_value takes a0. */
+void psx_libetc_call_table_shifted(psx_cpu *c, uint32_t pc, const psx_libetc_table_call_layout *layout);
 
 /* libcd's position conversions: three BCD bytes (minutes, seconds, frames at 75 a second)
  * at a0 to a sector number in v0, counting the two-second pregap; and back, from a sector

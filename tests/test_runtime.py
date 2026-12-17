@@ -517,6 +517,70 @@ class Runtime(unittest.TestCase):
         ])
         self.assertEqual((word(0x30), word(0x60), word(0x64)), (5, 0xAAAA, 0xBBBB))
 
+    def test_native_libetc_table_and_words(self):
+        """The table calls, the fixed-third-argument call, the word
+        swap and the word getter. The table shapes run the entry
+        the table word names, plain or with a0 shifted under a
+        fixed one; the bool shape passes 12 in a2 and answers
+        whether the callee's unsigned answer was under 1. The
+        record stub answers the word at +0x44 each time, so one
+        value serves every shape in turn."""
+        a = Asm(BASE)
+        a.label("callee")
+        a.li(T9, DATA); a.lw(T2, 0x30, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x30, T9)
+        a.sw(A0, 0x34, T9); a.sw(A1, 0x38, T9); a.sw(RA, 0x3C, T9); a.sw(A2, 0x40, T9)
+        a.lw(V0, 0x44, T9); a.jr(RA); a.nop()
+        a.label("tblplain"); a.jr(RA); a.nop()              # natives (tests/harness.c)
+        a.label("tblshift"); a.jr(RA); a.nop()
+        a.label("arg2bool"); a.jr(RA); a.nop()
+        a.label("swapword"); a.jr(RA); a.nop()
+        a.label("getword"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+
+        def record():
+            nonlocal out
+            a.sw(V0, out, S0); out += 4
+            for off in (0x34, 0x38, 0x3C, 0x40):
+                a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+
+        a.li(T1, DATA + 0x80); a.sw(T1, 0x70, S0)           # the table, from the table word
+        a.li(T1, a.labels["callee"])
+        a.sw(T1, 0x88, S0); a.sw(T1, 0x94, S0)              # entries +8 and +20
+        a.sw(T1, 0x50, S0)                                  # the bool shape's callee
+        a.li(T1, 7); a.sw(T1, 0x44, S0)                     # the stub's answer
+        a.li(A0, 21); a.li(A1, 22); a.jal("tblplain"); a.nop(); record()
+        a.li(A0, 33); a.jal("tblshift"); a.nop(); record()
+        a.li(A0, 41); a.li(A1, 42); a.jal("arg2bool"); a.nop(); record()   # answer 7 -> 0
+        a.sw(ZERO, 0x44, S0)
+        a.li(A0, 43); a.li(A1, 44); a.jal("arg2bool"); a.nop(); record()   # answer 0 -> 1
+        a.li(T1, 0x1111); a.sw(T1, 0x78, S0)
+        a.li(A0, 0x2222); a.jal("swapword"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.li(T1, 0x3333); a.sw(T1, 0x7C, S0)
+        a.jal("getword"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "etctbl",
+            overrides={"tblplain": "harness_etc_call_table",
+                       "tblshift": "harness_etc_call_table_shifted",
+                       "arg2bool": "harness_etc_call_arg2_bool",
+                       "swapword": "harness_etc_swap_word",
+                       "getword": "harness_etc_get_word"},
+            roots=["callee"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        ret = 0x0BADF00D
+        rows = [[word(0x100 + 20 * i + 4 * j) for j in range(5)] for i in range(4)]
+        self.assertEqual(rows, [
+            [7, 21, 22, ret, 0],
+            [7, 4, 33, ret, 0],
+            [0, 41, 42, ret, 12],
+            [1, 43, 44, ret, 12],
+        ])
+        self.assertEqual((word(0x30), word(0x150), word(0x154), word(0x78)), (4, 0x1111, 0x3333, 0x2222))
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

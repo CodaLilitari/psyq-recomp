@@ -185,6 +185,27 @@ void harness_etc_call_invert_word(psx_cpu *c) {
     layout.word = 0x80100068u;
     psx_libetc_call_invert_word(c, 0, &layout);
 }
+void harness_etc_call_arg2_bool(psx_cpu *c) {
+    psx_libetc_call_layout layout = etc_call_layout(c);
+    layout.a2_value = 12u;
+    psx_libetc_call_arg2_bool(c, 0, &layout);
+}
+void harness_etc_call_table(psx_cpu *c) {
+    static const psx_libetc_table_call_layout layout = {0x80100070u, 8u, 0x0BADF00Du, 0};
+    psx_libetc_call_table(c, 0, &layout);
+}
+void harness_etc_call_table_shifted(psx_cpu *c) {
+    static const psx_libetc_table_call_layout layout = {0x80100070u, 0x14u, 0x0BADF00Du, 4u};
+    psx_libetc_call_table_shifted(c, 0, &layout);
+}
+void harness_etc_swap_word(psx_cpu *c) {
+    static const psx_libetc_word_layout layout = {0x80100078u};
+    psx_libetc_swap_word(c, 0, &layout);
+}
+void harness_etc_get_word(psx_cpu *c) {
+    static const psx_libetc_word_layout layout = {0x8010007Cu};
+    psx_libetc_get_word(c, 0, &layout);
+}
 
 /* ---- the libcd test's conversions (tests/test_runtime.py) ---------------------------------------- */
 void harness_pos_to_int(psx_cpu *c) { psx_libcd_pos_to_int(c, 0); }
