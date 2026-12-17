@@ -3057,6 +3057,63 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x118), uword(0x11C), uword(0x120)),
                          (0x11112222, (0x567 << 16) | 0x1234, (3 << 16) | 40))
 
+    def test_native_libgpu_draw_sync(self):
+        """The draw sync over recording stubs: blocking with an empty
+        idle ring answers 0 after arming; with a backlog it drains
+        (the stub advances out by the step cell) and waits; a failing
+        wait answers -1. Polling answers the backlog after one drain,
+        or 1 while busy with an empty ring."""
+        a = Asm(BASE)
+        a.label("armstub")
+        a.li(T9, DATA); a.lw(T2, 0x1C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x1C, T9)
+        a.jr(RA); a.nop()
+        a.label("drainstub")                                  # advances out by the step cell
+        a.li(T9, DATA); a.lw(T2, 0x24, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x24, T9)
+        a.lw(T2, 0x60, T9); a.lw(T3, 0x274, T9); a.nop(); a.addu(T3, T3, T2); a.sw(T3, 0x274, T9)
+        a.jr(RA); a.nop()
+        a.label("waitstub")
+        a.li(T9, DATA); a.lw(T2, 0x20, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x20, T9)
+        a.lw(V0, 0x64, T9); a.nop(); a.jr(RA); a.nop()
+        a.label("sync"); a.jr(RA); a.nop()                    # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["armstub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, a.labels["waitstub"]); a.sw(T1, 0x25C, S0)
+        a.li(T1, a.labels["drainstub"]); a.sw(T1, 0x260, S0)
+        for i in range(5):                                    # port pointers
+            a.li(T1, DATA + 0x2C0 + 4 * i); a.sw(T1, 0x294 + 4 * i, S0)
+        a.li(T1, 0x04000000); a.sw(T1, 0x2C4, S0)             # status ready
+        a.li(T1, 2); a.sw(T1, 0x60, S0)                       # drain step
+        # 1: blocking, empty and idle
+        a.li(A0, 0); a.jal("sync"); a.nop(); a.sw(V0, 0x100, S0)
+        # 2: blocking with a backlog the drain stub clears
+        a.li(T1, 2); a.sw(T1, 0x270, S0)                      # in=2, out=0
+        a.li(A0, 0); a.jal("sync"); a.nop(); a.sw(V0, 0x104, S0)
+        # 3: blocking, the wait fails
+        a.li(T1, 4); a.sw(T1, 0x270, S0)                      # in=4, out=2
+        a.li(T1, 7); a.sw(T1, 0x64, S0)
+        a.li(A0, 0); a.jal("sync"); a.nop(); a.sw(V0, 0x108, S0)
+        # 4: poll with a backlog (drain runs, step 0 keeps it)
+        a.sw(ZERO, 0x64, S0); a.sw(ZERO, 0x60, S0)
+        a.li(T1, 5); a.sw(T1, 0x270, S0)                      # in=5, out=2
+        a.li(T1, 2); a.sw(T1, 0x274, S0)
+        a.li(A0, 1); a.jal("sync"); a.nop(); a.sw(V0, 0x10C, S0)
+        # 5: poll, empty ring but the status is not ready
+        a.li(T1, 2); a.sw(T1, 0x270, S0)                      # in=out=2
+        a.sw(T1, 0x274, S0)
+        a.sw(ZERO, 0x2C4, S0)
+        a.li(A0, 1); a.jal("sync"); a.nop(); a.sw(V0, 0x110, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpudrawsync", overrides={"sync": "harness_gpu_draw_sync"},
+            roots=["armstub", "drainstub", "waitstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x100), uword(0x104), uword(0x108), uword(0x10C), uword(0x110)),
+                         (0, 0, 0xFFFFFFFF, 3, 1))
+        self.assertEqual((uword(0x1C), uword(0x20), uword(0x24)), (3, 2, 3))
+
     def test_native_libgpu_rect_guard(self):
         """The rect debug guard: level 0 is silent; level 2 prints the
         info string with the name, then the rect string with x, y, w and

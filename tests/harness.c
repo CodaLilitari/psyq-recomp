@@ -533,6 +533,15 @@ void harness_gpu_move_direct(psx_cpu *c) {
     psx_libgpu_direct_layout l; gpu_direct_layout(&l, c); l.table_offset = 24;
     psx_libgpu_move_direct(c, 0, &l);
 }
+void harness_gpu_draw_sync(psx_cpu *c) {
+    psx_libgpu_draw_sync_layout l;
+    l.ring_base = 0x80100270u;
+    l.ports_base = 0x80100294u;
+    l.arm = psx_lw(c, 0x80100258u, 0);
+    l.drain = psx_lw(c, 0x80100260u, 0);
+    l.wait = psx_lw(c, 0x8010025Cu, 0);
+    psx_libgpu_draw_sync(c, 0, &l);
+}
 void harness_gpu_forward3(psx_cpu *c) {
     psx_libgpu_entry_layout l;
     l.entry = psx_lw(c, 0x80100258u, 0);

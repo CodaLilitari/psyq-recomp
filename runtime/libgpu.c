@@ -2897,3 +2897,79 @@ out:
     c->r[16] = psx_lw(c, sp + 16u, pc);
     c->r[29] += 32u;
 }
+
+/* The draw sync: see the declaration. */
+void psx_libgpu_draw_sync(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_sync_layout *l) {
+    c->cycles += 6;
+    c->r[29] -= 24u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 20u, c->r[31], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    if (c->r[4] == 0) {
+        c->cycles += 2;
+        psx_call(c, l->arm, pc);
+        c->cycles += 2;
+        for (;;) {
+            c->cycles += 15;
+            if (psx_lw(c, l->ring_base, pc) == psx_lw(c, l->ring_base + 4u, pc)) break;
+            c->cycles += 2;
+            PSX_LOOP(c, pc + 0x54u);
+            c->cycles += 2;
+            psx_call(c, l->drain, pc);
+            c->cycles += 2;
+            psx_call(c, l->wait, pc);
+            c->cycles += 2;
+            if (c->r[2] != 0) {
+                c->r[2] = 0xFFFFFFFFu;
+                goto out;
+            }
+        }
+        for (;;) {
+            c->cycles += 16;
+            if (psx_lw(c, psx_lw(c, l->ports_base + 16u, pc), pc) & 0x01000000u) {
+                PSX_LOOP(c, pc + 0x84u);
+            } else {
+                c->cycles += 16;
+                if (psx_lw(c, psx_lw(c, l->ports_base + 4u, pc), pc) & 0x04000000u) {
+                    c->cycles += 2;
+                    c->r[2] = 0;
+                    goto out;
+                }
+                PSX_LOOP(c, pc + 0xA4u);
+            }
+            c->cycles += 2;
+            psx_call(c, l->wait, pc);
+            c->cycles += 2;
+            if (c->r[2] != 0) {
+                c->r[2] = 0xFFFFFFFFu;
+                goto out;
+            }
+        }
+    }
+    c->cycles += 17;
+    uint32_t backlog = (psx_lw(c, l->ring_base, pc) - psx_lw(c, l->ring_base + 4u, pc)) & 0x3Fu;
+    if (backlog != 0) {
+        c->cycles += 2;
+        psx_call(c, l->drain, pc);
+    }
+    c->cycles += 16;
+    int busy = (psx_lw(c, psx_lw(c, l->ports_base + 16u, pc), pc) & 0x01000000u) != 0;
+    if (!busy) {
+        c->cycles += 16;
+        busy = !(psx_lw(c, psx_lw(c, l->ports_base + 4u, pc), pc) & 0x04000000u);
+        c->r[2] = backlog;
+        if (!busy) goto out;
+    }
+    c->cycles += 2;
+    if (backlog != 0) {
+        c->r[2] = backlog;
+    } else {
+        c->cycles += 1;
+        c->r[2] = 1;
+    }
+out:
+    c->cycles += 12;
+    c->r[31] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}

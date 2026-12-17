@@ -1149,6 +1149,24 @@ void psx_libgpu_transfer_direct(psx_cpu *c, uint32_t pc, const psx_libgpu_direct
  * the table's +24 word runs with the packet less 8. */
 void psx_libgpu_move_direct(psx_cpu *c, uint32_t pc, const psx_libgpu_direct_layout *layout);
 
+/* The draw sync's data: the ring words, the port pointers, and the
+ * arm, drain and wait entries. */
+typedef struct psx_libgpu_draw_sync_layout {
+    uint32_t ring_base;
+    uint32_t ports_base;
+    uint32_t arm;
+    uint32_t drain;
+    uint32_t wait;
+} psx_libgpu_draw_sync_layout;
+
+/* The draw sync: with a0 zero it blocks — arm the deadline, drain
+ * and wait until the ring empties, then wait until the channel is
+ * idle and the status ready — answering 0, or -1 when the wait
+ * fails. With a0 nonzero it drains once if a backlog exists and
+ * answers the backlog, or 1 while the machinery is still busy with
+ * an empty ring. */
+void psx_libgpu_draw_sync(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_sync_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;
