@@ -948,6 +948,72 @@ typedef struct psx_libetc_stateclaim_layout {
  * answer with 0 answered as 5. */
 void psx_libetc_state_claim(psx_cpu *c, uint32_t pc, const psx_libetc_stateclaim_layout *layout);
 
+/* A kept word, a counter word, a field word, a mask word
+ * and a result word, and five callees with their return
+ * addresses (the finish callee has three). */
+typedef struct psx_libetc_codestep_layout {
+    uint32_t kept, counter, field, mask, result,
+        mid_fn, mid_ret, step_fn, step_ret,
+        probe_fn, probe_ret, next_fn, next_ret,
+        finish_fn, finish_ret4, finish_ret_kept, finish_ret_clear;
+} psx_libetc_codestep_layout;
+
+/* Drive the word at a0 as a code. 0 clears the kept and
+ * counter words and falls into the 10 case; 10 runs the
+ * middle callee, the step callee on the field word, then
+ * counts the code up to 11 and answers 0; 11 runs the
+ * probe callee and answers 0 while it answers 0, else
+ * runs the next callee and keeps its answer: 4 finishes
+ * on 4; 0 finishes on 4 while the field's bit is clear in
+ * the mask word (planting 4 in the kept word first) and
+ * on the kept 0 while it is set; 1 or 2 counts the counter
+ * word up, and while the new count reads below 5 the code
+ * becomes 10 with answer 0; every other answer (3, above
+ * 4, negative, or an exhausted count) clears the field's
+ * bit in the mask word and finishes on the kept word. A
+ * finish stores the finish callee's answer in the result
+ * word and answers 1. Negative and other codes answer 0
+ * untouched. */
+void psx_libetc_code_step(psx_cpu *c, uint32_t pc, const psx_libetc_codestep_layout *layout);
+
+/* A state block, a claim name, and seven callees with
+ * their return addresses (open, close and step have two
+ * each), and two report texts. Words at state-4 (mask),
+ * state+0x4c (result) and state+0x54 (kept) belong to the
+ * block. */
+typedef struct psx_libetc_statedrive_layout {
+    uint32_t state, name,
+        report_fn, report_ret_busy, report_ret_block,
+        format_fn, format_ret, copy_fn, copy_ret,
+        open_fn, open_ret_first, open_ret_loop,
+        close_fn, close_ret_first, close_ret_loop,
+        step_fn, step_ret_first, step_ret_again,
+        claim_fn, claim_ret,
+        text_busy, text_block;
+} psx_libetc_statedrive_layout;
+
+/* Drive the state block for code a0. While the word at
+ * state reads nonzero, report the busy text and answer
+ * -1. Else format a0 in a frame buffer, copy it to a1,
+ * set bit (word at state+0xc) in the mask word at
+ * state-4, and run the open callee on (buffer, 1, field
+ * word): a nonnegative answer runs the close callee on
+ * it and answers 6. Else attempt with the open callee on
+ * (buffer, (a2 << 16) | 0x200): a nonnegative answer
+ * runs the close callee on it and answers 0. Else run
+ * the step callee on 0, keeping its answer at state+0x54;
+ * while the state word reads above 0, report the block
+ * text, and while it reads at or below 0, plant 2 there,
+ * clear the next two words, keep a0 at state+0xc and
+ * claim under the name. Then wait out the done word at
+ * state+8 (skipped when both it and the state word read
+ * zero), take the result word at state+0x4c and clear the
+ * done word, run the step callee on the kept word, and
+ * read the result: 0 answers 7, 3 retries the attempt at
+ * once, 2 retries while a counter stays below 4, and
+ * anything else is the answer. */
+void psx_libetc_state_drive(psx_cpu *c, uint32_t pc, const psx_libetc_statedrive_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {

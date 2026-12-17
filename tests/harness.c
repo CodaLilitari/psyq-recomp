@@ -911,6 +911,53 @@ void harness_etc_state_claim(psx_cpu *c) {
     layout.text_block = 0xA002u;
     psx_libetc_state_claim(c, 0, &layout);
 }
+void harness_etc_code_step(psx_cpu *c) {
+    psx_libetc_codestep_layout layout;
+    layout.kept = 0x80100100u;
+    layout.counter = 0x80100104u;
+    layout.field = 0x80100108u;
+    layout.mask = 0x8010010Cu;
+    layout.result = 0x80100114u;
+    layout.mid_fn = psx_lw(c, 0x80100040u, 0);
+    layout.mid_ret = 0xE1u;
+    layout.step_fn = psx_lw(c, 0x80100044u, 0);
+    layout.step_ret = 0xE2u;
+    layout.probe_fn = psx_lw(c, 0x80100048u, 0);
+    layout.probe_ret = 0xE3u;
+    layout.next_fn = psx_lw(c, 0x8010004Cu, 0);
+    layout.next_ret = 0xE4u;
+    layout.finish_fn = psx_lw(c, 0x80100050u, 0);
+    layout.finish_ret4 = 0xE5u;
+    layout.finish_ret_kept = 0xE6u;
+    layout.finish_ret_clear = 0xE7u;
+    psx_libetc_code_step(c, 0, &layout);
+}
+void harness_etc_state_drive(psx_cpu *c) {
+    psx_libetc_statedrive_layout layout;
+    layout.state = 0x80100100u;
+    layout.name = 0xB001u;
+    layout.report_fn = psx_lw(c, 0x80100040u, 0);
+    layout.report_ret_busy = 0xE1u;
+    layout.report_ret_block = 0xE2u;
+    layout.format_fn = psx_lw(c, 0x80100044u, 0);
+    layout.format_ret = 0xE3u;
+    layout.copy_fn = psx_lw(c, 0x80100048u, 0);
+    layout.copy_ret = 0xE4u;
+    layout.open_fn = psx_lw(c, 0x8010004Cu, 0);
+    layout.open_ret_first = 0xE5u;
+    layout.open_ret_loop = 0xE6u;
+    layout.close_fn = psx_lw(c, 0x80100058u, 0);
+    layout.close_ret_first = 0xE7u;
+    layout.close_ret_loop = 0xE8u;
+    layout.step_fn = psx_lw(c, 0x80100050u, 0);
+    layout.step_ret_first = 0xE9u;
+    layout.step_ret_again = 0xEAu;
+    layout.claim_fn = psx_lw(c, 0x80100054u, 0);
+    layout.claim_ret = 0xEBu;
+    layout.text_busy = 0xA001u;
+    layout.text_block = 0xA002u;
+    psx_libetc_state_drive(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

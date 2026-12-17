@@ -2985,6 +2985,200 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0xA0), [0x51, 0x22, 0xE7, 18])
         self.assertEqual([word(0xB0), word(0xB8), word(0xBC)], [0xB001, 0xE8, 4])
 
+    def test_native_code_step(self):
+        """The code-step driver. Negative and other codes
+        answer 0 untouched; code 0 clears the kept and
+        counter words and counts up through 10 to 11 (as
+        does a direct 10, without the clears). At 11 a zero
+        probe answers 0; next answers sub-dispatch: 4
+        finishes on 4, 3 and -1 clear the field's mask bit
+        and finish on the kept word, 0 finishes on a planted
+        4 while the mask bit is clear and on the kept 0
+        while it is set, 1 and 2 count up and retry at code
+        10 below five, and an exhausted counter takes the
+        mask-clear finish."""
+        a = Asm(BASE)
+        self._record_stub(a, "mid", 0x60, 0xC0)
+        self._record_stub(a, "step", 0x70, 0xC4)
+        self._record_stub(a, "probe", 0x80, 0xC8)
+        self._record_stub(a, "nexts", 0x90, 0xCC)
+        self._record_stub(a, "finish", 0xA0, 0xD0)
+        a.label("cstep"); a.jr(RA); a.nop()                 # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x120
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        def case(plants, snaps):
+            nonlocal out
+            for off, v in plants:
+                plant(off, v)
+            a.li(A0, DATA + 0x110)
+            a.jal("cstep"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            for off in snaps:
+                a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+
+        for name, off in (("mid", 0x40), ("step", 0x44), ("probe", 0x48),
+                          ("nexts", 0x4C), ("finish", 0x50)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+        plant(0xD0, 0x77)                                   # the finish answer
+        case([(0x110, -3)], [0x110])                        # negative code
+        case([(0x110, 7)], [0x110])                         # other code
+        case([(0x110, 0), (0x100, 0xEE), (0x104, 0xEE), (0x108, 0x33)],
+             [0x110, 0x100, 0x104])                         # 0 clears, counts to 11
+        case([(0x110, 10), (0x100, 0xEE), (0x104, 0xEE)], [0x110, 0x100, 0x104])
+        case([(0x110, 11), (0xC8, 0)], [0x110])             # probe says not yet
+        case([(0x110, 11), (0xC8, 1), (0xCC, 4), (0x114, 0xEE)],
+             [0x110, 0x114, 0x100])                         # finish on 4
+        case([(0x110, 11), (0xCC, 3), (0x108, 3), (0x10C, 0xFF), (0x114, 0xEE)],
+             [0x110, 0x10C, 0x114])                         # 3: clear-mask finish
+        case([(0x110, 11), (0xCC, 0), (0x10C, 0)], [0x110, 0x100, 0xA0])
+        case([(0x110, 11), (0x10C, 0x8)], [0x110, 0x100, 0xA0])
+        case([(0x110, 11), (0xCC, 1), (0x104, 3)], [0x110, 0x104])
+        case([(0x110, 11), (0xCC, 2), (0x104, 4), (0x10C, 0xFF)],
+             [0x110, 0x104, 0x10C])                         # exhausted counter
+        case([(0x110, 11), (0xCC, -1), (0x10C, 0xFF)], [0x110, 0x10C])
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "codestep",
+            overrides={"cstep": "harness_etc_code_step"},
+            roots=["mid", "step", "probe", "nexts", "finish"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x120 + 4 * i) for i in range(40)],
+                         [0, 0xFFFFFFFD,
+                          0, 7,
+                          0, 11, 0, 0,
+                          0, 11, 0xEE, 0xEE,
+                          0, 11,
+                          1, 11, 0x77, 4,
+                          1, 11, 0xF7, 0x77,
+                          1, 11, 4, 4,
+                          1, 11, 0, 0,
+                          0, 10, 4,
+                          1, 11, 5, 0xF7,
+                          1, 11, 0xF7])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60)[2:], [0xE1, 2])
+        self.assertEqual([word(0x70), word(0x78), word(0x7C)], [0x33, 0xE2, 2])
+        self.assertEqual([word(0x88), word(0x8C)], [0xE3, 8])
+        self.assertEqual([word(0x98), word(0x9C)], [0xE4, 7])
+        self.assertEqual([word(0xA0), word(0xA8), word(0xAC)], [0xFFFFFFFF, 0xE7, 6])
+
+    def test_native_state_drive(self):
+        """The state drive driver. A nonzero state word
+        reports busy and answers -1. A nonnegative first
+        open closes on its answer and answers 6; a negative
+        first open followed by a nonnegative loop open
+        closes and answers 0 (the open stub flips its answer
+        cell after the first call). The claim arm, the
+        block-report arm (the open stub raising the state
+        word), result 9, result 0 answering 7, the four
+        attempts on result 2 and the 3-retry into 9 follow,
+        with the claim and report stubs setting the done
+        word as the real machinery would."""
+        a = Asm(BASE)
+
+        def stub_store(name, base, answer_off, store_off, value_off):
+            a.label(name)
+            a.li(T9, DATA)
+            a.lw(T2, base + 12, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, base + 12, T9)
+            a.sw(A0, base, T9); a.sw(A1, base + 4, T9); a.sw(RA, base + 8, T9)
+            a.lw(T2, value_off, T9); a.nop(); a.sw(T2, store_off, T9)
+            a.lw(V0, answer_off, T9); a.jr(RA); a.nop()
+
+        stub_store("report", 0x60, 0xC0, 0x108, 0x158)      # sets the done word
+        self._record_stub(a, "format", 0x70, 0xC4)
+        self._record_stub(a, "copy", 0x80, 0xC8)
+        a.label("open")                                     # records, sequences, maybe sets state
+        a.li(T9, DATA)
+        a.lw(T2, 0x9C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x9C, T9)
+        a.sw(A0, 0x90, T9); a.sw(A1, 0x94, T9); a.sw(RA, 0x98, T9)
+        a.lw(V0, 0xCC, T9); a.nop()
+        a.lw(T3, 0x160, T9); a.nop()
+        a.bne(T2, T3, "open_nf2"); a.nop()
+        a.lw(T3, 0x164, T9); a.nop(); a.sw(T3, 0xCC, T9)    # next answer flip
+        a.label("open_nf2")
+        a.lw(T3, 0x168, T9); a.nop()
+        a.beq(T3, ZERO, "open_done2"); a.nop()
+        a.sw(T3, 0x100, T9)                                 # raise the state word
+        a.label("open_done2")
+        a.jr(RA); a.nop()
+        a.label("step")                                     # records, answers, maybe flips
+        a.li(T9, DATA)
+        a.lw(T2, 0xAC, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0xAC, T9)
+        a.sw(A0, 0xA0, T9); a.sw(A1, 0xA4, T9); a.sw(RA, 0xA8, T9)
+        a.lw(T3, 0x170, T9); a.nop()
+        a.bne(T2, T3, "step_done3"); a.nop()
+        a.lw(T3, 0x174, T9); a.nop(); a.sw(T3, 0x14C, T9)   # next result flip
+        a.label("step_done3")
+        a.lw(V0, 0xD0, T9); a.jr(RA); a.nop()
+        stub_store("claim", 0xB0, 0xD4, 0x108, 0x158)       # sets the done word
+        self._record_stub(a, "close", 0xE0, 0xD8)
+        a.label("sdrive"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x180
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        def case(plants, snaps):
+            nonlocal out
+            for off, v in plants:
+                plant(off, v)
+            a.li(A0, 0x11); a.li(A1, 0x22); a.li(A2, 0x33)
+            a.jal("sdrive"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            for off in snaps:
+                a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+
+        for name, off in (("report", 0x40), ("format", 0x44), ("copy", 0x48),
+                          ("open", 0x4C), ("step", 0x50), ("claim", 0x54), ("close", 0x58)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+        plant(0xD0, 0x51)                                   # the step answer (kept word)
+        plant(0x158, 1)                                     # the done value stubs plant
+        case([(0x100, 3)], [0x60, 0x68])                    # busy
+        case([(0x100, 0), (0x10C, 3), (0xFC, 0), (0xCC, 0x44)], [0xFC])
+        plant(0x164, 0x55)
+        a.lw(T1, 0x9C, S0); a.nop(); a.addiu(T1, T1, 1); a.sw(T1, 0x160, S0)
+        case([(0x100, 0), (0xCC, -1)], [])                  # loop open closes
+        case([(0x100, 0), (0xCC, -1), (0x160, 0), (0x14C, 9)], [0x100, 0x154])
+        case([(0x100, 0), (0x14C, 0)], [])                  # result 0 answers 7
+        case([(0x100, 0), (0x14C, 2)], [])                  # four attempts on 2
+        plant(0x174, 9)
+        a.lw(T1, 0xAC, S0); a.nop(); a.addiu(T1, T1, 2); a.sw(T1, 0x170, S0)
+        case([(0x100, 0), (0x14C, 3)], [])                  # 3 retries into 9
+        case([(0x100, 0), (0x170, 0), (0x168, 5), (0x14C, 9)], [0x100])
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "statedrive",
+            overrides={"sdrive": "harness_etc_state_drive"},
+            roots=["report", "format", "copy", "open", "step", "claim", "close"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x180 + 4 * i) for i in range(14)],
+                         [0xFFFFFFFF, 0xA001, 0xE1,
+                          6, 8,
+                          0,
+                          9, 2, 0x51,
+                          7,
+                          2,
+                          9,
+                          9, 5])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual([word(0x60), word(0x68), word(0x6C)], [0xA002, 0xE2, 6])
+        self.assertEqual(word(0x74), word(0x80))            # the frame buffer both ways
+        self.assertEqual([word(0x9C)], [17])
+        self.assertEqual(got(0xE0), [0x55, 0x330200, 0xE8, 2])
+        self.assertEqual([word(0xA0), word(0xA8), word(0xAC)], [0x51, 0xEA, 18])
+        self.assertEqual([word(0xB0), word(0xB8), word(0xBC)], [0xB001, 0xEB, 4])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""
