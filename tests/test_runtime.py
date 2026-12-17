@@ -2798,6 +2798,193 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x60), [DATA + 0x400, 0x123, 0xE1, 17])
         self.assertEqual(got(0x70), [0xA001, 0xA003, 0xE6, 2])
 
+    def test_native_half_dispatch(self):
+        """The halfword pending dispatcher. The handler
+        stubs record their a0 and write a planted absolute
+        value back to the stat cell, standing in for the
+        register's write-to-acknowledge semantics after the
+        dispatcher's complement write. A zero guard reports
+        and kicks first; bits 1 and 3 dispatch in order; a
+        mask keeping bit 3 out leaves it for the tail
+        counter; a stuck raw intersection counts up and,
+        past 2048, reports and clears both the counter and
+        the stat cell; a ptr_b-masked bit never dispatches
+        and the counter just zeroes."""
+        a = Asm(BASE)
+
+        def handler(name, base, val_off):
+            a.label(name)
+            a.li(T9, DATA)
+            a.sw(A0, base, T9)
+            a.lw(T2, base + 4, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, base + 4, T9)
+            a.lw(T2, val_off, T9); a.nop(); a.sh(T2, 0x150, T9)
+            a.jr(RA); a.nop()
+
+        handler("h1", 0x60, 0x158)
+        handler("h3", 0x70, 0x15C)
+        self._record_stub(a, "kick", 0x80, 0xC0)
+        self._record_stub(a, "report", 0x90, 0xC4)
+        a.label("hdisp"); a.jr(RA); a.nop()                 # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x180
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        def case(guard, mask, stata, statb, counter, report_snap=False):
+            nonlocal out
+            plant(0x100, guard)                             # guard | state halfwords
+            plant(0x130, mask)                              # the block mask
+            plant(0x150, stata)
+            plant(0x154, statb)
+            plant(0x148, counter)
+            a.jal("hdisp"); a.nop()
+            for off in (0x100, 0x150, 0x148):
+                a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+            if report_snap:
+                for off in (0x90, 0x94, 0x98):
+                    a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+
+        for name, off in (("kick", 0x40), ("report", 0x44)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+        plant(0x140, DATA + 0x150)                          # ptr_a -> stat cell
+        plant(0x144, DATA + 0x154)                          # ptr_b -> mask cell
+        plant(0x158, 0x0008)                                # h1 leaves bit 3 pending
+        plant(0x15C, 0x0000)                                # h3 drains it
+        a.li(T1, a.labels["h1"]); a.sw(T1, 0x108, S0)       # handler table
+        a.li(T1, a.labels["h3"]); a.sw(T1, 0x110, S0)
+        case(0, 0xFFFF, 0, 0xFFFF, 7, report_snap=True)     # guard zero: report + kick
+        case(1, 0xFFFF, 0x000A, 0xFFFF, 7)                  # bits 1 and 3 dispatch
+        case(1, 0x0002, 0x000A, 0xFFFF, 5)                  # bit 3 masked out, counts
+        case(1, 0, 0x0004, 0xFFFF, 5)                       # no dispatch, counts
+        case(1, 0, 0x0004, 0xFFFF, 2049)                    # stuck: report and clear
+        case(1, 0xFFFF, 0x0002, 0xFFFD, 3)                  # ptr_b masks the bit
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "halfdispatch",
+            overrides={"hdisp": "harness_etc_half_dispatch"},
+            roots=["h1", "h3", "kick", "report"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x180 + 4 * i) for i in range(21)],
+                         [0, 0, 0, 0xA001, 0, 0xE3,
+                          1, 0, 0,
+                          1, 8, 6,
+                          1, 4, 6,
+                          1, 0, 0,
+                          1, 2, 0])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual([word(0x60), word(0x64)], [0xA, 2])
+        self.assertEqual([word(0x70), word(0x74)], [0xA, 1])
+        self.assertEqual([word(0x88), word(0x8C)], [0xE2, 7])
+        self.assertEqual(got(0x90), [0xA002, 4, 0xE4, 2])
+
+    def test_native_state_claim(self):
+        """The state claim driver. A nonzero state word
+        reports busy and answers -1; a nonzero open answer
+        answers 0 with the mask bit for the old field set.
+        The claim arm plants 2, clears the next words and
+        keeps the code; the claim and report stubs set the
+        done word (as the real machinery would) so the
+        open-coded sync copies the result word and clears
+        it. Results 7 and 9 answer, 0 answers as 5, a steady
+        2 retries four attempts, and a 3 retries at once
+        (the step stub flips the result to 7 after the first
+        pass). The both-words-zero sync skip needs a callee
+        to zero the state word mid-drive and is not
+        exercised."""
+        a = Asm(BASE)
+
+        def stub_store(name, base, answer_off, store_off, value_off):
+            a.label(name)
+            a.li(T9, DATA)
+            a.lw(T2, base + 12, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, base + 12, T9)
+            a.sw(A0, base, T9); a.sw(A1, base + 4, T9); a.sw(RA, base + 8, T9)
+            a.lw(T2, value_off, T9); a.nop(); a.sw(T2, store_off, T9)
+            a.lw(V0, answer_off, T9); a.jr(RA); a.nop()
+
+        stub_store("report", 0x60, 0xC0, 0x108, 0x158)      # sets the done word
+        self._record_stub(a, "format", 0x70, 0xC4)
+        self._record_stub(a, "copy", 0x80, 0xC8)
+        a.label("open")                                     # records, answers, maybe sets state
+        a.li(T9, DATA)
+        a.lw(T2, 0x9C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x9C, T9)
+        a.sw(A0, 0x90, T9); a.sw(A1, 0x94, T9); a.sw(RA, 0x98, T9)
+        a.lw(T2, 0x15C, T9); a.nop()
+        a.beq(T2, ZERO, "open_done"); a.nop()
+        a.sw(T2, 0x100, T9)
+        a.label("open_done")
+        a.lw(V0, 0xCC, T9); a.jr(RA); a.nop()
+        a.label("step")                                     # records, answers, maybe flips
+        a.li(T9, DATA)
+        a.lw(T2, 0xAC, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0xAC, T9)
+        a.sw(A0, 0xA0, T9); a.sw(A1, 0xA4, T9); a.sw(RA, 0xA8, T9)
+        a.lw(T3, 0x160, T9); a.nop()
+        a.bne(T2, T3, "step_done2"); a.nop()
+        a.lw(T3, 0x164, T9); a.nop(); a.sw(T3, 0x14C, T9)
+        a.label("step_done2")
+        a.lw(V0, 0xD0, T9); a.jr(RA); a.nop()
+        stub_store("claim", 0xB0, 0xD4, 0x108, 0x158)       # sets the done word
+        a.label("sclaim"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x180
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        def case(plants, snaps):
+            nonlocal out
+            for off, v in plants:
+                plant(off, v)
+            a.li(A0, 0x11); a.li(A1, 0x22)
+            a.jal("sclaim"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            for off in snaps:
+                a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+
+        for name, off in (("report", 0x40), ("format", 0x44), ("copy", 0x48),
+                          ("open", 0x4C), ("step", 0x50), ("claim", 0x54)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+        plant(0xD0, 0x51)                                   # the step answer (kept word)
+        plant(0x158, 1)                                     # the done value stubs plant
+        case([(0x100, 3)], [0x60, 0x68])                    # busy
+        case([(0x100, 0), (0x10C, 3), (0xFC, 0), (0xCC, 9), (0x15C, 0)], [0xFC, 0x10C])
+        case([(0x100, 0), (0x104, 0xEE), (0x108, 0xEE), (0x10C, 3), (0xFC, 0),
+              (0xCC, 0), (0x14C, 7)], [0x100, 0x104, 0x108, 0x10C, 0x154, 0xFC])
+        case([(0x100, 0), (0x108, 1), (0x15C, 5), (0x14C, 9)], [0x100, 0x108])
+        case([(0x100, 0), (0x15C, 0), (0x14C, 0)], [0x100])  # result 0 as 5
+        case([(0x100, 0), (0x14C, 2)], [])                  # four attempts on 2
+        plant(0x164, 7)
+        a.lw(T1, 0xAC, S0); a.nop(); a.addiu(T1, T1, 2); a.sw(T1, 0x160, S0)
+        case([(0x100, 0), (0x14C, 3)], [])                  # 3 retries into 7
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "stateclaim",
+            overrides={"sclaim": "harness_etc_state_claim"},
+            roots=["report", "format", "copy", "open", "step", "claim"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x180 + 4 * i) for i in range(20)],
+                         [0xFFFFFFFF, 0xA001, 0xE1,
+                          0, 8, 3,
+                          7, 2, 0, 0, 0x11, 0x51, 8,
+                          9, 5, 0,
+                          5, 2,
+                          2,
+                          7])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual([word(0x60), word(0x68), word(0x6C)], [0xA002, 0xE2, 6])
+        self.assertEqual([word(0x70), word(0x78), word(0x7C)], [0x11, 0xE3, 6])
+        self.assertEqual(word(0x74), word(0x80))            # the frame buffer both ways
+        self.assertEqual(got(0x80)[1:], [0x22, 0xE4, 6])
+        self.assertEqual([word(0x98), word(0x9C)], [0xE5, 10])
+        self.assertEqual(got(0xA0), [0x51, 0x22, 0xE7, 18])
+        self.assertEqual([word(0xB0), word(0xB8), word(0xBC)], [0xB001, 0xE8, 4])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

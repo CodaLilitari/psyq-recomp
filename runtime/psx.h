@@ -885,6 +885,69 @@ typedef struct psx_libetc_datawrite_layout {
  * texts). */
 void psx_libetc_data_write(psx_cpu *c, uint32_t pc, const psx_libetc_datawrite_layout *layout);
 
+/* A handler block (guard halfword at +0, state halfword
+ * at +2, eleven handler words at +4, mask halfword at
+ * +0x30), two halfword pointer words, a stuck counter
+ * word, the handler return address, and two callees with
+ * their return addresses and two report texts. */
+typedef struct psx_libetc_halfdispatch_layout {
+    uint32_t block, ptr_a, ptr_b, counter, handler_ret,
+        kick_fn, kick_ret_entry, kick_ret_tail,
+        report_fn, report_ret_entry, report_ret_stuck,
+        text_entry, text_stuck;
+} psx_libetc_halfdispatch_layout;
+
+/* Dispatch the set bits of (halfword behind ptr_a) &
+ * (halfword behind ptr_b) & (mask halfword at block+0x30)
+ * over the eleven handler words at block+4. While the
+ * guard halfword at block reads zero, first report the
+ * entry text with the ptr_a halfword and run the kick
+ * callee. The halfword at block+2 is set to 1 for the
+ * call; per set bit, in order, the complement of the bit
+ * is written behind ptr_a and the handler runs when
+ * nonzero, rescanning while the intersection still reads
+ * nonzero. At the end, a still-nonzero raw intersection
+ * (without the mask) counts the counter word up, and
+ * once the old count reads 2049 or above it reports the
+ * stuck text with both halfwords, zeroes the counter and
+ * clears the halfword behind ptr_a; a clean intersection
+ * just zeroes the counter. The block+2 halfword is
+ * cleared and the kick callee runs last. */
+void psx_libetc_half_dispatch(psx_cpu *c, uint32_t pc, const psx_libetc_halfdispatch_layout *layout);
+
+/* A state block, a claim name, six callees with their
+ * return addresses (the step callee has two), and two
+ * report texts. Words at state-4 (mask), state+0x4c
+ * (result) and state+0x54 (kept) belong to the block. */
+typedef struct psx_libetc_stateclaim_layout {
+    uint32_t state, name,
+        report_fn, report_ret_busy, report_ret_block,
+        format_fn, format_ret, copy_fn, copy_ret,
+        open_fn, open_ret,
+        step_fn, step_ret_first, step_ret_again,
+        claim_fn, claim_ret,
+        text_busy, text_block;
+} psx_libetc_stateclaim_layout;
+
+/* Claim the state block for code a0. While the word at
+ * state reads nonzero, report the busy text and answer
+ * -1. Else format a0 in a frame buffer, copy it to a1,
+ * set bit (word at state+0xc) in the mask word at
+ * state-4, and attempt: run the open callee on the
+ * buffer — a nonzero answer answers 0. Else run the step
+ * callee on 0, keeping its answer at state+0x54; while
+ * the state word reads above 0, report the block text,
+ * and while it reads at or below 0, plant 2 there, clear
+ * the next two words, keep a0 at state+0xc and claim
+ * under the name. Then wait out the done word at state+8
+ * (skipped when both it and the state word read zero),
+ * take the result word at state+0x4c and clear the done
+ * word, run the step callee on the kept word, and read
+ * the result: 3 retries the attempt at once, 2 retries
+ * while a counter stays below 4, anything else is the
+ * answer with 0 answered as 5. */
+void psx_libetc_state_claim(psx_cpu *c, uint32_t pc, const psx_libetc_stateclaim_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
