@@ -683,6 +683,31 @@ void harness_cd_volume_tail(psx_cpu *c) {
         0x80100100u, 0x80100104u, 0x80100108u, 0x8010010Cu, 0x80100110u};
     psx_libcd_volume_tail(c, 0, &layout);
 }
+void harness_etc_state_reset(psx_cpu *c) {
+    psx_libetc_reset_layout layout;
+    layout.first_fn = psx_lw(c, 0x80100040u, 0);
+    layout.first_ret = 0xE1u;
+    layout.second_fn = psx_lw(c, 0x80100044u, 0);
+    layout.second_ret = 0xE2u;
+    layout.once_fn = psx_lw(c, 0x80100048u, 0);
+    layout.once_ret = 0xE3u;
+    layout.base = 0x80100080u;
+    layout.keep_word = 0x801001E0u;
+    layout.call_fn = psx_lw(c, 0x8010004Cu, 0);
+    layout.call_ret = 0xE4u;
+    psx_libetc_state_reset(c, 0, &layout);
+}
+void harness_cd_double_read(psx_cpu *c) {
+    psx_libcd_dread_layout layout;
+    layout.read_fn = psx_lw(c, 0x80100040u, 0);
+    layout.read_ret1 = 0xE1u;
+    layout.read_ret2 = 0xE3u;
+    layout.wait_fn = psx_lw(c, 0x80100044u, 0);
+    layout.wait_ret1 = 0xE2u;
+    layout.wait_ret2 = 0xE4u;
+    layout.dest = 0x80100140u;
+    psx_libcd_double_read(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

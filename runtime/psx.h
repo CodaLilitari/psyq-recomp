@@ -636,6 +636,22 @@ typedef struct psx_libetc_retry_layout {
  * from D answers 0, fifteen failures answer 1. */
 void psx_libetc_buffer_retry(psx_cpu *c, uint32_t pc, const psx_libetc_retry_layout *layout);
 
+/* Three callees and a finisher with their return addresses,
+ * a state base and a kept word. */
+typedef struct psx_libetc_reset_layout {
+    uint32_t first_fn, first_ret, second_fn, second_ret, once_fn, once_ret,
+        base, keep_word, call_fn, call_ret;
+} psx_libetc_reset_layout;
+
+/* Run the first callee, the second on the kept a0; with a0
+ * at zero fill the 24 halfwords ending at base+0xe2 with
+ * 0xc000; run the once callee; zero the words at base+0x8c
+ * and +0x90 and the block at +0x9c (word, two halfwords, two
+ * words), plant the kept word's value at +0x94, run the
+ * finisher on (0xd1, that value, 0), and zero nine more
+ * words across the base. The answer is the finisher's. */
+void psx_libetc_state_reset(psx_cpu *c, uint32_t pc, const psx_libetc_reset_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
@@ -1335,6 +1351,19 @@ typedef struct psx_libcd_voltail_layout {
  * send the four stack bytes 0x80, 0, 0x80, 0 to the CD
  * ports under indices 2 and 3 and 0x20 last; answer 0. */
 void psx_libcd_volume_tail(psx_cpu *c, uint32_t pc, const psx_libcd_voltail_layout *layout);
+
+/* A read callee and a wait callee, each with two return
+ * addresses, and a copy destination. */
+typedef struct psx_libcd_dread_layout {
+    uint32_t read_fn, read_ret1, read_ret2, wait_fn, wait_ret1, wait_ret2, dest;
+} psx_libcd_dread_layout;
+
+/* Read into a 0x800 stack buffer and wait; on any failure
+ * answer 0. Read again at the buffer word +0x18 and wait;
+ * then copy the buffer's fifteen words at +0x20 to the
+ * destination, zero the words at dest+0x20 and +0x24 and
+ * answer the destination. */
+void psx_libcd_double_read(psx_cpu *c, uint32_t pc, const psx_libcd_dread_layout *layout);
 
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {

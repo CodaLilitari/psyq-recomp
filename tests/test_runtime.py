@@ -1961,6 +1961,72 @@ class Runtime(unittest.TestCase):
         self.assertEqual([half(0x1EA), half(0x1F0), half(0x1F2)], [0xC001, 0x3FFF, 0x3FFF])
         self.assertEqual(word(0x160), 0x80200003)           # the port bytes in order
 
+    def test_native_state_reset_and_double_read(self):
+        """The state reset and the double read. The reset's
+        fill runs only on a zero argument; its zeroed words
+        and kept word land across the base either way. The
+        double read answers 0 on each failure step and the
+        destination after the copy, its two tail words
+        zeroed over their sentinels."""
+        a = Asm(BASE)
+        self._record_stub(a, "sA", 0x60, 0x1D0)
+        self._record_stub(a, "sB", 0x74, 0x1D4)
+        self._record_stub(a, "sC", 0x88, 0x1D8)
+        self._record_stub(a, "fin", 0x9C, 0x1DC)
+        a.label("reset"); a.jr(RA); a.nop()                 # natives (tests/harness.c)
+        a.label("dread"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x190
+        for name, off in (("sA", 0x40), ("sB", 0x44), ("sC", 0x48), ("fin", 0x4C)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+        a.li(T1, 0x12345678); a.sw(T1, 0x1E0, S0)           # the kept word
+        a.li(T1, 0x99); a.sw(T1, 0x1DC, S0)                 # the finisher's answer
+        for off in (0xB4, 0x104, 0x108, 0x10C, 0x110, 0x114, 0x124, 0x128,
+                    0x164, 0x178, 0x17C, 0x180):
+            a.li(T1, 0xEEEEEEEE); a.sw(T1, off, S0)         # sentinels over the base
+        a.li(T1, 0x7777); a.sh(T1, 0x162, S0)               # the fill's top halfword
+        a.li(A0, 5); a.jal("reset"); a.nop()                # nonzero: no fill
+        a.sw(V0, out, S0); out += 4
+        a.lhu(T1, 0x162, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(A0, 0); a.jal("reset"); a.nop()                # zero: fill runs
+        a.sw(V0, out, S0); out += 4
+        a.lhu(T1, 0x162, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(T1, a.labels["sA"]); a.sw(T1, 0x40, S0)        # read stub
+        a.li(T1, a.labels["sB"]); a.sw(T1, 0x44, S0)        # wait stub
+        a.li(T1, 0xEE); a.sw(T1, 0x160, S0); a.sw(T1, 0x164, S0)
+        a.sw(ZERO, 0x1D0, S0)                               # read fails
+        a.jal("dread"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 1); a.sw(T1, 0x1D0, S0)
+        a.li(T1, 5); a.sw(T1, 0x1D4, S0)                    # wait fails
+        a.jal("dread"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x1D4, S0)                               # both pass
+        a.jal("dread"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "resetdread",
+            overrides={"reset": "harness_etc_state_reset", "dread": "harness_cd_double_read"},
+            roots=["sA", "sB", "sC", "fin"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        half = lambda o: int.from_bytes(ram[o:o + 2], "little")  # noqa: E731
+        self.assertEqual([word(0x190), word(0x194), word(0x198)],
+                         [0x99, 0x7777, 0x99])
+        self.assertEqual([half(0x134), word(0x19C)], [0xC000, 0xC000])
+        self.assertEqual([word(o) for o in (0xB4, 0x104, 0x108, 0x10C, 0x110, 0x124, 0x128,
+                                            0x164, 0x178, 0x17C, 0x180)], [0] * 11)
+        self.assertEqual(word(0x114), 0x12345678)           # the kept word planted
+        self.assertEqual([word(0x1A0 + 4 * i) for i in range(3)], [0, 0, DATA + 0x140])
+        self.assertEqual([word(0x160), word(0x164)], [0, 0])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x9C), [0xD1, 0x12345678, 0xE4, 2])
+        self.assertEqual(got(0x60)[2:], [0xE3, 6])          # resets + reads
+        self.assertEqual(got(0x74)[2:], [0xE4, 5])          # resets + waits
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

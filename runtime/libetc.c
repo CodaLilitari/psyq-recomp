@@ -1665,6 +1665,63 @@ void psx_libetc_buffer_retry(psx_cpu *c, uint32_t pc, const psx_libetc_retry_lay
     c->r[29] = sp + 0xA0u;
 }
 
+void psx_libetc_state_reset(psx_cpu *c, uint32_t pc, const psx_libetc_reset_layout *l) {
+    c->cycles += 7;
+    uint32_t sp = c->r[29] - 0x18u;
+    c->r[29] = sp;
+    psx_sw(c, sp + 0x10u, c->r[16], pc);
+    psx_sw(c, sp + 0x14u, c->r[31], pc);
+    uint32_t arg = c->r[4];
+    c->r[16] = arg;
+    c->r[31] = l->first_ret;
+    psx_call(c, l->first_fn, pc);
+    c->cycles += 2;
+    c->r[31] = l->second_ret;
+    c->r[4] = arg;
+    psx_call(c, l->second_fn, pc);
+    c->cycles += 2;
+    uint32_t base = l->base;
+    if (arg == 0) {
+        c->cycles += 3;
+        for (uint32_t i = 0; i < 24u; i++) {
+            c->cycles += 5;
+            psx_sh(c, base + 0xE2u - i * 2u, 0xC000u, pc);
+            if (i + 1u < 24u) PSX_LOOP(c, pc + 0x38u);
+        }
+    }
+    c->cycles += 2;
+    c->r[31] = l->once_ret;
+    psx_call(c, l->once_fn, pc);
+    c->cycles += 30;
+    uint32_t keep = psx_lw(c, l->keep_word, pc);
+    psx_sw(c, base + 0x8Cu, 0, pc);
+    psx_sw(c, base + 0x90u, 0, pc);
+    psx_sw(c, base + 0x9Cu, 0, pc);
+    psx_sh(c, base + 0xA0u, 0, pc);
+    psx_sh(c, base + 0xA2u, 0, pc);
+    psx_sw(c, base + 0xA4u, 0, pc);
+    psx_sw(c, base + 0xA8u, 0, pc);
+    psx_sw(c, base + 0x94u, keep, pc);
+    c->r[4] = 0xD1u;
+    c->r[5] = keep;
+    c->r[6] = 0;
+    c->r[31] = l->call_ret;
+    psx_call(c, l->call_fn, pc);
+    c->cycles += 39;
+    psx_sw(c, base + 0xF8u, 0, pc);
+    psx_sw(c, base + 0xFCu, 0, pc);
+    psx_sw(c, base + 0x100u, 0, pc);
+    psx_sw(c, base + 0x88u, 0, pc);
+    psx_sw(c, base + 0x34u, 0, pc);
+    psx_sw(c, base + 0x84u, 0, pc);
+    psx_sw(c, base + 0xB0u, 0, pc);
+    psx_sw(c, base + 0xACu, 0, pc);
+    psx_sw(c, base + 0xE4u, 0, pc);
+    c->r[31] = psx_lw(c, sp + 0x14u, pc);
+    c->r[16] = psx_lw(c, sp + 0x10u, pc);
+    c->r[29] = sp + 0x18u;
+}
+
 void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *l) {
     c->cycles += 4;
     uint32_t sp = call_frame_open(c, pc);
