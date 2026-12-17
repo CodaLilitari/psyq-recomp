@@ -1781,6 +1781,19 @@ void harness_cd_direct_stream_stop(psx_cpu *c) { psx_libcd_direct_stream_stop(c,
 void harness_cd_direct_st_get_next(psx_cpu *c) { psx_libcd_direct_st_get_next(c, 0); }
 void harness_cd_direct_st_free_ring(psx_cpu *c) { psx_libcd_direct_st_free_ring(c, 0); }
 
+/* ---- native libmcrd test wrappers --------------------------------------------------------------- */
+void harness_mcrd_init(psx_cpu *c) { psx_libmcrd_init(c, 0); }
+void harness_mcrd_end(psx_cpu *c) { psx_libmcrd_end(c, 0); }
+void harness_mcrd_start(psx_cpu *c) { psx_libmcrd_start(c, 0); }
+void harness_mcrd_stop(psx_cpu *c) { psx_libmcrd_stop(c, 0); }
+void harness_mcrd_exist(psx_cpu *c) { psx_libmcrd_exist(c, 0); }
+void harness_mcrd_accept(psx_cpu *c) { psx_libmcrd_accept(c, 0); }
+void harness_mcrd_read_file(psx_cpu *c) { psx_libmcrd_read_file(c, 0); }
+void harness_mcrd_write_file(psx_cpu *c) { psx_libmcrd_write_file(c, 0); }
+void harness_mcrd_sync(psx_cpu *c) { psx_libmcrd_sync(c, 0); }
+void harness_mcrd_create_file(psx_cpu *c) { psx_libmcrd_create_file(c, 0); }
+void harness_mcrd_format(psx_cpu *c) { psx_libmcrd_format(c, 0); }
+
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {

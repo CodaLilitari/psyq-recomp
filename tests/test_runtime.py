@@ -8797,6 +8797,98 @@ class Runtime(unittest.TestCase):
         pcm = sound_path.read_bytes()
         self.assertTrue(any(b != 0 for b in pcm), "expected non-zero XA audio mixed by SPU")
 
+    def test_native_libmcrd_over_card_with_sio0_disabled(self):
+        """Native libmcrd creates, writes, reads, and formats saves directly over card.c with SIO0 disabled."""
+        card_path = self.tmp / "mcrd_test.mcd"
+        if card_path.exists():
+            card_path.unlink()
+
+        a = Asm(BASE)
+        stubs = ("mc_init", "mc_start", "mc_stop", "mc_end", "mc_exist", "mc_accept",
+                 "mc_create", "mc_write", "mc_read", "mc_sync", "mc_format")
+        for s in stubs:
+            a.label(s); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        # Save name "BASLUS-00824\0" at DATA+0x00, write payload at DATA+0x100
+        for i, b in enumerate(b"BASLUS-00824\x00"):
+            a.li(T0, b); a.sb(T0, i, S0)
+        for i, b in enumerate(b"MKSF_SAVE_DATA_OK!"):
+            a.li(T0, b); a.sb(T0, 0x100 + i, S0)
+
+        a.li(A0, 1); a.jal("mc_init"); a.nop()
+        a.jal("mc_start"); a.nop()
+        # 1) Sync when idle -> -1 (stored at DATA+0x40)
+        a.li(A0, 1); a.addiu(A1, S0, 0x20); a.addiu(A2, S0, 0x24)
+        a.jal("mc_sync"); a.nop(); a.sw(V0, 0x40, S0)
+        # 2) Exist(0x10) empty slot 2 -> sync cmds=1, rslt=1
+        a.li(A0, 0x10); a.jal("mc_exist"); a.nop()
+        a.li(A0, 0); a.addiu(A1, S0, 0x20); a.addiu(A2, S0, 0x24)
+        a.jal("mc_sync"); a.nop(); a.lw(T0, 0x24, S0); a.nop(); a.sw(T0, 0x44, S0)
+        # 3) Exist(0x00) slot 1 -> sync rslt=3 (NewCard); Accept(0x00) -> sync rslt=0 (None)
+        a.li(A0, 0); a.jal("mc_exist"); a.nop()
+        a.li(A0, 0); a.addiu(A1, S0, 0x20); a.addiu(A2, S0, 0x24)
+        a.jal("mc_sync"); a.nop(); a.lw(T0, 0x24, S0); a.nop(); a.sw(T0, 0x48, S0)
+        a.li(A0, 0); a.jal("mc_accept"); a.nop()
+        a.li(A0, 0); a.addiu(A1, S0, 0x20); a.addiu(A2, S0, 0x24)
+        a.jal("mc_sync"); a.nop(); a.lw(T0, 0x24, S0); a.nop(); a.sw(T0, 0x4C, S0)
+        # 4) CreateFile(0, name, 1) -> 0; duplicate CreateFile -> 6 (AlreadyExist)
+        a.li(A0, 0); a.addu(A1, S0, ZERO); a.li(A2, 1)
+        a.jal("mc_create"); a.nop(); a.sw(V0, 0x50, S0)
+        a.li(A0, 0); a.addu(A1, S0, ZERO); a.li(A2, 1)
+        a.jal("mc_create"); a.nop(); a.sw(V0, 0x54, S0)
+        # 5) WriteFile(0, name, DATA+0x100, 0, 32) + Sync -> rslt=0
+        a.li(A0, 0); a.addu(A1, S0, ZERO); a.addiu(A2, S0, 0x100); a.li(A3, 0)
+        a.li(T0, 32); a.sw(T0, 16, SP); a.jal("mc_write"); a.nop()
+        a.li(A0, 0); a.addiu(A1, S0, 0x20); a.addiu(A2, S0, 0x24)
+        a.jal("mc_sync"); a.nop(); a.lw(T0, 0x24, S0); a.nop(); a.sw(T0, 0x58, S0)
+        # 6) ReadFile(0, name, DATA+0x140, 0, 32) + Sync -> rslt=0
+        a.li(A0, 0); a.addu(A1, S0, ZERO); a.addiu(A2, S0, 0x140); a.li(A3, 0)
+        a.li(T0, 32); a.sw(T0, 16, SP); a.jal("mc_read"); a.nop()
+        a.li(A0, 0); a.addiu(A1, S0, 0x20); a.addiu(A2, S0, 0x24)
+        a.jal("mc_sync"); a.nop(); a.lw(T0, 0x24, S0); a.nop(); a.sw(T0, 0x5C, S0)
+        # 7) Format(0) -> 0, then ReadFile -> rslt=5 (FileNotExist)
+        a.li(A0, 0); a.jal("mc_format"); a.nop(); a.sw(V0, 0x60, S0)
+        a.li(A0, 0); a.addu(A1, S0, ZERO); a.addiu(A2, S0, 0x180); a.li(A3, 0)
+        a.li(T0, 32); a.sw(T0, 16, SP); a.jal("mc_read"); a.nop()
+        a.li(A0, 0); a.addiu(A1, S0, 0x20); a.addiu(A2, S0, 0x24)
+        a.jal("mc_sync"); a.nop(); a.lw(T0, 0x24, S0); a.nop(); a.sw(T0, 0x64, S0)
+        a.jal("mc_stop"); a.nop()
+        a.jal("mc_end"); a.nop()
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+
+        overrides = {
+            "mc_init": "harness_mcrd_init",
+            "mc_start": "harness_mcrd_start",
+            "mc_stop": "harness_mcrd_stop",
+            "mc_end": "harness_mcrd_end",
+            "mc_exist": "harness_mcrd_exist",
+            "mc_accept": "harness_mcrd_accept",
+            "mc_create": "harness_mcrd_create_file",
+            "mc_write": "harness_mcrd_write_file",
+            "mc_read": "harness_mcrd_read_file",
+            "mc_sync": "harness_mcrd_sync",
+            "mc_format": "harness_mcrd_format",
+        }
+        stop, _, ram = self.run_program(
+            a, "main", "native-libmcrd", overrides=overrides,
+            env={"HARNESS_CARD": str(card_path), "HARNESS_DISABLE_DEVICE": "sio0"},
+        )
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0x40), 0xFFFFFFFF)  # idle sync == -1
+        self.assertEqual(word(0x44), 1)           # slot 2 not present
+        self.assertEqual(word(0x48), 3)           # slot 1 new card
+        self.assertEqual(word(0x4C), 0)           # slot 1 accepted
+        self.assertEqual(word(0x50), 0)           # create ok
+        self.assertEqual(word(0x54), 6)           # duplicate create -> AlreadyExist
+        self.assertEqual(word(0x58), 0)           # write ok
+        self.assertEqual(word(0x5C), 0)           # read ok
+        self.assertEqual(ram[0x140:0x140 + 18], b"MKSF_SAVE_DATA_OK!")
+        self.assertEqual(word(0x60), 0)           # format ok
+        self.assertEqual(word(0x64), 5)           # read after format -> FileNotExist
+
 
 if __name__ == "__main__":
     unittest.main()

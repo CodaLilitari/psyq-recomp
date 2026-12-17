@@ -199,6 +199,7 @@ void psx_devices_reset(void) {
     psx_sio0_reset();
     psx_libpad_reset();
     psx_libcd_direct_reset();
+    psx_libmcrd_reset();
 }
 
 static const io_register *find_register(uint32_t physical) {

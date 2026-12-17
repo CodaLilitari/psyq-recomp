@@ -168,6 +168,7 @@ int psx_card_rename(unsigned slot, const char *from, const char *to);
 uint32_t psx_card_file_read(unsigned slot, const psx_card_entry *file, uint32_t pos, uint8_t *dst, uint32_t length);
 uint32_t psx_card_file_write(unsigned slot, const psx_card_entry *file, uint32_t pos, const uint8_t *src, uint32_t length);
 void psx_card_report(FILE *out);
+void psx_libmcrd_reset(void);
 
 /* ---- the BIOS's exception handling ---------------------------------------------------------- */
 void psx_bios_interrupt(psx_cpu *c, uint32_t pc);      /* an interrupt, as the BIOS handles it */

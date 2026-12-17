@@ -2754,6 +2754,20 @@ void psx_libcd_direct_st_get_next(psx_cpu *c, uint32_t pc);
 void psx_libcd_direct_st_free_ring(psx_cpu *c, uint32_t pc);
 void psx_libcd_direct_st_cd_interrupt(psx_cpu *c, uint32_t pc);
 
+/* ---- native libmcrd replacement (runtime/libmcrd.c; direct over card.c) ------------------------ */
+void psx_libmcrd_init(psx_cpu *c, uint32_t pc);
+void psx_libmcrd_end(psx_cpu *c, uint32_t pc);
+void psx_libmcrd_start(psx_cpu *c, uint32_t pc);
+void psx_libmcrd_stop(psx_cpu *c, uint32_t pc);
+void psx_libmcrd_exist(psx_cpu *c, uint32_t pc);
+void psx_libmcrd_accept(psx_cpu *c, uint32_t pc);
+void psx_libmcrd_read_file(psx_cpu *c, uint32_t pc);
+void psx_libmcrd_write_file(psx_cpu *c, uint32_t pc);
+void psx_libmcrd_sync(psx_cpu *c, uint32_t pc);
+void psx_libmcrd_create_file(psx_cpu *c, uint32_t pc);
+void psx_libmcrd_format(psx_cpu *c, uint32_t pc);
+void psx_libmcrd_delete_file(psx_cpu *c, uint32_t pc);
+
 /* At every backward branch: run what is due (device events, interrupts, the wait detectors). */
 #define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY((c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
 
