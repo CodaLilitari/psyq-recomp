@@ -758,6 +758,59 @@ class Runtime(unittest.TestCase):
         self.assertEqual([word(0x160 + 4 * i) for i in range(4)], [0, 0, 0, 0])
         self.assertEqual([word(o) for o in (0x180, 0x1A0, 0x1C0, 0x1E0)], [9, 0, 0, 9])
 
+    def test_native_tail_abs_and_install_set(self):
+        """The loaded tail call, the signed-angle wrapper and the
+        set-style install. The tail call hands the callee the
+        caller's own return address with v0 preloaded; the
+        wrapper folds a0 to its 12-bit magnitude and negates the
+        answer for a negative angle."""
+        a = Asm(BASE)
+        a.label("vrec")                                     # records v0 and ra
+        a.li(T9, DATA); a.sw(V0, 0x70, T9); a.sw(RA, 0x74, T9)
+        a.li(V0, 0x99); a.jr(RA); a.nop()
+        self._record_stub(a, "sA", 0x80, 0x5C)
+        self._record_stub(a, "sB", 0x90, 0x60)
+        a.label("tail"); a.jr(RA); a.nop()                  # natives (tests/harness.c)
+        a.label("abs12"); a.jr(RA); a.nop()
+        a.label("installset"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        a.li(T1, a.labels["vrec"]); a.sw(T1, 0x50, S0)
+        a.li(T1, 0xBEEF); a.sw(T1, 0x78, S0)
+        a.jal("tail"); a.nop(); a.label("aftertail")
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, a.labels["sA"]); a.sw(T1, 0x50, S0)
+        a.li(T1, 7); a.sw(T1, 0x5C, S0)                     # the angle stub's answer
+        for angle in (0x1234, -0x1234, 5):
+            a.li(A0, angle); a.jal("abs12"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            a.lw(T1, 0x80, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(T1, a.labels["sB"]); a.sw(T1, 0x54, S0)
+        a.li(T1, DATA + 0x154); a.sw(T1, 0x150, S0)
+        a.li(T1, 3); a.sw(T1, 0x154, S0)
+        a.li(T1, 9); a.sw(T1, 0x15C, S0)
+        a.jal("installset"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "tailabs",
+            overrides={"tail": "harness_etc_tail_call_loaded",
+                       "abs12": "harness_etc_call_abs12",
+                       "installset": "harness_cd_install_set"},
+            roots=["vrec", "sA", "sB"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        got = lambda base: [word(base + 4 * i) for i in range(4)]  # noqa: E731
+        # the tail callee saw the preloaded v0 and main's own return address
+        self.assertEqual((word(0x70), word(0x74), word(0x100)), (0xBEEF, a.labels["aftertail"], 0x99))
+        rows = [(word(0x104 + 8 * i), word(0x108 + 8 * i)) for i in range(3)]
+        self.assertEqual(rows, [(7, 0x234), (0xFFFFFFF9, 0x234), (7, 5)])
+        # install: A cleared (DATA+0x160, 8) last, B registered (0, 0x4321)
+        self.assertEqual(got(0x80), [DATA + 0x160, 8, 0xF1, 4])
+        self.assertEqual(got(0x90), [0, 0x4321, 0xF2, 1])
+        self.assertEqual((word(0x11C), word(0x154), word(0x15C)), (0x8765, 0x100, 0))
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

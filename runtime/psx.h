@@ -262,6 +262,20 @@ void psx_libetc_call_arg2_bool(psx_cpu *c, uint32_t pc, const psx_libetc_call_la
 /* Zero layout.word and layout.word2 first, then run the callee
  * with the arguments unchanged. */
 void psx_libetc_call_zero_pair(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
+/* No frame: v0 takes the word at layout.word, then a tail call
+ * to layout.callee (ra stays the caller's). */
+void psx_libetc_tail_call_loaded(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
+
+/* One callee with two call sites, for the signed-angle wrapper. */
+typedef struct psx_libetc_abs_layout {
+    uint32_t callee;
+    uint32_t ret_pos;
+    uint32_t ret_neg;
+} psx_libetc_abs_layout;
+
+/* Run the callee on a0's magnitude to 12 bits; a negative a0
+ * negates the callee's answer. */
+void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *layout);
 
 /* Table calls: the callee is the word at table + entry_off, where
  * table is itself the word at table_word. The frame matches the
@@ -789,6 +803,18 @@ typedef struct psx_libcd_light_layout {
 } psx_libcd_light_layout;
 
 void psx_libcd_init_light(psx_cpu *c, uint32_t pc, const psx_libcd_light_layout *layout);
+
+/* A sibling install: set set_value through set_ptr_word's
+ * address, zero zero_word, clear count words at an address
+ * through clear_fn, then reg_fn(index, handler); the answer is
+ * a fixed word. */
+typedef struct psx_libcd_install_set_layout {
+    uint32_t set_ptr_word, set_value, zero_word;
+    uint32_t clear_fn, clear_addr, clear_count, ret1;
+    uint32_t reg_fn, index, handler, ret2, answer;
+} psx_libcd_install_set_layout;
+
+void psx_libcd_install_set(psx_cpu *c, uint32_t pc, const psx_libcd_install_set_layout *layout);
 
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {

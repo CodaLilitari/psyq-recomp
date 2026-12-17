@@ -470,3 +470,31 @@ void psx_libetc_call3_clear(psx_cpu *c, uint32_t pc, const psx_libetc_call3_layo
     psx_sw(c, l->word, 0, pc);
     call_frame_close(c, pc, sp);
 }
+
+void psx_libetc_tail_call_loaded(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *l) {
+    c->cycles += 6;
+    c->r[2] = psx_lw(c, l->word, pc);
+    psx_call(c, l->callee, pc);
+}
+
+void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *l) {
+    c->cycles += 4;
+    uint32_t sp = call_frame_open(c, pc);
+    int negative = (int32_t)c->r[4] < 0;
+    if (!negative) {
+        c->cycles += 2;
+        c->r[31] = l->ret_pos;
+        c->r[4] &= 0x0FFFu;
+        psx_call(c, l->callee, pc);
+        c->cycles += 2;
+    } else {
+        c->cycles += 3;
+        c->r[4] = (0u - c->r[4]) & 0x0FFFu;
+        c->r[31] = l->ret_neg;
+        psx_call(c, l->callee, pc);
+        c->cycles += 1;
+        c->r[2] = 0u - c->r[2];
+    }
+    c->cycles += 8;
+    call_frame_close(c, pc, sp);
+}

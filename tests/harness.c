@@ -246,6 +246,18 @@ void harness_etc_call3_clear(psx_cpu *c) {
     layout.word = 0x80100068u;
     psx_libetc_call3_clear(c, 0, &layout);
 }
+void harness_etc_tail_call_loaded(psx_cpu *c) {
+    psx_libetc_call_layout layout = etc_call_layout(c);
+    layout.word = 0x80100078u;
+    psx_libetc_tail_call_loaded(c, 0, &layout);
+}
+void harness_etc_call_abs12(psx_cpu *c) {
+    psx_libetc_abs_layout layout;
+    layout.callee = psx_lw(c, 0x80100050u, 0);
+    layout.ret_pos = 0xE1u;
+    layout.ret_neg = 0xE2u;
+    psx_libetc_call_abs12(c, 0, &layout);
+}
 
 /* ---- the libcd test's conversions (tests/test_runtime.py) ---------------------------------------- */
 void harness_pos_to_int(psx_cpu *c) { psx_libcd_pos_to_int(c, 0); }
@@ -280,6 +292,22 @@ void harness_cd_install_handler(psx_cpu *c) {
     layout.ret2 = 0xC2u;
     layout.answer = 0x5678u;
     psx_libcd_install_handler(c, 0, &layout);
+}
+void harness_cd_install_set(psx_cpu *c) {
+    psx_libcd_install_set_layout layout;
+    layout.set_ptr_word = 0x80100150u;
+    layout.set_value = 0x100u;
+    layout.zero_word = 0x8010015Cu;
+    layout.clear_fn = psx_lw(c, 0x80100050u, 0);
+    layout.clear_addr = 0x80100160u;
+    layout.clear_count = 8u;
+    layout.ret1 = 0xF1u;
+    layout.reg_fn = psx_lw(c, 0x80100054u, 0);
+    layout.index = 0u;
+    layout.handler = 0x4321u;
+    layout.ret2 = 0xF2u;
+    layout.answer = 0x8765u;
+    psx_libcd_install_set(c, 0, &layout);
 }
 void harness_cd_init_light(psx_cpu *c) {
     psx_libcd_light_layout layout;

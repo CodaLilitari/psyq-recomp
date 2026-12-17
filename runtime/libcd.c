@@ -1503,6 +1503,25 @@ void psx_libcd_install_handler(psx_cpu *c, uint32_t pc, const psx_libcd_install_
     c->r[2] = l->answer;
 }
 
+void psx_libcd_install_set(psx_cpu *c, uint32_t pc, const psx_libcd_install_set_layout *l) {
+    c->cycles += 19;
+    uint32_t sp = chain_frame_open(c, pc);
+    c->r[4] = l->clear_addr;
+    psx_sw(c, psx_lw(c, l->set_ptr_word, pc), l->set_value, pc);
+    psx_sw(c, l->zero_word, 0, pc);
+    c->r[31] = l->ret1;
+    c->r[5] = l->clear_count;
+    psx_call(c, l->clear_fn, pc);
+    c->cycles += 4;
+    c->r[5] = l->handler;
+    c->r[31] = l->ret2;
+    c->r[4] = l->index;
+    psx_call(c, l->reg_fn, pc);
+    c->cycles += 10;
+    chain_frame_close(c, pc, sp);
+    c->r[2] = l->answer;
+}
+
 void psx_libcd_init_light(psx_cpu *c, uint32_t pc, const psx_libcd_light_layout *l) {
     c->cycles += 16;
     uint32_t sp = chain_frame_open(c, pc);
