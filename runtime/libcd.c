@@ -11,7 +11,7 @@
  * time — a title fade read off hblank counts — shifts phase against the baseline for no
  * behavioural reason. The waits pass time through device events instead, as VSync does.
  */
-#include "psx.h"
+#include "devices.h"
 
 /* BCD as the library decodes it: high nibble times ten plus low nibble, with no
  * validity clamp (a nibble above 9 just counts higher). */
@@ -1509,7 +1509,8 @@ void psx_libcd_install_handler(psx_cpu *c, uint32_t pc, const psx_libcd_install_
     uint32_t at = psx_lw(c, l->ptr_word, pc);
     c->r[5] = l->handler;
     c->r[31] = l->ret2;
-    psx_sw(c, at, 0, pc);
+    if (!((psx_device_disabled_mask() & PSX_DEV_DMA) && (at & 0x1FFFFFFFu) == 0x1F8010F4u))
+        psx_sw(c, at, 0, pc);
     psx_call(c, l->reg_fn, pc);
     c->cycles += 10;
     chain_frame_close(c, pc, sp);

@@ -9133,6 +9133,56 @@ class Runtime(unittest.TestCase):
         samples = [int.from_bytes(pcm[i:i + 2], "little", signed=True) for i in range(0, len(pcm), 2)]
         self.assertGreater(max(abs(s) for s in samples), 1000)
 
+    def test_callback_dma_skip_with_dma_disabled(self):
+        """libetc block_init/close/open and libcd install_handler skip DPCR/DICR when dma is disabled."""
+        a = Asm(BASE)
+        a.label("noop"); a.li(V0, 0); a.jr(RA); a.nop()
+        a.label("b_next")  # pops block_init's 24-byte (s0, ra) frame
+        a.lw(RA, 20, SP); a.lw(S0, 16, SP); a.li(V0, 0x1111); a.jr(RA); a.addiu(SP, SP, 24)
+        for s in ("b_init", "b_close", "b_open", "c_inst"):
+            a.label(s); a.jr(RA); a.nop()
+
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        # Stubs
+        a.li(T0, a.labels["noop"])
+        for off in (0x50, 0x54, 0x6C):
+            a.sw(T0, off, S0)
+        a.li(T0, a.labels["b_next"]); a.sw(T0, 0x58, S0)
+        # Non-DMA scratch targets for I_STAT/I_MASK, real DPCR/DICR for DMA slots
+        a.li(T0, DATA + 0x100); a.sw(T0, 0x40, S0); a.sw(T0, 0x128, S0)
+        a.li(T0, DATA + 0x104); a.sw(T0, 0x44, S0); a.sw(T0, 0x12C, S0)
+        a.li(T0, 0x1F8010F0); a.sw(T0, 0x48, S0); a.sw(T0, 0x130, S0)
+        a.li(T0, 0x1F8010F4); a.sw(T0, 0x15C, S0)
+        # Run block_init -> returns 0x1111 from b_next without writing DPCR
+        a.jal("b_init"); a.nop(); a.sw(V0, 0x110, S0)
+        # Run block_close (with guard=1 at DATA+0x180) -> returns block without reading/writing DPCR
+        a.li(T0, 1); a.sh(T0, 0x180, S0)
+        a.jal("b_close"); a.nop(); a.sw(V0, 0x114, S0)
+        # Run block_open (with guard=0 at DATA+0x160) -> returns block without writing DPCR
+        a.jal("b_open"); a.nop(); a.sw(V0, 0x118, S0)
+        # Run install_handler -> returns 0x5678 without writing DICR
+        a.jal("c_inst"); a.nop(); a.sw(V0, 0x11C, S0)
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+
+        overrides = {
+            "b_init": "harness_etc_block_init",
+            "b_close": "harness_etc_block_close",
+            "b_open": "harness_etc_block_open",
+            "c_inst": "harness_cd_install_handler",
+        }
+        stop, _, ram = self.run_program(
+            a, "main", "dma-skip", overrides=overrides, roots=["noop", "b_next"],
+            env={"HARNESS_DISABLE_DEVICE": "dma"},
+        )
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0x110), 0x1111)
+        self.assertEqual(word(0x114), DATA + 0x180)
+        self.assertEqual(word(0x118), DATA + 0x160)
+        self.assertEqual(word(0x11C), 0x5678)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -847,7 +847,9 @@ void psx_libetc_block_init(psx_cpu *c, uint32_t pc, const psx_libetc_blockinit_l
     uint32_t pb = psx_lw(c, l->ptr_b, pc);
     psx_sh(c, pb, 0, pc);
     psx_sh(c, pa, psx_lhu(c, pb, pc), pc);
-    psx_sw(c, psx_lw(c, l->ptr_c, pc), 0x33333333u, pc);
+    uint32_t pc_reg = psx_lw(c, l->ptr_c, pc);
+    if (!((psx_device_disabled_mask() & PSX_DEV_DMA) && (pc_reg & 0x1FFFFFFFu) == 0x1F8010F0u))
+        psx_sw(c, pc_reg, 0x33333333u, pc);
     c->r[4] = l->block;
     c->r[31] = l->ret1;
     c->r[5] = l->clear_count;
@@ -875,7 +877,9 @@ void psx_libetc_block_open(psx_cpu *c, uint32_t pc, const psx_libetc_blockopen_l
         c->cycles += 31;
         psx_sh(c, l->block, 1, pc);
         psx_sh(c, psx_lw(c, l->ptr_b, pc), psx_lhu(c, l->block + 0x32u, pc), pc);
-        psx_sw(c, psx_lw(c, l->ptr_c, pc), psx_lw(c, l->block + 0x34u, pc), pc);
+        uint32_t pc_reg = psx_lw(c, l->ptr_c, pc);
+        if (!((psx_device_disabled_mask() & PSX_DEV_DMA) && (pc_reg & 0x1FFFFFFFu) == 0x1F8010F0u))
+            psx_sw(c, pc_reg, psx_lw(c, l->block + 0x34u, pc), pc);
         c->r[31] = l->ret2;
         psx_call(c, l->sync_fn, pc);
         c->cycles += 2;
@@ -1124,16 +1128,17 @@ void psx_libetc_block_close(psx_cpu *c, uint32_t pc, const psx_libetc_blockclose
         c->cycles += 60;
         uint32_t at_mid = psx_lw(c, l->word_mid, pc);
         uint32_t at_high = psx_lw(c, l->word_high, pc);
+        int skip_dma = (psx_device_disabled_mask() & PSX_DEV_DMA) && (at_high & 0x1FFFFFFFu) == 0x1F8010F0u;
         psx_sh(c, block + 0x32u, psx_lhu(c, at_mid, pc), pc);
-        uint32_t high = psx_lw(c, at_high, pc);
         uint32_t at_low = psx_lw(c, l->word_low, pc);
-        psx_sw(c, block + 0x34u, high, pc);
+        if (!skip_dma) psx_sw(c, block + 0x34u, psx_lw(c, at_high, pc), pc);
         psx_sh(c, at_mid, 0, pc);
         psx_sh(c, at_low, psx_lhu(c, at_mid, pc), pc);
-        at_high = psx_lw(c, l->word_high, pc);
-        uint32_t masked = psx_lw(c, at_high, pc) & 0x77777777u;
         c->r[31] = l->ret_b;
-        psx_sw(c, at_high, masked, pc);
+        if (!skip_dma) {
+            at_high = psx_lw(c, l->word_high, pc);
+            psx_sw(c, at_high, psx_lw(c, at_high, pc) & 0x77777777u, pc);
+        }
         psx_call(c, l->stub_b, pc);
         c->cycles += 3;
         c->r[2] = block;
