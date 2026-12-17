@@ -1807,6 +1807,16 @@ void harness_gpu_direct_draw_otag(psx_cpu *c) { psx_libgpu_direct_draw_otag(c, 0
 void harness_gpu_direct_put_draw_env(psx_cpu *c) { psx_libgpu_direct_put_draw_env(c, 0); }
 void harness_gpu_direct_put_disp_env(psx_cpu *c) { psx_libgpu_direct_put_disp_env(c, 0); }
 
+/* ---- direct libpress test wrappers -------------------------------------------------------------- */
+void harness_press_reset(psx_cpu *c) { psx_libpress_dec_dct_reset(c, 0); }
+void harness_press_set_iq(psx_cpu *c) { psx_libpress_dec_dct_set_iq(c, 0); }
+void harness_press_in(psx_cpu *c) { psx_libpress_dec_dct_in(c, 0); }
+void harness_press_out(psx_cpu *c) { psx_libpress_dec_dct_out(c, 0); }
+void harness_press_in_sync(psx_cpu *c) { psx_libpress_dec_dct_in_sync(c, 0); }
+void harness_press_out_sync(psx_cpu *c) { psx_libpress_dec_dct_out_sync(c, 0); }
+void harness_press_in_cb(psx_cpu *c) { psx_libpress_dec_dct_in_callback(c, 0); }
+void harness_press_out_cb(psx_cpu *c) { psx_libpress_dec_dct_out_callback(c, 0); }
+
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {

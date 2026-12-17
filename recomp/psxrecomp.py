@@ -116,7 +116,8 @@ def main(argv: list[str] | None = None) -> int:
             continue
         ov_image = analysis.Image(base, blob)
         given = {parse_address(r) for r in config.get("overlay_roots", {}).get(name, [])}
-        ov_program = analysis.analyse(ov_image, given)
+        ov_overrides = {parse_address(a): n for a, n in config.get("overlay_overrides", {}).get(name, {}).items()}
+        ov_program = analysis.analyse(ov_image, given | set(ov_overrides))
         # The main program's calls into the region are meant for whichever overlay is loaded; one that
         # lands inside code this overlay already has (a delay slot, the middle of a function) is meant
         # for another. The rest become function starts here.
@@ -124,15 +125,15 @@ def main(argv: list[str] | None = None) -> int:
         extra = {t for t in targets - set(ov_program.entries)
                  if t not in ov_program.code and ov_image.insn(t) is not None}
         if extra:
-            ov_program = analysis.analyse(ov_image, given | extra)
+            ov_program = analysis.analyse(ov_image, given | set(ov_overrides) | extra)
         ov_roots = {t for t in targets if t in ov_program.functions}
-        ov_files = emit.emit_program(ov_program, emit.Options(comments=not args.no_comments), args.per_file,
-                                     overlay=name)
+        ov_options = emit.Options(overrides=ov_overrides, comments=not args.no_comments)
+        ov_files = emit.emit_program(ov_program, ov_options, args.per_file, overlay=name)
         ident = emit.overlay_id(name)
         notes = ov_files.pop(f"ovl_{ident}_notes.txt")
         files.update(ov_files)
         overlay_names.append(name)
-        ov_report = report(ov_program, emit.Options(), hashlib.sha256(blob).hexdigest(), notes)
+        ov_report = report(ov_program, ov_options, hashlib.sha256(blob).hexdigest(), notes)
         called = sorted(ov_roots)
         overlay_text.append(f"overlay {name} at {base:#010x}, {len(blob)} bytes; called by the main program at "
                             f"{', '.join(f'{t:#010x}' for t in called) or 'no address'}; "

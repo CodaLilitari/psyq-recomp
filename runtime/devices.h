@@ -129,6 +129,9 @@ void psx_mdec_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_mdec_reset(void);
 void psx_mdec_word_in(uint32_t word);                  /* a word for MDEC0, from the CPU or DMA0 */
 uint32_t psx_mdec_word_out(void);                      /* a decoded word, for DMA1 */
+void psx_mdec_direct_reset(int tables_too);            /* direct libpress reset (bypasses MDEC1 MMIO) */
+size_t psx_mdec_out_available(void);                   /* decoded words currently queued in output FIFO */
+void psx_libpress_reset(void);
 void psx_mdec_report(FILE *out);
 
 /* ---- the controller and memory card port (psx-spx, "Controllers and Memory Cards") ------------- */

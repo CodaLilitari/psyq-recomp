@@ -2788,6 +2788,16 @@ void psx_libgpu_direct_get_disp_env(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_set_video_mode(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_get_video_mode(psx_cpu *c, uint32_t pc);
 
+/* ---- native direct libpress replacement (runtime/libpress.c; bypasses MDEC/DMA0/DMA1) --------- */
+void psx_libpress_dec_dct_reset(psx_cpu *c, uint32_t pc);
+void psx_libpress_dec_dct_set_iq(psx_cpu *c, uint32_t pc);
+void psx_libpress_dec_dct_in(psx_cpu *c, uint32_t pc);
+void psx_libpress_dec_dct_out(psx_cpu *c, uint32_t pc);
+void psx_libpress_dec_dct_in_sync(psx_cpu *c, uint32_t pc);
+void psx_libpress_dec_dct_out_sync(psx_cpu *c, uint32_t pc);
+void psx_libpress_dec_dct_in_callback(psx_cpu *c, uint32_t pc);
+void psx_libpress_dec_dct_out_callback(psx_cpu *c, uint32_t pc);
+
 /* At every backward branch: run what is due (device events, interrupts, the wait detectors). */
 #define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY((c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
 

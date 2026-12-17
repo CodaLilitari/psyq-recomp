@@ -8962,6 +8962,86 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x98), 0)           # DrawSync == 0
         self.assertEqual(word(0x100), 0x00FFFFFF) # ClearOTagR terminator
 
+    def test_direct_libpress_runs_with_mdec_disabled(self):
+        """Direct libpress decodes multi-slice MDEC streams with chained double-buffer callbacks and mdec disabled."""
+        a = Asm(BASE)
+        for s in ("p_reset", "p_in", "p_out", "p_out_cb", "p_out_sync"):
+            a.label(s); a.jr(RA); a.nop()
+
+        # DecDCToutCallback: double-buffer chain like real STR players — arms next slice into alternate buffer
+        # BEFORE reading the just-finished slice's first word.
+        a.label("out_cb")
+        a.addiu(SP, SP, -24); a.sw(RA, 20, SP); a.sw(S0, 16, SP)
+        a.li(S0, DATA)
+        a.lw(T0, 0x48, S0); a.nop()               # slice count so far (0, 1, 2)
+        a.addiu(T1, T0, 1); a.sw(T1, 0x48, S0)
+        a.bne(T0, ZERO, "cb_not_0"); a.nop()
+        a.li(A0, DATA + 0x1200); a.li(A1, 128); a.jal("p_out"); a.nop()
+        a.li(T2, DATA + 0x1000); a.lw(T3, 0, T2); a.nop(); a.sw(T3, 0x40, S0)
+        a.j("cb_done"); a.nop()
+        a.label("cb_not_0")
+        a.li(T1, 1); a.bne(T0, T1, "cb_not_1"); a.nop()
+        a.li(T2, DATA + 0x1200); a.lw(T3, 0, T2); a.nop(); a.sw(T3, 0x44, S0)
+        a.j("cb_done"); a.nop()
+        a.label("cb_not_1")
+        a.li(T2, DATA + 0x1400); a.lw(T3, 0, T2); a.nop(); a.sw(T3, 0x4C, S0)
+        a.label("cb_done")
+        a.lw(S0, 16, SP); a.lw(RA, 20, SP); a.jr(RA); a.addiu(SP, SP, 24)
+
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(A0, 0); a.jal("p_reset"); a.nop()
+        a.li(A0, a.labels["out_cb"]); a.jal("p_out_cb"); a.nop()
+        # 2-macroblock colored MDEC(1) stream: macroblock 0 bright (Y=+64), macroblock 1 dark (Y=-64)
+        a.li(T2, DATA + 0x800)
+        a.li(T0, 0x3800000C); a.sw(T0, 0, T2)
+        a.li(T0, 0xFE000400); a.sw(T0, 4, T2); a.sw(T0, 8, T2)
+        a.li(T0, 0xFE000440)
+        for off in (12, 16, 20, 24):
+            a.sw(T0, off, T2)
+        a.li(T0, 0xFE000400); a.sw(T0, 28, T2); a.sw(T0, 32, T2)
+        a.li(T0, 0xFE0007C0)
+        for off in (36, 40, 44, 48):
+            a.sw(T0, off, T2)
+        a.li(A0, DATA + 0x800); a.li(A1, 2); a.jal("p_in"); a.nop()
+        a.li(A0, DATA + 0x1000); a.li(A1, 128); a.jal("p_out"); a.nop()
+        # Deferred DecDCTout armed BEFORE DecDCTin (1 macroblock, mode=0 -> STP=0)
+        a.li(A0, DATA + 0x1400); a.li(A1, 128); a.jal("p_out"); a.nop()
+        a.li(A0, 1); a.jal("p_out_sync"); a.nop(); a.sw(V0, 0x54, S0)
+        a.li(T2, DATA + 0x900)
+        a.li(T0, 0x38000006); a.sw(T0, 0, T2)
+        a.li(T0, 0xFE000400); a.sw(T0, 4, T2); a.sw(T0, 8, T2)
+        a.li(T0, 0xFE000420)
+        for off in (12, 16, 20, 24):
+            a.sw(T0, off, T2)
+        a.li(A0, DATA + 0x900); a.li(A1, 0); a.jal("p_in"); a.nop()
+        a.li(A0, 1); a.jal("p_out_sync"); a.nop(); a.sw(V0, 0x58, S0)
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+
+        overrides = {
+            "p_reset": "harness_press_reset",
+            "p_in": "harness_press_in",
+            "p_out": "harness_press_out",
+            "p_out_cb": "harness_press_out_cb",
+            "p_out_sync": "harness_press_out_sync",
+        }
+        stop, _, ram = self.run_program(
+            a, "main", "direct-libpress", overrides=overrides, roots=["out_cb"],
+            env={"HARNESS_DISABLE_DEVICE": "mdec"},
+        )
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0x48), 3)                # all 3 out_cb invocations ran
+        self.assertEqual(word(0x54), 1)                # deferred DecDCTout reported busy before DecDCTin
+        self.assertEqual(word(0x58), 0)                # idle after DecDCTin fulfilled it
+        p0, p1, p2 = word(0x40), word(0x44), word(0x4C)
+        self.assertNotEqual(p0 & 0x8000, 0)            # STP bit15 set on mode=2
+        self.assertNotEqual(p1 & 0x8000, 0)            # STP bit15 set on mode=2
+        self.assertEqual(p2 & 0x8000, 0)               # STP bit15 clear on mode=0
+        self.assertGreater(p0 & 0x1F, p1 & 0x1F)       # slice 0 (DC=+64) brighter than slice 1 (DC=-64)
+        self.assertGreater(p2 & 0x1F, p1 & 0x1F)       # slice 2 (DC=+32) brighter than slice 1 (DC=-64)
+
 
 if __name__ == "__main__":
     unittest.main()

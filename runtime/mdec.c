@@ -359,6 +359,14 @@ void psx_mdec_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {
     req_out = (value >> 29) & 1;
 }
 
+void psx_mdec_direct_reset(int tables_too) {
+    reset_state(tables_too);
+}
+
+size_t psx_mdec_out_available(void) {
+    return out_pos < out_len ? out_len - out_pos : 0;
+}
+
 void psx_mdec_reset(void) {
     reset_state(1);
     req_in = req_out = 0;
