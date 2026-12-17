@@ -917,9 +917,27 @@ typedef struct psx_libgpu_draw_env_layout {
 } psx_libgpu_draw_env_layout;
 
 /* The draw-environment setter: the 0x05 command always; the mode
- * word and the 0x06/0x07 window only when they differ from the
- * cached copy; then the copy. Answers a0. */
+ * word when the clip or mode word differs from the cached copy; the
+ * 0x06/0x07 window when the display rect differs or env+18 is 8;
+ * then the copy. Answers a0. */
 void psx_libgpu_set_draw_env(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_layout *layout);
+
+/* The addresses the font load needs: the font-info block, the
+ * identifier word (two halfwords), the stream array and its count
+ * word, and the CLUT load, texture load, and clear entries. */
+typedef struct psx_libgpu_font_load_layout {
+    uint32_t font_info;
+    uint32_t id_word;
+    uint32_t streams;
+    uint32_t count_word;
+    uint32_t load_clut;
+    uint32_t load_texture;
+    uint32_t clear;
+} psx_libgpu_font_load_layout;
+
+/* The font load: both loads, the identifier halfwords, the count
+ * reset, and the 384-byte stream clear. */
+void psx_libgpu_font_load(psx_cpu *c, uint32_t pc, const psx_libgpu_font_load_layout *layout);
 
 /* The print-then-+8 dispatch: optional level-2 print, then the +8
  * worker with (the table's +24 word, a0, 0, 0). */

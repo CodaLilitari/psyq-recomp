@@ -385,6 +385,17 @@ void harness_gpu_set_state_word(psx_cpu *c) {
     static const psx_libgpu_debug_layout l = {0x80100282u, 0x80100290u, 0x801002DCu};
     psx_libgpu_set_state_word(c, 0, &l);
 }
+void harness_gpu_font_load(psx_cpu *c) {
+    psx_libgpu_font_load_layout l;
+    l.font_info = 0x80100390u;
+    l.id_word = 0x801002F0u;
+    l.streams = 0x80100380u;
+    l.count_word = 0x80100244u;
+    l.load_clut = psx_lw(c, 0x80100258u, 0);
+    l.load_texture = psx_lw(c, 0x8010025Cu, 0);
+    l.clear = psx_lw(c, 0x80100260u, 0);
+    psx_libgpu_font_load(c, 0, &l);
+}
 void harness_gpu_set_draw_env(psx_cpu *c) {
     psx_libgpu_draw_env_layout l;
     l.debug_base = 0x80100282u;

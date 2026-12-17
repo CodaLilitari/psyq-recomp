@@ -3456,6 +3456,57 @@ class Runtime(unittest.TestCase):
         self.assertEqual(tuple(uword(0x144 + 4 * i) for i in range(3)),
                          (DATA + 0x282 + 106, env, 20))
 
+    def test_native_libgpu_font_load(self):
+        """The font load runs the CLUT load on (the info block, a0,
+        a1+128) and keeps its answer at the identifier word's high
+        half, runs the texture load on (the block +512, 0, 0, a0)
+        with stack arguments (a1, 128, 32) and keeps that answer at
+        the low half, zeroes the stream count, and clears 384 stream
+        bytes, answering as the clear does."""
+        a = Asm(BASE)
+        a.label("clutstub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9); a.sw(A1, 0x04, T9); a.sw(A2, 0x08, T9)
+        a.li(V0, 0x11112222); a.jr(RA); a.nop()
+        a.label("texstub")
+        a.li(T9, DATA); a.sw(A0, 0x0C, T9); a.sw(A1, 0x10, T9)
+        a.sw(A2, 0x14, T9); a.sw(A3, 0x18, T9)
+        a.lw(T2, 16, SP); a.nop(); a.sw(T2, 0x1C, T9)
+        a.lw(T2, 20, SP); a.nop(); a.sw(T2, 0x20, T9)
+        a.lw(T2, 24, SP); a.nop(); a.sw(T2, 0x24, T9)
+        a.li(V0, 0x33334444); a.jr(RA); a.nop()
+        a.label("clearstub")
+        a.li(T9, DATA); a.sw(A0, 0x28, T9); a.sw(A1, 0x2C, T9); a.sw(A2, 0x30, T9)
+        a.addiu(V0, ZERO, 55); a.jr(RA); a.nop()
+        a.label("fontl"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["clutstub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, a.labels["texstub"]); a.sw(T1, 0x25C, S0)
+        a.li(T1, a.labels["clearstub"]); a.sw(T1, 0x260, S0)
+        a.li(T1, 9); a.sw(T1, 0x244, S0)
+        a.li(A0, DATA + 0x400); a.li(A1, 0x9000)
+        a.jal("fontl"); a.nop(); a.sw(V0, 0x100, S0)
+        for i in range(13):
+            a.lw(T1, 4 * i, S0); a.nop(); a.sw(T1, 0x104 + 4 * i, S0)
+        a.lw(T1, 0x2F0, S0); a.nop(); a.sw(T1, 0x138, S0)
+        a.lw(T1, 0x244, S0); a.nop(); a.sw(T1, 0x13C, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpufontload",
+            overrides={"fontl": "harness_gpu_font_load"},
+            roots=["clutstub", "texstub", "clearstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        info = DATA + 0x390
+        self.assertEqual(uword(0x100), 55)
+        self.assertEqual(tuple(uword(0x104 + 4 * i) for i in range(13)),
+                         (info, DATA + 0x400, 0x9000 + 128,
+                          info + 512, 0, 0, DATA + 0x400, 0x9000, 128, 32,
+                          DATA + 0x380, 0, 384))
+        self.assertEqual(uword(0x138), 0x22224444)
+        self.assertEqual(uword(0x13C), 0)
+
     def test_native_libgpu_display(self):
         """The byte fill and the display setter: the fill writes the byte
         count times (and nothing at count zero, answering -1 either way);

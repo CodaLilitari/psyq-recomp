@@ -1657,6 +1657,51 @@ store:
     c->r[29] += 32u;
 }
 
+/* The font load: load the CLUT (the layout's first load entry on
+ * (its font-info block, a0, a1+128)) and put its answer as a halfword
+ * at the layout's identifier word +2; load the texture (the second
+ * entry on (the block +512, 0, 0, a0) with stack arguments a1, 128,
+ * 32) and put its answer as a halfword at the identifier word; zero
+ * the stream count word; clear 384 bytes of streams through the
+ * layout's clear entry. Answers as the clear does. */
+void psx_libgpu_font_load(psx_cpu *c, uint32_t pc, const psx_libgpu_font_load_layout *l) {
+    uint32_t tim = c->r[4], extra = c->r[5];
+    c->cycles += 17;
+    c->r[29] -= 48u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 40u, c->r[18], pc);
+    psx_sw(c, sp + 36u, c->r[17], pc);
+    psx_sw(c, sp + 32u, c->r[16], pc);
+    psx_sw(c, sp + 44u, c->r[31], pc);
+    c->r[4] = l->font_info;
+    c->r[5] = tim;
+    c->r[6] = extra + 128u;
+    psx_call(c, l->load_clut, pc);
+    c->cycles += 16;
+    psx_sh(c, l->id_word + 2u, c->r[2], pc);
+    psx_sw(c, sp + 20u, 128, pc);
+    psx_sw(c, sp + 16u, extra, pc);
+    psx_sw(c, sp + 24u, 32, pc);
+    c->r[4] = l->font_info + 512u;
+    c->r[5] = 0;
+    c->r[6] = 0;
+    c->r[7] = tim;
+    psx_call(c, l->load_texture, pc);
+    c->cycles += 11;
+    psx_sh(c, l->id_word, c->r[2], pc);
+    psx_sw(c, l->count_word, 0, pc);
+    c->r[4] = l->streams;
+    c->r[5] = 0;
+    c->r[6] = 384;
+    psx_call(c, l->clear, pc);
+    c->cycles += 22;
+    c->r[31] = psx_lw(c, sp + 44u, pc);
+    c->r[18] = psx_lw(c, sp + 40u, pc);
+    c->r[17] = psx_lw(c, sp + 36u, pc);
+    c->r[16] = psx_lw(c, sp + 32u, pc);
+    c->r[29] += 48u;
+}
+
 /* The debug-level setter: store a0's low byte at the layout's debug
  * base; when it is nonzero, report the state (the layout's string with
  * the bytes at base, base-2 and base+1) through the layout's print
