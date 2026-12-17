@@ -9574,6 +9574,62 @@ class Runtime(unittest.TestCase):
         self.assertFalse(word(0x04) & (1 << 23))      # mode 3 keeps display enabled
         self.assertEqual(ram[0x20:0x28], bytes([2, 1, 0, 0, 0x00, 0x04, 0x00, 0x02]))
 
+    def test_libcd_direct_st_cd_interrupt_ingests_frame(self):
+        """StCdInterrupt called via CdReadyCallback assembles an STR frame for StGetNext."""
+        sec = bytearray(2352)
+        sec[12:16] = bytes([0x00, 0x02, 0x00, 0x02])
+        # STR header at raw[24..55]: id=0x0160, type=0x8001, sec_count=0, n_sectors=1, frame_no=1, payload=0xDEADBEEF
+        sec[24:28] = (0x80010160).to_bytes(4, "little")
+        sec[28:32] = (0x00010000).to_bytes(4, "little")
+        sec[32:36] = (1).to_bytes(4, "little")
+        sec[56:60] = (0xDEADBEEF).to_bytes(4, "little")
+        with tempfile.TemporaryDirectory() as tmp:
+            disc = Path(tmp) / "str.bin"
+            disc.write_bytes(bytes(sec) * 2)
+            a = Asm(BASE)
+            for name in ("cd_init", "st_ring", "st_stream", "cd_ready_cb", "cd_ctrl", "cd_ready", "st_next", "st_intr"):
+                a.label(name); a.jr(RA); a.nop()
+            a.label("my_ready_cb")
+            a.addiu(SP, SP, -16); a.sw(RA, 12, SP); a.jal("st_intr"); a.nop()
+            a.lw(RA, 12, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 16)
+            a.label("main")
+            a.addiu(SP, SP, -32); a.sw(RA, 28, SP); a.li(S0, DATA)
+            a.jal("cd_init"); a.nop()
+            # Ring at DATA+0x1000, 4 sectors; stream mode 1, frames 1..0xFFFFFFFF
+            a.addiu(A0, S0, 0x1000); a.li(A1, 4); a.jal("st_ring"); a.nop()
+            a.li(A0, 1); a.li(A1, 1); a.li(A2, 0xFFFFFFFF); a.addu(A3, ZERO, ZERO); a.jal("st_stream"); a.nop()
+            a.la(A0, "my_ready_cb"); a.jal("cd_ready_cb"); a.nop()
+            # CdlSetloc(00:02:00) + CdlReadS (0x1B)
+            a.li(T0, 0x00000200); a.sw(T0, 0x10, S0)
+            a.li(A0, 0x02); a.addiu(A1, S0, 0x10); a.addu(A2, ZERO, ZERO); a.jal("cd_ctrl"); a.nop()
+            a.li(A0, 0x1B); a.addu(A1, ZERO, ZERO); a.addu(A2, ZERO, ZERO); a.jal("cd_ctrl"); a.nop()
+            # Poll StGetNext(&addr, &hdr) until the sector event fires my_ready_cb -> st_intr
+            a.label("poll")
+            a.addiu(A0, S0, 0x20); a.addiu(A1, S0, 0x24); a.jal("st_next"); a.nop()
+            a.bne(V0, ZERO, "poll"); a.nop()
+            a.sw(V0, 0x28, S0)
+            # Load first payload word from *addr -> DATA+0x2C
+            a.lw(T0, 0x20, S0); a.nop(); a.lw(T1, 0, T0); a.nop(); a.sw(T1, 0x2C, S0)
+            a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+            overrides = {
+                "cd_init": "harness_cd_direct_init",
+                "st_ring": "harness_cd_direct_st_set_ring",
+                "st_stream": "harness_cd_direct_st_set_stream",
+                "cd_ready_cb": "harness_cd_direct_data_cb",
+                "cd_ctrl": "harness_cd_direct_control",
+                "cd_ready": "harness_cd_direct_ready",
+                "st_next": "harness_cd_direct_st_get_next",
+                "st_intr": "harness_cd_direct_st_cd_interrupt",
+            }
+            stop, _, ram = self.run_program(
+                a, "main", "cd-direct-st-intr", overrides=overrides, roots=["my_ready_cb"],
+                env={"HARNESS_DISC": str(disc), "HARNESS_DISABLE_DEVICE": "cdrom"},
+            )
+            self.assertEqual(stop, 5, self.last_stderr)
+            word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+            self.assertEqual(word(0x28), 0)            # StGetNext succeeded
+            self.assertEqual(word(0x2C), 0xDEADBEEF)   # Frame payload ingested via StCdInterrupt
+
 
 if __name__ == "__main__":
     unittest.main()

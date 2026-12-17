@@ -853,5 +853,9 @@ void psx_libcd_direct_st_free_ring(psx_cpu *c, uint32_t pc) {
 
 void psx_libcd_direct_st_cd_interrupt(psx_cpu *c, uint32_t pc) {
     (void)pc;
+    if (sector_ready) {
+        stream_ingest_sector(last_sector);
+        sector_ready = 0;
+    }
     c->r[2] = 0u;
 }

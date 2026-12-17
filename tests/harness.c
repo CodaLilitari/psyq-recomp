@@ -1782,6 +1782,7 @@ void harness_cd_direct_stream_start(psx_cpu *c) { psx_libcd_direct_stream_start(
 void harness_cd_direct_stream_stop(psx_cpu *c) { psx_libcd_direct_stream_stop(c, 0); }
 void harness_cd_direct_st_get_next(psx_cpu *c) { psx_libcd_direct_st_get_next(c, 0); }
 void harness_cd_direct_st_free_ring(psx_cpu *c) { psx_libcd_direct_st_free_ring(c, 0); }
+void harness_cd_direct_st_cd_interrupt(psx_cpu *c) { psx_libcd_direct_st_cd_interrupt(c, 0); }
 
 /* ---- native libmcrd test wrappers --------------------------------------------------------------- */
 void harness_mcrd_init(psx_cpu *c) { psx_libmcrd_init(c, 0); }
