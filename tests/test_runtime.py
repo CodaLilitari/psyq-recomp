@@ -9210,6 +9210,37 @@ class Runtime(unittest.TestCase):
         self.assertEqual(list(ram[0x110:0x114]), [0x00, 0x41, 0xFF, 0xFF])
         self.assertEqual(list(ram[0x140:0x144]), [0xFF, 0xFF, 0xFF, 0xFF])
 
+    def test_bios_strncat_and_patch_pad(self):
+        """BIOS A(16h) strncat and libapi _patch_pad kernel hooks (B0Table[0x5B] + 0x884 / + 0x894)."""
+        a = Asm(BASE)
+        a.label("strncat"); a.li(T2, 0xA0); a.jr(T2); a.li(T1, 0x16)
+        a.label("get_b0"); a.li(T2, 0xB0); a.jr(T2); a.li(T1, 0x57)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        # dest = "ab\0" at DATA+0x100, src = "cdef\0" at DATA+0x120
+        a.li(T0, 0x00006261); a.sw(T0, 0x100, S0)
+        a.li(T0, 0x66656463); a.sw(T0, 0x120, S0)
+        a.sw(ZERO, 0x124, S0)
+        a.addiu(A0, S0, 0x100); a.addiu(A1, S0, 0x120); a.li(A2, 2)
+        a.jal("strncat"); a.nop()
+        a.sw(V0, 0x140, S0)
+        # Look up B0Table via B(57h) GetB0Table, read entry 0x5B, call +0x884 and +0x894
+        a.jal("get_b0"); a.nop()
+        a.lw(T0, 0x5B * 4, V0); a.nop()
+        a.sw(T0, 0x150, S0)
+        a.addiu(T9, T0, 0x884); a.jalr(T9); a.nop()
+        a.lw(T0, 0x150, S0); a.nop()
+        a.addiu(T9, T0, 0x894); a.jalr(T9); a.nop()
+        a.li(T0, 0x12345678); a.sw(T0, 0x144, S0)
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(a, "main", "bios-strncat-patchpad")
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0x140), DATA + 0x100)
+        self.assertEqual(ram[0x100:0x105], b"abcd\x00")
+        self.assertEqual(word(0x144), 0x12345678)
+
 
 if __name__ == "__main__":
     unittest.main()

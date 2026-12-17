@@ -481,6 +481,13 @@ static void trap(psx_cpu *c, uint32_t address, uint32_t pc) {
     psx_bios_call(c, (char)('A' + offset / 0x400), (offset % 0x400) / 4, pc);
 }
 
+static void patch_pad_noop(psx_cpu *c, uint32_t address, uint32_t pc) {
+    /* PSY-Q libapi's _patch_pad computes B0Table[0x5B] + 0x884 / + 0x894 to toggle the retail
+     * BIOS's pad-IRQ flag during StartPAD/StopPAD. Our BIOS pad refresh tracks pad_started natively. */
+    (void)c;
+    psx_trace_event(pc, "BIOS _patch_pad kernel hook (%08x)", address);
+}
+
 static void install_tables(void) {
     static const uint32_t bases[3] = {A0_TABLE, B0_TABLE, C0_TABLE};
     for (unsigned t = 0; t < 3; t++)
@@ -489,6 +496,9 @@ static void install_tables(void) {
             psx_guest_write(bases[t] + 4 * n, &entry, 4);
             psx_register_native(entry, trap);
         }
+    uint32_t pad_base = TRAPS + 0x400u + 4u * 0x5Bu;
+    psx_register_native(pad_base + 0x884u, patch_pad_noop);
+    psx_register_native(pad_base + 0x894u, patch_pad_noop);
 }
 
 /* ---- interrupts, as the BIOS's exception handler takes them ----------------------------------- */
@@ -622,6 +632,18 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         case 0x15: { /* strcat */
             uint32_t end = a0 + psx_guest_strlen(a0), n = psx_guest_strlen(a1);
             for (uint32_t i = 0; i <= n; i++) write8(end + i, read8(a1 + i));
+            RET(a0);
+            break;
+        }
+        case 0x16: { /* strncat */
+            uint32_t end = a0 + psx_guest_strlen(a0), i = 0;
+            while (i < a2) {
+                uint8_t ch = read8(a1 + i);
+                if (!ch) break;
+                write8(end + i, ch);
+                i++;
+            }
+            write8(end + i, 0);
             RET(a0);
             break;
         }
