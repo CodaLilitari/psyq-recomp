@@ -1641,6 +1641,26 @@ void psx_libcd_wait_count(psx_cpu *c, uint32_t pc, const psx_libcd_waitcount_lay
     c->r[29] += 32u;
 }
 
+void psx_libcd_indexed_swap(psx_cpu *c, uint32_t pc, const psx_libcd_swap_layout *l) {
+    c->cycles += 13;
+    uint32_t index = c->r[4];
+    uint32_t slot = l->table + index * 4u;
+    uint32_t old = psx_lw(c, slot, pc);
+    uint32_t value = c->r[5];
+    c->r[2] = old;
+    if (value != old) {
+        c->cycles += 2;
+        c->cycles += 25;
+        uint32_t at = psx_lw(c, l->control_word, pc);
+        psx_sw(c, slot, value, pc);
+        uint32_t w = psx_lw(c, at, pc) & 0x00FFFFFFu;
+        uint32_t bit = 1u << ((index + 16u) & 31u);
+        w = value != 0 ? (w | bit | 0x00800000u) : ((w | 0x00800000u) & ~bit);
+        psx_sw(c, at, w, pc);
+    }
+    c->cycles += 2;
+}
+
 void psx_libcd_init_light(psx_cpu *c, uint32_t pc, const psx_libcd_light_layout *l) {
     c->cycles += 16;
     uint32_t sp = chain_frame_open(c, pc);

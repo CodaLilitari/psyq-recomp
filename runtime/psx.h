@@ -1095,6 +1095,18 @@ typedef struct psx_libcd_waitcount_layout {
  * Met or already past the count, it answers 0. */
 void psx_libcd_wait_count(psx_cpu *c, uint32_t pc, const psx_libcd_waitcount_layout *layout);
 
+/* An indexed word table and a word holding a control word's
+ * address. */
+typedef struct psx_libcd_swap_layout {
+    uint32_t table, control_word;
+} psx_libcd_swap_layout;
+
+/* Answer the word at table[a0], replacing it with a1 when it
+ * differs; the control word through the pointer is masked to
+ * 24 bits and gains bit 23, with bit a0+16 set for a nonzero
+ * value and cleared for zero. */
+void psx_libcd_indexed_swap(psx_cpu *c, uint32_t pc, const psx_libcd_swap_layout *layout);
+
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {
     uint32_t state;              /* the streaming state words */
@@ -1216,6 +1228,10 @@ typedef struct psx_libgte_sine_layout {
 /* Sine of a0 (a full turn in 4096) by quadrant over the
  * quarter-wave table: mirrored past 1024, negated past 2048. */
 void psx_libgte_sine_quadrant(psx_cpu *c, uint32_t pc, const psx_libgte_sine_layout *layout);
+
+/* Cosine of a0 by quadrant over the same table: the argument
+ * is made positive and masked to 12 bits first. */
+void psx_libgte_cosine_quadrant(psx_cpu *c, uint32_t pc, const psx_libgte_sine_layout *layout);
 
 /* libgte's rotation-matrix builder (angles, matrix): three halfword angles
  * at angles become the nine halfword elements at matrix, through the

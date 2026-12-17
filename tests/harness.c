@@ -475,6 +475,14 @@ void harness_cd_wait_count(psx_cpu *c) {
     layout.ret_b = 0xE5u;
     psx_libcd_wait_count(c, 0, &layout);
 }
+void harness_gte_cosine_quadrant(psx_cpu *c) {
+    static const psx_libgte_sine_layout layout = {0x80180000u};
+    psx_libgte_cosine_quadrant(c, 0, &layout);
+}
+void harness_cd_indexed_swap(psx_cpu *c) {
+    static const psx_libcd_swap_layout layout = {0x80100180u, 0x80100170u};
+    psx_libcd_indexed_swap(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

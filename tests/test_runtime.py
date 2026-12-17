@@ -1378,6 +1378,45 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x70), [3, 0, 0xE5, 2])        # stub B: last call wins
         self.assertEqual(got(0x80), [DATA + 0x16C, 0, 0xE3, 1])
 
+    def test_native_cosine_and_swap(self):
+        """The quadrant cosine and the indexed slot swap. The
+        cosine reads the quarter table from the far end, with
+        signs by quadrant, and takes the argument positive. The
+        swap answers the old slot word; on a change it stores
+        the new one and updates the control word's bit."""
+        a = Asm(BASE)
+        a.label("cosine"); a.jr(RA); a.nop()                # natives (tests/harness.c)
+        a.label("swap"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        table = 0x80180000
+        a.li(T9, table)
+        for index, value in ((0, 1000), (100, 1100), (1024, 2024)):
+            a.li(T1, value); a.sh(T1, 2 * index, T9)
+        for angle in (0, 924, 1024, 1124, 2048, 2972, 3172, -924):
+            a.li(A0, angle); a.jal("cosine"); a.nop()
+            a.sw(V0, out, S0); out += 4
+        a.li(T1, DATA + 0x140); a.sw(T1, 0x170, S0)         # the control pointer
+        a.li(T1, 0xFF123456); a.sw(T1, 0x140, S0)           # the control word
+        a.li(T1, 0xAAAA); a.sw(T1, 0x18C, S0)               # slot 3
+        for index, value in ((3, 0xAAAA), (3, 0xBBBB), (3, 0)):
+            a.li(A0, index); a.li(A1, value); a.jal("swap"); a.nop()
+            a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "cosineswap",
+            overrides={"cosine": "harness_gte_cosine_quadrant", "swap": "harness_cd_indexed_swap"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x100 + 4 * i) for i in range(8)],
+                         [2024, 1100, 1000, -1100 & 0xFFFFFFFF, -2024 & 0xFFFFFFFF,
+                          -1100 & 0xFFFFFFFF, 1100, 1100])
+        self.assertEqual([word(0x120 + 4 * i) for i in range(3)], [0xAAAA, 0xAAAA, 0xBBBB])
+        self.assertEqual(word(0x18C), 0)                    # slot cleared last
+        self.assertEqual(word(0x140), 0x00923456)           # masked, bit 23, bit 19 off
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""
