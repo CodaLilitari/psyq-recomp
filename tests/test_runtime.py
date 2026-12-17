@@ -2549,6 +2549,74 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x194), uword(0x198)), (DATA + 0x2A0, DATA + 0x310))
         self.assertEqual((uword(0x1A8), uword(0x1B4)), (DATA + 0x2C0, 2000))
 
+    def test_native_libgpu_load_wrappers(self):
+        """The three load wrappers over a recording load stub: the CLUT
+        loads build (x, y, 256 or 16, 1) and answer the CLUT identifier;
+        the texture load scales its stack width by colour mode (quarter
+        at 0, half at 1, kept at 2, toward zero throughout) and answers
+        the texture-page identifier."""
+        a = Asm(BASE)
+        a.label("loadstub")
+        a.li(T9, DATA)
+        for i in range(4):
+            a.lh(T2, 2 * i, A0); a.nop(); a.sw(T2, 4 * i, T9)
+        a.sw(A1, 0x10, T9); a.jr(RA); a.nop()
+        a.label("clutid"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("tpgid"); a.jr(RA); a.nop()
+        a.label("lclut256"); a.jr(RA); a.nop()
+        a.label("lclut16"); a.jr(RA); a.nop()
+        a.label("ltex"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -48); a.sw(RA, 44, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["loadstub"]); a.sw(T1, 0x250, S0)
+
+        def snapshot(slot):
+            for i in range(5):
+                a.lw(T1, 4 * i, S0); a.nop(); a.sw(T1, slot + 4 * i, S0)
+
+        a.li(T1, a.labels["clutid"]); a.sw(T1, 0x254, S0)
+        a.li(A0, DATA + 0x320); a.li(A1, 320); a.li(A2, 481)
+        a.jal("lclut256"); a.nop(); a.sw(V0, 0x100, S0); snapshot(0x104)
+        a.li(A0, DATA + 0x320); a.li(A1, 16); a.li(A2, 2)
+        a.jal("lclut16"); a.nop(); a.sw(V0, 0x118, S0); snapshot(0x11C)
+        a.li(T1, a.labels["tpgid"]); a.sw(T1, 0x254, S0)
+
+        def tex(mode, w, slot):
+            a.li(T1, 7); a.sw(T1, 16, SP)                    # stack5 = y
+            a.li(T1, w % (1 << 32)); a.sw(T1, 20, SP)        # stack6 = width
+            a.li(T1, 9); a.sw(T1, 24, SP)                    # stack7 = height
+            a.li(A0, DATA + 0x320); a.li(A1, mode % (1 << 32)); a.li(A2, 640); a.li(A3, 5)
+            a.jal("ltex"); a.nop(); a.sw(V0, slot, S0); snapshot(slot + 4)
+
+        tex(2, 101, 0x130)
+        tex(0, 101, 0x148)
+        tex(1, 101, 0x160)
+        tex(0, -101, 0x178)
+        a.lw(RA, 44, SP); a.jr(RA); a.addiu(SP, SP, 48)
+        stop, _, ram = self.run_program(
+            a, "main", "gpuloadwrap",
+            overrides={"clutid": "harness_gpu_clut_id",
+                       "tpgid": "harness_gpu_texture_page",
+                       "lclut256": "harness_gpu_load_clut_256",
+                       "lclut16": "harness_gpu_load_clut_16",
+                       "ltex": "harness_gpu_load_texture"},
+            roots=["loadstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        rect = lambda slot: tuple(word(slot + 4 + 4 * i) for i in range(4))  # noqa: E731
+        self.assertEqual(uword(0x100), ((481 << 6) | 20) & 0xFFFF)
+        self.assertEqual(rect(0x100), (320, 481, 256, 1))
+        self.assertEqual(uword(0x114), DATA + 0x320)
+        self.assertEqual(uword(0x118), (2 << 6) | 1)
+        self.assertEqual(rect(0x118), (16, 2, 16, 1))
+        tpage = lambda mode: (mode & 3) << 7  # noqa: E731
+        self.assertEqual((uword(0x130), rect(0x130)), (tpage(2), (5, 7, 101, 9)))
+        self.assertEqual((uword(0x148), rect(0x148)), (tpage(0), (5, 7, 25, 9)))
+        self.assertEqual((uword(0x160), rect(0x160)), (tpage(1), (5, 7, 50, 9)))
+        self.assertEqual(rect(0x178), (5, 7, -25, 9))
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

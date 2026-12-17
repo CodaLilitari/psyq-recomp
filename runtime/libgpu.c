@@ -117,6 +117,118 @@ void psx_libgpu_rect_guard(psx_cpu *c, uint32_t pc, const psx_libgpu_guard_layou
     c->r[29] += 32u;
 }
 
+/* One CLUT row load: build the (a1, a2, width, 1) rect on the stack, load
+ * the data at a0 into it through the layout's load entry, and answer the
+ * layout's CLUT identifier for the position, as a halfword. */
+static void load_clut_row(psx_cpu *c, uint32_t pc, const psx_libgpu_load_layout *l, uint32_t width) {
+    uint32_t data = c->r[4], x = c->r[5], y = c->r[6];
+    c->cycles += 23;
+    c->r[29] -= 40u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 24u, c->r[16], pc);
+    psx_sw(c, sp + 28u, c->r[17], pc);
+    psx_sw(c, sp + 32u, c->r[31], pc);
+    psx_sh(c, sp + 16u, x, pc);
+    psx_sh(c, sp + 18u, y, pc);
+    psx_sh(c, sp + 20u, width, pc);
+    psx_sh(c, sp + 22u, 1, pc);
+    c->r[4] = sp + 16u;
+    c->r[5] = data;
+    psx_call(c, l->load_image, pc);
+    c->cycles += 3;
+    c->r[4] = x;
+    c->r[5] = y;
+    psx_call(c, l->attribute, pc);
+    c->cycles += 18;
+    c->r[2] &= 0xFFFFu;
+    c->r[31] = psx_lw(c, sp + 32u, pc);
+    c->r[17] = psx_lw(c, sp + 28u, pc);
+    c->r[16] = psx_lw(c, sp + 24u, pc);
+    c->r[29] += 40u;
+}
+
+void psx_libgpu_load_clut_256(psx_cpu *c, uint32_t pc, const psx_libgpu_load_layout *l) {
+    load_clut_row(c, pc, l, 256);
+}
+
+void psx_libgpu_load_clut_16(psx_cpu *c, uint32_t pc, const psx_libgpu_load_layout *l) {
+    load_clut_row(c, pc, l, 16);
+}
+
+/* The texture load: the rect (a3, stack5, scaled stack6, stack7) is built
+ * on the stack, the data at a0 loaded into it, and the layout's
+ * texture-page identifier for (mode, a2, a3, stack5) answered as a
+ * halfword. The width scale follows the colour mode a1: mode 0 quarters
+ * it (rounding toward zero), mode 1 halves it the same way, mode 2 keeps
+ * it; other modes leave the width slot unwritten, as the guest does. */
+void psx_libgpu_load_texture(psx_cpu *c, uint32_t pc, const psx_libgpu_load_layout *l) {
+    uint32_t data = c->r[4];
+    int32_t mode = (int32_t)c->r[5];
+    uint32_t m2 = c->r[6], m3 = c->r[7];
+    uint32_t entry_sp = c->r[29];
+    c->cycles += 38;
+    c->r[29] -= 48u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 36u, c->r[19], pc);
+    uint32_t s5 = psx_lw(c, entry_sp + 16u, pc);
+    uint32_t w_in = psx_lw(c, entry_sp + 20u, pc);
+    uint32_t h = psx_lw(c, entry_sp + 24u, pc);
+    psx_sw(c, sp + 24u, c->r[16], pc);
+    psx_sw(c, sp + 32u, c->r[18], pc);
+    psx_sw(c, sp + 28u, c->r[17], pc);
+    psx_sw(c, sp + 40u, c->r[31], pc);
+    psx_sh(c, sp + 16u, m3, pc);
+    psx_sh(c, sp + 22u, h, pc);
+    psx_sh(c, sp + 18u, s5, pc);
+    if (mode == 1) {
+        c->cycles += 6;
+        psx_sh(c, sp + 20u, (uint32_t)((int32_t)(w_in + (w_in >> 31)) >> 1), pc);
+        c->cycles += 1;
+    } else {
+        c->cycles += 3;
+        if (mode >= 2) {
+            c->cycles += 3;
+            if (mode == 2) {
+                c->cycles += 2;
+                psx_sh(c, sp + 20u, w_in, pc);
+                c->cycles += 1;
+            } else {
+                c->cycles += 2;
+            }
+        } else if (mode == 0) {
+            c->cycles += 2 + 2;
+            uint32_t w = w_in;
+            if ((int32_t)w_in < 0) {
+                c->cycles += 1;
+                w = w_in + 3u;
+            }
+            c->cycles += 4;
+            psx_sh(c, sp + 20u, (uint32_t)((int32_t)w >> 2), pc);
+            c->cycles += 1;
+        } else {
+            c->cycles += 2 + 2;
+        }
+    }
+    c->cycles += 2;
+    c->r[4] = sp + 16u;
+    c->r[5] = data;
+    psx_call(c, l->load_image, pc);
+    c->cycles += 5;
+    c->r[4] = (uint32_t)mode;
+    c->r[5] = m2;
+    c->r[6] = m3;
+    c->r[7] = s5;
+    psx_call(c, l->attribute, pc);
+    c->cycles += 28;
+    c->r[2] &= 0xFFFFu;
+    c->r[31] = psx_lw(c, sp + 40u, pc);
+    c->r[19] = psx_lw(c, sp + 36u, pc);
+    c->r[18] = psx_lw(c, sp + 32u, pc);
+    c->r[17] = psx_lw(c, sp + 28u, pc);
+    c->r[16] = psx_lw(c, sp + 24u, pc);
+    c->r[29] += 48u;
+}
+
 /* The CLUT identifier for the position (a0, a1): the y in the high bits,
  * the x in 16-word steps in the low six. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc) {

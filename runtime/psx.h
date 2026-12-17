@@ -765,6 +765,24 @@ typedef struct psx_libgpu_guard_layout {
  * level 2 always reports, anything else returns at once. */
 void psx_libgpu_rect_guard(psx_cpu *c, uint32_t pc, const psx_libgpu_guard_layout *layout);
 
+/* The two entries the load wrappers run: the image load and the
+ * attribute assembler (CLUT or texture-page), at their addresses in
+ * the game's library copy. */
+typedef struct psx_libgpu_load_layout {
+    uint32_t load_image;
+    uint32_t attribute;
+} psx_libgpu_load_layout;
+
+/* Load a 256- or 16-wide one-row image from a0 at (a1, a2) and answer
+ * its CLUT identifier as a halfword. */
+void psx_libgpu_load_clut_256(psx_cpu *c, uint32_t pc, const psx_libgpu_load_layout *layout);
+void psx_libgpu_load_clut_16(psx_cpu *c, uint32_t pc, const psx_libgpu_load_layout *layout);
+
+/* Load the texture from a0 into the mode-scaled rect (a3, stack5,
+ * stack6 scaled by the colour mode a1, stack7) and answer the
+ * texture-page identifier as a halfword. */
+void psx_libgpu_load_texture(psx_cpu *c, uint32_t pc, const psx_libgpu_load_layout *layout);
+
 /* libgpu's CLUT identifier for the position (a0, a1): y high, x in
  * 16-word steps low, as a halfword. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc);

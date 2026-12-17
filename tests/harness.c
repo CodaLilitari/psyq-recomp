@@ -339,6 +339,22 @@ void harness_gpu_rect_guard(psx_cpu *c) {
                                               0x801002A0u, 0x801002B0u, 0x801002C0u};
     psx_libgpu_rect_guard(c, 0, &l);
 }
+static void harness_gpu_load_layout(psx_libgpu_load_layout *l, psx_cpu *c) {
+    l->load_image = psx_lw(c, 0x80100250u, 0);
+    l->attribute = psx_lw(c, 0x80100254u, 0);
+}
+void harness_gpu_load_clut_256(psx_cpu *c) {
+    psx_libgpu_load_layout l; harness_gpu_load_layout(&l, c);
+    psx_libgpu_load_clut_256(c, 0, &l);
+}
+void harness_gpu_load_clut_16(psx_cpu *c) {
+    psx_libgpu_load_layout l; harness_gpu_load_layout(&l, c);
+    psx_libgpu_load_clut_16(c, 0, &l);
+}
+void harness_gpu_load_texture(psx_cpu *c) {
+    psx_libgpu_load_layout l; harness_gpu_load_layout(&l, c);
+    psx_libgpu_load_texture(c, 0, &l);
+}
 void harness_gpu_load_image(psx_cpu *c) {
     psx_libgpu_queue_layout l;
     l.guard = psx_lw(c, 0x80100248u, 0);
