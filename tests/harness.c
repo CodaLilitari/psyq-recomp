@@ -537,6 +537,34 @@ void harness_etc_drain_finish(psx_cpu *c) {
     layout.fallback_ret = 0xE3u;
     psx_libetc_drain_finish(c, 0, &layout);
 }
+void harness_etc_plant_and_clear(psx_cpu *c) {
+    psx_libetc_plantclear_layout layout;
+    layout.saved_word = 0x80100128u;
+    layout.stub_a = psx_lw(c, 0x80100050u, 0);
+    layout.ret_a = 0xE1u;
+    layout.bios_vec = psx_lw(c, 0x80100054u, 0);
+    layout.bios_no = 0x57u;
+    layout.ret_b = 0xE2u;
+    layout.cell_a = 0x80100120u;
+    layout.cell_b = 0x80100124u;
+    layout.tail_fn = psx_lw(c, 0x80100058u, 0);
+    layout.tail_ret = 0xE3u;
+    psx_libetc_plant_and_clear(c, 0, &layout);
+}
+void harness_etc_table_clear(psx_cpu *c) {
+    psx_libetc_tableclear_layout layout;
+    layout.saved_word = 0x8010012Cu;
+    layout.stub_a = psx_lw(c, 0x80100050u, 0);
+    layout.ret_a = 0xE4u;
+    layout.bios_vec = psx_lw(c, 0x80100054u, 0);
+    layout.bios_no = 0x57u;
+    layout.ret_b = 0xE5u;
+    layout.tail_a = psx_lw(c, 0x80100058u, 0);
+    layout.tail_ret_a = 0xE6u;
+    layout.tail_b = psx_lw(c, 0x8010005Cu, 0);
+    layout.tail_ret_b = 0xE7u;
+    psx_libetc_table_clear(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

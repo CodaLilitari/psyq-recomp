@@ -1592,6 +1592,60 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x70), [0xF0000009, 0x20, 0xE3, 1])
         self.assertEqual([got(0x84)[0]] + got(0x84)[2:], [0xF0000000, 0xE2, 1])
 
+    def test_native_table_clears(self):
+        """The two kernel-table clears. Both take their base
+        from the BIOS stub's answer word at +0x16c; the first
+        plants base+0x884 and +0x894 and zeroes eleven words
+        at +0x594, the second zeroes nine at +0x62c. The
+        cleared runs sit outside the read-back window, so the
+        program copies them back for the checks."""
+        a = Asm(BASE)
+        self._record_stub(a, "sA", 0x60, 0x170)
+        self._record_stub(a, "bios", 0x74, 0x174)
+        self._record_stub(a, "tail", 0x88, 0x178)
+        self._record_stub(a, "tailb", 0x9C, 0x17C)
+        a.label("plant"); a.jr(RA); a.nop()                 # natives (tests/harness.c)
+        a.label("clear"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        base = 0x80180000
+        a.li(T1, a.labels["sA"]); a.sw(T1, 0x50, S0)
+        a.li(T1, a.labels["bios"]); a.sw(T1, 0x54, S0)
+        a.li(T1, a.labels["tail"]); a.sw(T1, 0x58, S0)
+        a.li(T1, a.labels["tailb"]); a.sw(T1, 0x5C, S0)
+        a.li(T1, DATA + 0x40); a.sw(T1, 0x174, S0)          # the BIOS answer
+        a.li(T1, base); a.sw(T1, 0x1AC, S0)                 # its word at +0x16c
+        a.li(T1, 0xEEEEEEEE)
+        for at, count, tag in ((base + 0x594, 11, "fill1"), (base + 0x62C, 9, "fill2")):
+            a.li(T9, at); a.addiu(T3, ZERO, 0)
+            a.label(tag)
+            a.sw(T1, 0, T9); a.addiu(T9, T9, 4); a.addiu(T3, T3, 1)
+            a.addiu(T2, T3, -count); a.bne(T2, ZERO, tag); a.nop()
+        a.jal("plant"); a.nop()
+        a.jal("clear"); a.nop()
+        out = 0x1B0
+        for at, count, tag in ((base + 0x594, 11, "back1"), (base + 0x62C, 9, "back2")):
+            a.li(T9, at); a.addiu(T3, ZERO, 0)
+            a.label(tag)
+            a.lw(T1, 0, T9); a.nop(); a.sw(T1, out, S0); out += 4
+            a.addiu(T9, T9, 4); a.addiu(T3, T3, 1)
+            a.addiu(T2, T3, -count); a.bne(T2, ZERO, tag); a.nop()
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "tableclears",
+            overrides={"plant": "harness_etc_plant_and_clear", "clear": "harness_etc_table_clear"},
+            roots=["sA", "bios", "tail", "tailb"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x120), word(0x124)], [base + 0x884, base + 0x894])
+        self.assertEqual([word(0x1B0 + 4 * i) for i in range(20)], [0] * 20)
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60)[2:], [0xE4, 2])
+        self.assertEqual(got(0x74)[2:], [0xE5, 2])
+        self.assertEqual(got(0x88)[2:], [0xE6, 2])
+        self.assertEqual(got(0x9C)[2:], [0xE7, 1])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

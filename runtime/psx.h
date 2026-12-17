@@ -521,6 +521,33 @@ typedef struct psx_libetc_drain_layout {
  * (0xf0000009, 0x20). */
 void psx_libetc_drain_finish(psx_cpu *c, uint32_t pc, const psx_libetc_drain_layout *layout);
 
+/* A saved-return cell, a stub, a BIOS vector and number, two
+ * pointer cells and a tail stub, the calls with return
+ * addresses. */
+typedef struct psx_libetc_plantclear_layout {
+    uint32_t saved_word, stub_a, ret_a, bios_vec, bios_no, ret_b,
+        cell_a, cell_b, tail_fn, tail_ret;
+} psx_libetc_plantclear_layout;
+
+/* Save the return address, run stub A and the BIOS vector;
+ * from the base at the answer's +0x16c word, plant base+0x884
+ * and base+0x894 in the two cells, zero the eleven words at
+ * base+0x594, run the tail stub and take the return address
+ * back. */
+void psx_libetc_plant_and_clear(psx_cpu *c, uint32_t pc, const psx_libetc_plantclear_layout *layout);
+
+/* A saved-return cell, a stub, a BIOS vector and number and
+ * two tail stubs, the calls with return addresses. */
+typedef struct psx_libetc_tableclear_layout {
+    uint32_t saved_word, stub_a, ret_a, bios_vec, bios_no, ret_b,
+        tail_a, tail_ret_a, tail_b, tail_ret_b;
+} psx_libetc_tableclear_layout;
+
+/* Save the return address, run stub A and the BIOS vector;
+ * zero the nine words at the answer's +0x16c word plus 0x62c,
+ * run the two tail stubs and take the return address back. */
+void psx_libetc_table_clear(psx_cpu *c, uint32_t pc, const psx_libetc_tableclear_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
