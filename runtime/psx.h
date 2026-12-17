@@ -856,6 +856,44 @@ typedef struct psx_libgpu_display_layout {
     uint32_t fill;
 } psx_libgpu_display_layout;
 
+/* The print-then-+8 dispatch: optional level-2 print, then the +8
+ * worker with (the table's +24 word, a0, 0, 0). */
+void psx_libgpu_print_dispatch8(psx_cpu *c, uint32_t pc, const psx_libgpu_dispatch_layout *layout);
+
+/* The addresses the link dispatch needs: the debug level byte, the
+ * print pointer word, its name string, the queue-table word, the link
+ * word it tags, and the address the tag points to. */
+typedef struct psx_libgpu_link_layout {
+    uint32_t debug_base;
+    uint32_t print_word;
+    uint32_t str_name;
+    uint32_t table_word;
+    uint32_t link_word;
+    uint32_t link_next;
+} psx_libgpu_link_layout;
+
+/* The link dispatch: optional level-2 print with (a0, a1), the +44
+ * worker, then the two tag writes. Answers a0. */
+void psx_libgpu_link_dispatch(psx_cpu *c, uint32_t pc, const psx_libgpu_link_layout *layout);
+
+/* The addresses the state store needs: the debug level byte (the
+ * state copy lands 14 bytes past it), the print pointer word, its
+ * name string, the queue-table word, the set-up entry, and the copy
+ * entry. */
+typedef struct psx_libgpu_store_layout {
+    uint32_t debug_base;
+    uint32_t print_word;
+    uint32_t str_name;
+    uint32_t table_word;
+    uint32_t setup;
+    uint32_t copy;
+} psx_libgpu_store_layout;
+
+/* The state store: optional level-2 print, the set-up entry, the
+ * tag-bit write at a0+28, the +8 worker, and the 92-byte state copy.
+ * Answers a0. */
+void psx_libgpu_store_state(psx_cpu *c, uint32_t pc, const psx_libgpu_store_layout *layout);
+
 /* The flagged fill: the fill dispatch with the colour's top bit set. */
 void psx_libgpu_fill_rect_flagged(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout *layout);
 

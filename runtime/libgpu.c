@@ -530,6 +530,119 @@ void psx_libgpu_copy_state(psx_cpu *c, uint32_t pc, const psx_libgpu_copy_layout
     c->r[29] += 24u;
 }
 
+/* The print-then-+8 dispatch: at debug level 2 and up print the
+ * layout's name with a0, then call the queue table's +8 worker with
+ * (its +24 word, a0, 0, 0). Answers as the worker does. */
+void psx_libgpu_print_dispatch8(psx_cpu *c, uint32_t pc, const psx_libgpu_dispatch_layout *l) {
+    uint32_t at = c->r[4];
+    c->cycles += 14;
+    c->r[29] -= 24u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[31], pc);
+    if (psx_lbu(c, l->debug_base, pc) >= 2) {
+        c->cycles += 11;
+        c->r[4] = l->str_name;
+        c->r[5] = at;
+        psx_call(c, psx_lw(c, l->print_word, pc), pc);
+    }
+    c->cycles += 21;
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    c->r[4] = psx_lw(c, table + 24u, pc);
+    uint32_t worker = psx_lw(c, table + 8u, pc);
+    c->r[5] = at;
+    c->r[6] = 0;
+    c->r[7] = 0;
+    psx_call(c, worker, pc);
+    c->cycles += 12;
+    c->r[31] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}
+
+/* The link dispatch: at debug level 2 and up print the layout's name
+ * with (a0, a1); run the queue table's +44 worker with (a0, a1); then
+ * link: the word at the layout's link word gets the next address (low
+ * 24 bits) under a count of 4 in the top byte, and the word at a0
+ * gets the link word's own low 24 bits. Answers a0. */
+void psx_libgpu_link_dispatch(psx_cpu *c, uint32_t pc, const psx_libgpu_link_layout *l) {
+    uint32_t at = c->r[4], extra = c->r[5];
+    c->cycles += 17;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    if (psx_lbu(c, l->debug_base, pc) >= 2) {
+        c->cycles += 12;
+        c->r[4] = l->str_name;
+        c->r[5] = at;
+        c->r[6] = extra;
+        psx_call(c, psx_lw(c, l->print_word, pc), pc);
+    }
+    c->cycles += 15;
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    c->r[4] = at;
+    c->r[5] = extra;
+    psx_call(c, psx_lw(c, table + 44u, pc), pc);
+    c->cycles += 32;
+    psx_sw(c, l->link_word, (l->link_next & 0x00FFFFFFu) | 0x04000000u, pc);
+    psx_sw(c, at, l->link_word & 0x00FFFFFFu, pc);
+    c->r[2] = at;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
+/* The state store: at debug level 2 and up print the layout's name
+ * with a0; run the layout's set-up entry with (a0+28, a0); set the low
+ * 24 bits of the word at a0+28; run the queue table's +8 worker with
+ * (its +24 word, a0+28, 64, 0); then copy the 92 bytes at a0 to the
+ * layout's state (14 bytes past its debug base) through its copy
+ * entry. Answers a0. */
+void psx_libgpu_store_state(psx_cpu *c, uint32_t pc, const psx_libgpu_store_layout *l) {
+    uint32_t at = c->r[4];
+    c->cycles += 20;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    psx_sw(c, sp + 28u, c->r[31], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    if (psx_lbu(c, l->debug_base, pc) >= 2) {
+        c->cycles += 11;
+        c->r[4] = l->str_name;
+        c->r[5] = at;
+        psx_call(c, psx_lw(c, l->print_word, pc), pc);
+    }
+    c->cycles += 4;
+    c->r[4] = at + 28u;
+    c->r[5] = at;
+    psx_call(c, l->setup, pc);
+    c->cycles += 31;
+    psx_sw(c, at + 28u, psx_lw(c, at + 28u, pc) | 0x00FFFFFFu, pc);
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    c->r[4] = psx_lw(c, table + 24u, pc);
+    uint32_t worker = psx_lw(c, table + 8u, pc);
+    c->r[5] = at + 28u;
+    c->r[6] = 64;
+    c->r[7] = 0;
+    psx_call(c, worker, pc);
+    c->cycles += 4;
+    c->r[4] = l->debug_base + 14u;
+    c->r[5] = at;
+    c->r[6] = 92;
+    psx_call(c, l->copy, pc);
+    c->cycles += 23;
+    c->r[2] = at;
+    c->r[31] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
 /* The debug-level setter: store a0's low byte at the layout's debug
  * base; when it is nonzero, report the state (the layout's string with
  * the bytes at base, base-2 and base+1) through the layout's print
