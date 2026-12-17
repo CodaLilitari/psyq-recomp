@@ -289,6 +289,7 @@ int main(int argc, char **argv) {
     psx_spu_report(out);
     psx_card_report(out);
     psx_sio0_report(out);
+    psx_libpad_report(out);
     psx_memory_report(out);
     if (out != stdout) {
         fclose(out);

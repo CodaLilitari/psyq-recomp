@@ -1746,6 +1746,17 @@ void harness_cd_control_blocking(psx_cpu *c) {
     psx_libcd_control_blocking(c, 0, &w, &l);
 }
 
+/* ---- native libpad test wrappers ---------------------------------------------------------------- */
+void harness_pad_init_direct(psx_cpu *c) { psx_libpad_init_direct(c, 0); }
+void harness_pad_start_com(psx_cpu *c) { psx_libpad_start_com(c, 0); }
+void harness_pad_stop_com(psx_cpu *c) { psx_libpad_stop_com(c, 0); }
+void harness_pad_get_state(psx_cpu *c) { psx_libpad_get_state(c, 0); }
+void harness_pad_vblank_flag(psx_cpu *c) { psx_libpad_vblank_flag(c, 0); }
+void harness_pad_set_act(psx_cpu *c) { psx_libpad_set_act(c, 0); }
+void harness_pad_set_act_align(psx_cpu *c) { psx_libpad_set_act_align(c, 0); }
+void harness_pad_set_main_mode(psx_cpu *c) { psx_libpad_set_main_mode(c, 0); }
+void harness_pad_info_mode(psx_cpu *c) { psx_libpad_info_mode(c, 0); }
+
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {

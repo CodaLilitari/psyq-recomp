@@ -84,6 +84,7 @@ void psx_events(psx_cpu *c, uint32_t pc) {
             psx_gpu_vblank_event(c, when);
             psx_timers_vblank(c, when);
             if (psx_frame_hook) psx_frame_hook(psx_frames);
+            psx_libpad_vblank();
             if (psx_frame_budget && psx_frames >= psx_frame_budget)
                 psx_stop(PSX_STOP_BUDGET, pc, "%llu frames run", (unsigned long long)psx_frames);
             break;

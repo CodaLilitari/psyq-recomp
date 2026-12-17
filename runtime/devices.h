@@ -128,6 +128,11 @@ void psx_sio0_reset(void);
 void psx_sio0_event(psx_cpu *c, uint64_t now);
 void psx_sio0_report(FILE *out);
 
+/* ---- native libpad lifecycle hooks (libpad.c; replaces SIO0 pad traffic) ---------------------- */
+void psx_libpad_reset(void);
+void psx_libpad_vblank(void);
+void psx_libpad_report(FILE *out);
+
 /* ---- memory cards (card.c; the BIOS file layer in bios.c works through here) -------------------- */
 int psx_card_open(unsigned slot, const char *path);    /* load a 128 KB image, or create one formatted */
 int psx_card_present(unsigned slot);

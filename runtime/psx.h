@@ -2718,6 +2718,17 @@ static inline void psx_divu(psx_cpu *c, uint32_t n, uint32_t d) {
     c->lo = n / d; c->hi = n % d;
 }
 
+/* ---- native libpad replacement (runtime/libpad.c; bypasses SIO0 hardware) ---------------------- */
+void psx_libpad_init_direct(psx_cpu *c, uint32_t pc);
+void psx_libpad_start_com(psx_cpu *c, uint32_t pc);
+void psx_libpad_stop_com(psx_cpu *c, uint32_t pc);
+void psx_libpad_get_state(psx_cpu *c, uint32_t pc);
+void psx_libpad_vblank_flag(psx_cpu *c, uint32_t pc);
+void psx_libpad_set_act(psx_cpu *c, uint32_t pc);
+void psx_libpad_set_act_align(psx_cpu *c, uint32_t pc);
+void psx_libpad_set_main_mode(psx_cpu *c, uint32_t pc);
+void psx_libpad_info_mode(psx_cpu *c, uint32_t pc);
+
 /* At every backward branch: run what is due (device events, interrupts, the wait detectors). */
 #define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY((c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
 

@@ -8483,6 +8483,80 @@ class Runtime(unittest.TestCase):
         self.assertEqual(stop, 4, self.last_stderr)
         self.assertIn("disabled device gpu", self.last_stderr)
 
+    def test_native_libpad_runs_with_sio0_disabled(self):
+        """Native libpad delivers buttons, sticks, modes and vblank flag directly with SIO0 switched off."""
+        a = Asm(BASE)
+        for stub in ("pad_init", "pad_start", "pad_stop", "pad_state", "pad_vflag",
+                     "pad_act", "pad_align", "pad_mode", "pad_info"):
+            a.label(stub)
+            a.jr(RA)
+            a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32)
+        a.sw(RA, 28, SP)
+        # PadInitDirect(DATA+0x00, DATA+0x30)
+        a.li(A0, DATA)
+        a.li(A1, DATA + 0x30)
+        a.jal("pad_init"); a.nop()
+        # PadSetAct(0, DATA+0x60, 2) and PadSetActAlign(0, DATA+0x70)
+        a.li(A0, 0); a.li(A1, DATA + 0x60); a.li(A2, 2)
+        a.jal("pad_act"); a.nop()
+        a.li(A0, 0); a.li(A1, DATA + 0x70)
+        a.jal("pad_align"); a.nop()
+        # PadStartCom()
+        a.jal("pad_start"); a.nop()
+        # Check PadGetState(0), PadGetState(0x10), PadGetVblankFlag() twice
+        a.li(S0, DATA + 0x80)
+        a.li(A0, 0); a.jal("pad_state"); a.nop(); a.sw(V0, 0, S0)
+        a.li(A0, 0x10); a.jal("pad_state"); a.nop(); a.sw(V0, 4, S0)
+        a.jal("pad_vflag"); a.nop(); a.sw(V0, 8, S0)
+        a.jal("pad_vflag"); a.nop(); a.sw(V0, 12, S0)
+        # Copy digital 4 bytes from buf0 to DATA+0x90
+        a.li(T0, DATA); a.lw(T1, 0, T0); a.nop(); a.sw(T1, 0x10, S0)
+        # Switch to analog mode: PadSetMainMode(0, 1, 1) and query PadInfoMode(0, 1, 0)
+        a.li(A0, 0); a.li(A1, 1); a.li(A2, 1)
+        a.jal("pad_mode"); a.nop(); a.sw(V0, 0x14, S0)
+        a.li(A0, 0); a.li(A1, 1); a.li(A2, 0)
+        a.jal("pad_info"); a.nop(); a.sw(V0, 0x18, S0)
+        # PadStopCom() then PadGetState(0) -> 0
+        a.jal("pad_stop"); a.nop()
+        a.li(A0, 0); a.jal("pad_state"); a.nop(); a.sw(V0, 0x1C, S0)
+        a.lw(RA, 28, SP); a.nop()
+        a.jr(RA)
+        a.addiu(SP, SP, 32)
+
+        overrides = {
+            "pad_init": "harness_pad_init_direct",
+            "pad_start": "harness_pad_start_com",
+            "pad_stop": "harness_pad_stop_com",
+            "pad_state": "harness_pad_get_state",
+            "pad_vflag": "harness_pad_vblank_flag",
+            "pad_act": "harness_pad_set_act",
+            "pad_align": "harness_pad_set_act_align",
+            "pad_mode": "harness_pad_set_main_mode",
+            "pad_info": "harness_pad_info_mode",
+        }
+        # Hold Start (0x0008) + Cross (0x4000) -> 0x4008 pressed -> active-low ~0x4008 = 0xBFF7
+        stop, _, ram = self.run_program(
+            a, "main", "native-libpad", overrides=overrides,
+            env={"HARNESS_PAD": "0x4008", "HARNESS_DISABLE_DEVICE": "sio0"},
+        )
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0x80), 6)           # slot 0 PadStateStable
+        self.assertEqual(word(0x84), 0)           # slot 1 PadStateDiscon
+        self.assertEqual(word(0x88), 1)           # vblank flag first read
+        self.assertEqual(word(0x8C), 0)           # vblank flag cleared on second read
+        self.assertEqual(word(0x90), 0xBFF74100)  # digital packet: 00 41 F7 BF
+        self.assertEqual(word(0x94), 1)           # PadSetMainMode accepted
+        self.assertEqual(word(0x98), 7)           # PadInfoMode curID == 7 (analog)
+        self.assertEqual(word(0x9C), 0)           # PadGetState(0) == 0 after PadStopCom
+        # Analog packet left in buf0 (DATA+0x00): 00 73 F7 BF 80 80 80 80
+        self.assertEqual(word(0x00), 0xBFF77300)
+        self.assertEqual(word(0x04), 0x80808080)
+        # Slot 1 buffer (DATA+0x30): disconnected FF 00
+        self.assertEqual(ram[0x30:0x32], b"\xff\x00")
+
 
 if __name__ == "__main__":
     unittest.main()
