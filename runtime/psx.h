@@ -1095,6 +1095,22 @@ typedef struct psx_libgpu_deadline_check_layout {
  * channel like the mode worker's restart path, and answers -1. */
 void psx_libgpu_deadline_check(psx_cpu *c, uint32_t pc, const psx_libgpu_deadline_check_layout *layout);
 
+/* The list DMA starter's data: the second channel's pointer words
+ * past the port base (+20 address, +24 count, +28 control, +32 the
+ * enable read-modify-write) and the arm and wait entries. */
+typedef struct psx_libgpu_list_dma_layout {
+    uint32_t ports_base;
+    uint32_t arm;
+    uint32_t wait;
+} psx_libgpu_list_dma_layout;
+
+/* The list DMA start (list at a0, word count a1): set the enable
+ * bit, stop the channel, point it at the list's last word with the
+ * count, start it backwards (0x11000002), arm the deadline, then
+ * poll the wait entry while the channel's busy bit holds. Answers
+ * the count, or -1 when the wait fails. */
+void psx_libgpu_list_dma_start(psx_cpu *c, uint32_t pc, const psx_libgpu_list_dma_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;

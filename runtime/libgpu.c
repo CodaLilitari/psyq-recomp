@@ -2712,3 +2712,44 @@ out:
     c->r[31] = psx_lw(c, sp + 24u, pc);
     c->r[29] += 32u;
 }
+
+/* The list DMA start: see the declaration. */
+void psx_libgpu_list_dma_start(psx_cpu *c, uint32_t pc, const psx_libgpu_list_dma_layout *l) {
+    uint32_t list = c->r[4], count = c->r[5];
+    c->cycles += 62;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    uint32_t enable = psx_lw(c, l->ports_base + 32u, pc);
+    psx_sw(c, enable, psx_lw(c, enable, pc) | 0x08000000u, pc);
+    psx_sw(c, psx_lw(c, l->ports_base + 28u, pc), 0, pc);
+    psx_sw(c, psx_lw(c, l->ports_base + 20u, pc), list + count * 4u - 4u, pc);
+    psx_sw(c, psx_lw(c, l->ports_base + 24u, pc), count, pc);
+    psx_sw(c, psx_lw(c, l->ports_base + 28u, pc), 0x11000002u, pc);
+    psx_call(c, l->arm, pc);
+    c->cycles += 16;
+    c->r[2] = count;
+    if (psx_lw(c, psx_lw(c, l->ports_base + 28u, pc), pc) & 0x01000000u) {
+        c->cycles += 1;
+        for (;;) {
+            c->cycles += 2;
+            psx_call(c, l->wait, pc);
+            c->cycles += 2;
+            if (c->r[2] != 0) {
+                c->r[2] = 0xFFFFFFFFu;
+                break;
+            }
+            c->cycles += 16;
+            c->r[2] = count;
+            if (!(psx_lw(c, psx_lw(c, l->ports_base + 28u, pc), pc) & 0x01000000u)) break;
+            PSX_LOOP(c, pc + 0xC4u);
+        }
+    }
+    c->cycles += 17;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}

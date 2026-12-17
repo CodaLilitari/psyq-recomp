@@ -501,6 +501,13 @@ void harness_gpu_deadline_check(psx_cpu *c) {
     l.set_mode = psx_lw(c, 0x80100264u, 0);
     psx_libgpu_deadline_check(c, 0, &l);
 }
+void harness_gpu_list_dma(psx_cpu *c) {
+    psx_libgpu_list_dma_layout l;
+    l.ports_base = 0x80100294u;
+    l.arm = psx_lw(c, 0x80100258u, 0);
+    l.wait = psx_lw(c, 0x8010025Cu, 0);
+    psx_libgpu_list_dma_start(c, 0, &l);
+}
 void harness_gpu_forward3(psx_cpu *c) {
     psx_libgpu_entry_layout l;
     l.entry = psx_lw(c, 0x80100258u, 0);

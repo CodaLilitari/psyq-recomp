@@ -2897,6 +2897,49 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x110), uword(0x114), uword(0x118)), (0x01000000, 1025, 0x810))
         self.assertEqual((uword(0x128), uword(0x12C), uword(0x130)), (0, 0, 0x55))
 
+    def test_native_libgpu_list_dma(self):
+        """The list DMA start: the enable bit is set, the channel is
+        pointed at the list's last word with the count and started,
+        the deadline arms, and the busy poll answers the count once
+        the wait stub clears the channel; a failing wait answers -1."""
+        a = Asm(BASE)
+        a.label("armstub")
+        a.li(T9, DATA); a.lw(T2, 0x1C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x1C, T9)
+        a.jr(RA); a.nop()
+        a.label("waitstub")                                   # behaviour from the mode cell
+        a.li(T9, DATA); a.lw(T2, 0x20, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x20, T9)
+        a.lw(V0, 0x60, T9); a.nop()
+        a.bne(V0, ZERO, "waitdone"); a.nop()
+        a.sw(ZERO, 0x2DC, T9)                                 # channel done
+        a.label("waitdone"); a.jr(RA); a.nop()
+        a.label("startdma"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["armstub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, a.labels["waitstub"]); a.sw(T1, 0x25C, S0)
+        for k, off in enumerate((0xA8, 0xAC, 0xB0, 0xB4)):    # channel pointers (+20..+32)
+            a.li(T1, DATA + 0x2D4 + 4 * k); a.sw(T1, 0x294 + off - 0x94, S0)
+        a.li(T1, 0x10); a.sw(T1, 0x2E0, S0)                   # enable cell (+32 target)
+        a.li(A0, DATA + 0x300); a.li(A1, 5)
+        a.jal("startdma"); a.nop(); a.sw(V0, 0x100, S0)
+        for j in range(4):
+            a.lw(T1, 0x2D4 + 4 * j, S0); a.nop(); a.sw(T1, 0x110 + 4 * j, S0)
+        a.li(T1, 7); a.sw(T1, 0x60, S0)                       # wait now fails
+        a.li(T1, 0x20); a.sw(T1, 0x2E0, S0)
+        a.li(A0, DATA + 0x300); a.li(A1, 3)
+        a.jal("startdma"); a.nop(); a.sw(V0, 0x104, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpulistdma", overrides={"startdma": "harness_gpu_list_dma"},
+            roots=["armstub", "waitstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x100), uword(0x104)), (5, 0xFFFFFFFF))
+        self.assertEqual((uword(0x1C), uword(0x20)), (2, 2))
+        self.assertEqual((uword(0x110), uword(0x114), uword(0x118), uword(0x11C)),
+                         (DATA + 0x300 + 16, 5, 0, 0x08000010))
+
     def test_native_libgpu_rect_guard(self):
         """The rect debug guard: level 0 is silent; level 2 prints the
         info string with the name, then the rect string with x, y, w and
