@@ -340,6 +340,49 @@ void harness_etc_copy_fields(psx_cpu *c) {
     static const psx_libetc_fields_layout layout = {0x80100140u, 0x80100160u};
     psx_libetc_copy_fields(c, 0, &layout);
 }
+void harness_etc_block_init(psx_cpu *c) {
+    psx_libetc_blockinit_layout layout;
+    layout.block = 0x80100160u;
+    layout.ptr_a = 0x80100040u;
+    layout.ptr_b = 0x80100044u;
+    layout.ptr_c = 0x80100048u;
+    layout.clear_fn = psx_lw(c, 0x80100050u, 0);
+    layout.clear_count = 0x41Au;
+    layout.ret1 = 0xE1u;
+    layout.ser_fn = psx_lw(c, 0x80100054u, 0);
+    layout.ret2 = 0xE2u;
+    layout.next = psx_lw(c, 0x80100058u, 0);
+    psx_libetc_block_init(c, 0, &layout);
+}
+void harness_etc_block_open(psx_cpu *c) {
+    psx_libetc_blockopen_layout layout;
+    layout.block = 0x80100160u;
+    layout.ser_fn = psx_lw(c, 0x80100054u, 0);
+    layout.ret1 = 0xE3u;
+    layout.ptr_b = 0x80100044u;
+    layout.ptr_c = 0x80100048u;
+    layout.sync_fn = psx_lw(c, 0x8010006Cu, 0);
+    layout.ret2 = 0xE4u;
+    psx_libetc_block_open(c, 0, &layout);
+}
+void harness_etc_block_start(psx_cpu *c) {
+    psx_libetc_blockstart_layout layout;
+    layout.block2 = 0x8010019Cu;
+    layout.first_fn = psx_lw(c, 0x80100070u, 0);
+    layout.ret0 = 0xE0u;
+    layout.ser_fn = psx_lw(c, 0x80100054u, 0);
+    layout.ser_ret = 0xE5u;
+    layout.install_a = psx_lw(c, 0x80100050u, 0);
+    layout.a_ret = 0xE6u;
+    layout.table_word = 0x8010004Cu;
+    layout.install_b = psx_lw(c, 0x80100058u, 0);
+    layout.b_ret = 0xE7u;
+    layout.stub_fn = psx_lw(c, 0x80100054u, 0);
+    layout.stub_ret = 0xE8u;
+    layout.sync_fn = psx_lw(c, 0x8010006Cu, 0);
+    layout.sync_ret = 0xE9u;
+    psx_libetc_block_start(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

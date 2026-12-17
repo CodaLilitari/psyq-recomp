@@ -1096,6 +1096,77 @@ class Runtime(unittest.TestCase):
         self.assertEqual((ram[0x150], ram[0x151], ram[0x152], ram[0x153], word(0x10C)),
                          (3, 30, 40, 0x20, 0))
 
+    def test_native_block_cluster(self):
+        """The guarded block's init, open and start. The init
+        refuses a raised guard, else does its pointer writes and
+        tails into the start stub with its frame left in place
+        (main pops it back); the open raises the guard and
+        copies two fields out; the start runs on a caller frame
+        main fakes, and tears it down itself."""
+        a = Asm(BASE)
+        self._record_stub(a, "sA", 0x80, 0x5C)
+        self._record_stub(a, "sB", 0x90, 0x60)
+        self._record_stub(a, "sC", 0xA0, 0x64)
+        self._record_stub(a, "sD", 0xB0, 0x68)
+        a.label("binit"); a.jr(RA); a.nop()                 # natives (tests/harness.c)
+        a.label("bopen"); a.jr(RA); a.nop()
+        a.label("bstart"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        a.li(T1, DATA + 0x150); a.sw(T1, 0x40, S0)          # ptr cells A/B/C
+        a.li(T1, DATA + 0x152); a.sw(T1, 0x44, S0)
+        a.li(T1, DATA + 0x154); a.sw(T1, 0x48, S0)
+        a.li(T1, DATA + 0x1C0); a.sw(T1, 0x4C, S0)          # the dispatch table
+        a.li(T1, a.labels["sA"]); a.sw(T1, 0x50, S0)        # clear / install A
+        a.li(T1, a.labels["sB"]); a.sw(T1, 0x54, S0)        # ser / stub
+        a.li(T1, a.labels["sC"]); a.sw(T1, 0x58, S0)        # next / install B
+        a.li(T1, a.labels["sB"]); a.sw(T1, 0x6C, S0)        # sync
+        a.li(T1, a.labels["sD"]); a.sw(T1, 0x70, S0)        # first
+        a.li(T1, 0x1111); a.sw(T1, 0x5C, S0)                # A's answer
+        a.li(T1, 0x2222); a.sw(T1, 0x64, S0)                # C's answer
+        a.li(T1, 1); a.sh(T1, 0x160, S0)                    # guard raised
+        a.jal("binit"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.li(T1, 0xEE); a.sh(T1, 0x150, S0)
+        a.li(T1, 0x77); a.sh(T1, 0x152, S0)
+        a.sh(ZERO, 0x160, S0)
+        a.jal("binit"); a.nop(); a.addiu(SP, SP, 24)        # init left its frame...
+        a.li(S0, DATA)                                      # ...and its block in s0
+        a.li(T1, 0x1234); a.sh(T1, 0x192, S0)
+        a.li(T1, 0x0BADF00D); a.sw(T1, 0x194, S0)
+        a.jal("bopen"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.jal("bopen"); a.nop(); a.sw(V0, out, S0); out += 4          # guard now up
+        a.addiu(SP, SP, -24)
+        a.li(T1, 0xAAAA); a.sw(T1, 20, SP)
+        a.li(T1, 0xBBBB); a.sw(T1, 16, SP)
+        a.li(V0, 5); a.jal("bstart"); a.nop()
+        a.li(T9, DATA)
+        a.sw(RA, out, T9); a.sw(S0, out + 4, T9); a.sw(V0, out + 8, T9); out += 12
+        a.li(S0, DATA)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "blockcl",
+            overrides={"binit": "harness_etc_block_init",
+                       "bopen": "harness_etc_block_open",
+                       "bstart": "harness_etc_block_start"},
+            roots=["sA", "sB", "sC", "sD"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        got = lambda base: [word(base + 4 * i) for i in range(4)]  # noqa: E731
+        half = lambda o: int.from_bytes(ram[o:o + 2], "little")  # noqa: E731
+        self.assertEqual((word(0x100), word(0x104), word(0x108)), (0, DATA + 0x160, 0))
+        # open copied the fields out; the guard is up
+        self.assertEqual((half(0x160), half(0x152), word(0x154)), (1, 0x1234, 0x0BADF00D))
+        # init's pointer writes landed before open overwrote the B/C cells
+        self.assertEqual(half(0x150), 0)
+        # start tore down the fake frame, answered the guard block,
+        # stored its self pointer and kept both install answers
+        self.assertEqual((word(0x10C), word(0x110), word(0x114)), (0xAAAA, 0xBBBB, DATA + 0x160))
+        self.assertEqual((word(0x19C), word(0x1D4), word(0x1C4)), (DATA + 0x19C + 0xFDC, 0x1111, 0x2222))
+        # A: clear once + install A once; D: first once
+        self.assertEqual((got(0x80)[3], got(0xB0)[3]), (2, 1))
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

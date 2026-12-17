@@ -359,6 +359,46 @@ void psx_libetc_map_code(psx_cpu *c, uint32_t pc);
  * copies nothing. */
 void psx_libetc_move_bytes(psx_cpu *c, uint32_t pc);
 
+/* A guarded block's parts, shared by its init/open/start
+ * entries: the block (guarded by its first halfword), three
+ * register-address words and the dispatch table word. */
+typedef struct psx_libetc_blockinit_layout {
+    uint32_t block, ptr_a, ptr_b, ptr_c;
+    uint32_t clear_fn, clear_count, ret1, ser_fn, ret2, next;
+} psx_libetc_blockinit_layout;
+
+/* When the block's guard halfword is set, answer 0. Otherwise
+ * zero through ptr_b, copy that halfword through ptr_a, write
+ * 0x33333333 through ptr_c, clear the block through clear_fn,
+ * run ser_fn on block+56, then tail into next with this frame
+ * left in place for it. */
+void psx_libetc_block_init(psx_cpu *c, uint32_t pc, const psx_libetc_blockinit_layout *layout);
+
+typedef struct psx_libetc_blockopen_layout {
+    uint32_t block, ser_fn, ret1, ptr_b, ptr_c, sync_fn, ret2;
+} psx_libetc_blockopen_layout;
+
+/* When the guard halfword is set, answer 0. Otherwise run
+ * ser_fn on block+56, raise the guard, copy the halfword at
+ * block+0x32 through ptr_b and the word at block+0x34 through
+ * ptr_c, run sync_fn, and answer the block. */
+void psx_libetc_block_open(psx_cpu *c, uint32_t pc, const psx_libetc_blockopen_layout *layout);
+
+typedef struct psx_libetc_blockstart_layout {
+    uint32_t block2, first_fn, ret0, ser_fn, ser_ret;
+    uint32_t install_a, a_ret, table_word, install_b, b_ret;
+    uint32_t stub_fn, stub_ret, sync_fn, sync_ret;
+} psx_libetc_blockstart_layout;
+
+/* The init's second half (also enterable directly): run
+ * first_fn when v0 is nonzero; store block2+0xFDC at block2
+ * and run ser_fn on block2-4; raise the guard halfword at
+ * block2-0x3C; run the two installs, keeping each answer in
+ * the dispatch table (at +0x14, then +4); run the stub and
+ * the sync; answer block2-0x3C and tear down the caller's
+ * 24-byte frame (ra at +20, s0 at +16). */
+void psx_libetc_block_start(psx_cpu *c, uint32_t pc, const psx_libetc_blockstart_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
