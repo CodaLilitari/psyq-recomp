@@ -856,6 +856,27 @@ typedef struct psx_libgpu_display_layout {
     uint32_t fill;
 } psx_libgpu_display_layout;
 
+/* The flagged fill: the fill dispatch with the colour's top bit set. */
+void psx_libgpu_fill_rect_flagged(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout *layout);
+
+/* Just the queue-table word, for dispatches that need nothing else. */
+typedef struct psx_libgpu_table_layout {
+    uint32_t table_word;
+} psx_libgpu_table_layout;
+
+/* The pair dispatch: the +60 worker with 0, then the +20 worker with
+ * (a0+4, the byte at a0+3). */
+void psx_libgpu_dispatch_pair(psx_cpu *c, uint32_t pc, const psx_libgpu_table_layout *layout);
+
+/* The copy entry and its fixed source, for the state copy. */
+typedef struct psx_libgpu_copy_layout {
+    uint32_t copy;
+    uint32_t source;
+} psx_libgpu_copy_layout;
+
+/* The state copy: the copy entry with (a0, the source, 92); answers a0. */
+void psx_libgpu_copy_state(psx_cpu *c, uint32_t pc, const psx_libgpu_copy_layout *layout);
+
 /* The +8 dispatch: guard the rect at a0, then the table's +8 worker
  * with (the table's +28 word, the rect, 8, a1). */
 void psx_libgpu_dispatch8(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout *layout);

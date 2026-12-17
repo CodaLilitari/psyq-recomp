@@ -450,6 +450,86 @@ void psx_libgpu_set_mode_byte(psx_cpu *c, uint32_t pc, const psx_libgpu_mode_lay
     c->r[29] += 32u;
 }
 
+/* The flagged fill: the fill dispatch again, but the packed colour
+ * carries the top bit (0x80000000) as well. Answers as the worker does. */
+void psx_libgpu_fill_rect_flagged(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout *l) {
+    uint32_t rect = c->r[4];
+    uint32_t colour = 0x80000000u | ((c->r[7] & 0xFFu) << 16) | ((c->r[6] & 0xFFu) << 8) | (c->r[5] & 0xFFu);
+    c->cycles += 19;
+    c->r[29] -= 40u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 28u, c->r[19], pc);
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 32u, c->r[31], pc);
+    c->r[4] = l->load_name;
+    c->r[5] = rect;
+    psx_call(c, l->guard, pc);
+    c->cycles += 29;
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    c->r[4] = psx_lw(c, table + 12u, pc);
+    uint32_t worker = psx_lw(c, table + 8u, pc);
+    c->r[5] = rect;
+    c->r[6] = 8;
+    c->r[7] = colour;
+    psx_call(c, worker, pc);
+    c->cycles += 27;
+    c->r[31] = psx_lw(c, sp + 32u, pc);
+    c->r[19] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 40u;
+}
+
+/* The pair dispatch: take the byte at a0+3, run the queue table's +60
+ * worker with 0, then its +20 worker with (a0+4, the byte). Answers as
+ * the second worker does. */
+void psx_libgpu_dispatch_pair(psx_cpu *c, uint32_t pc, const psx_libgpu_table_layout *l) {
+    uint32_t at = c->r[4];
+    c->cycles += 26;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    uint32_t first = psx_lw(c, table + 60u, pc);
+    uint32_t byte = psx_lbu(c, at + 3u, pc);
+    c->r[4] = 0;
+    psx_call(c, first, pc);
+    c->cycles += 15;
+    table = psx_lw(c, l->table_word, pc);
+    c->r[4] = at + 4u;
+    c->r[5] = byte;
+    psx_call(c, psx_lw(c, table + 20u, pc), pc);
+    c->cycles += 17;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
+/* The state copy: run the layout's copy entry with (a0, the layout's
+ * source, 92) and answer a0. */
+void psx_libgpu_copy_state(psx_cpu *c, uint32_t pc, const psx_libgpu_copy_layout *l) {
+    uint32_t at = c->r[4];
+    c->cycles += 10;
+    c->r[29] -= 24u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[31], pc);
+    c->r[5] = l->source;
+    c->r[6] = 92;
+    psx_call(c, l->copy, pc);
+    c->cycles += 13;
+    c->r[2] = at;
+    c->r[31] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}
+
 /* The debug-level setter: store a0's low byte at the layout's debug
  * base; when it is nonzero, report the state (the layout's string with
  * the bytes at base, base-2 and base+1) through the layout's print

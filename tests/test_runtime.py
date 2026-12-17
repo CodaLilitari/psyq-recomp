@@ -2873,6 +2873,73 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x150), uword(0x154), uword(0x158), uword(0x15C)),
                          (5, 5, 2, 5))
 
+    def test_native_libgpu_fillflag_pair_copy(self):
+        """The flagged fill packs the colour with the top bit set; the
+        pair dispatch runs the +60 worker with 0 and then the +20
+        worker with (a0+4, the byte at a0+3), answering as the second
+        does; the state copy runs its entry with (a0, the source, 92)
+        and answers a0 whatever the copy answered."""
+        a = Asm(BASE)
+        a.label("guardstub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9); a.sw(A1, 0x04, T9); a.jr(RA); a.nop()
+        a.label("workerstub")
+        a.li(T9, DATA); a.sw(A0, 0x08, T9); a.sw(A1, 0x0C, T9)
+        a.sw(A2, 0x10, T9); a.sw(A3, 0x14, T9)
+        a.addiu(V0, ZERO, 6); a.jr(RA); a.nop()
+        a.label("w60")
+        a.li(T9, DATA); a.sw(A0, 0x18, T9); a.addiu(V0, ZERO, 3); a.jr(RA); a.nop()
+        a.label("w20")
+        a.li(T9, DATA); a.sw(A0, 0x1C, T9); a.sw(A1, 0x20, T9)
+        a.addiu(V0, ZERO, 4); a.jr(RA); a.nop()
+        a.label("copystub")
+        a.li(T9, DATA); a.sw(A0, 0x24, T9); a.sw(A1, 0x28, T9); a.sw(A2, 0x2C, T9)
+        a.addiu(V0, ZERO, 77); a.jr(RA); a.nop()
+        a.label("fillf"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("pair"); a.jr(RA); a.nop()
+        a.label("copy"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["guardstub"]); a.sw(T1, 0x264, S0)
+        a.li(T1, a.labels["copystub"]); a.sw(T1, 0x270, S0)
+        a.li(T1, DATA + 0x2A0); a.sw(T1, 0x240, S0)
+        a.li(T1, a.labels["workerstub"]); a.sw(T1, 0x2A0 + 8, S0)
+        a.li(T1, a.labels["w60"]); a.sw(T1, 0x2A0 + 60, S0)
+        a.li(T1, a.labels["w20"]); a.sw(T1, 0x2A0 + 20, S0)
+        a.li(T1, 0x11223344); a.sw(T1, 0x2A0 + 12, S0)
+        a.li(A0, DATA + 0x80); a.li(A1, 0x11); a.li(A2, 0x22); a.li(A3, 0x33)
+        a.jal("fillf"); a.nop(); a.sw(V0, 0x100, S0)
+        for i, src in enumerate((0x00, 0x04, 0x08, 0x0C, 0x10, 0x14)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x104 + 4 * i, S0)
+        a.li(T1, 0x99); a.sb(T1, 0x83, S0)
+        a.li(A0, DATA + 0x80)
+        a.jal("pair"); a.nop(); a.sw(V0, 0x11C, S0)
+        for i, src in enumerate((0x18, 0x1C, 0x20)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x120 + 4 * i, S0)
+        a.li(A0, DATA + 0x88)
+        a.jal("copy"); a.nop(); a.sw(V0, 0x12C, S0)
+        for i, src in enumerate((0x24, 0x28, 0x2C)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x130 + 4 * i, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpufillflag",
+            overrides={"fillf": "harness_gpu_fill_flagged",
+                       "pair": "harness_gpu_dispatch_pair",
+                       "copy": "harness_gpu_copy_state"},
+            roots=["guardstub", "workerstub", "w60", "w20", "copystub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        rect = DATA + 0x80
+        self.assertEqual(uword(0x100), 6)
+        self.assertEqual(tuple(uword(0x104 + 4 * i) for i in range(6)),
+                         (DATA + 0x2E0, rect, 0x11223344, rect, 8, 0x80332211))
+        self.assertEqual(uword(0x11C), 4)
+        self.assertEqual((uword(0x120), uword(0x124), uword(0x128)),
+                         (0, rect + 4, 0x99))
+        self.assertEqual(uword(0x12C), rect + 8)
+        self.assertEqual((uword(0x130), uword(0x134), uword(0x138)),
+                         (rect + 8, DATA + 0x2E8, 92))
+
     def test_native_libgpu_display(self):
         """The byte fill and the display setter: the fill writes the byte
         count times (and nothing at count zero, answering -1 either way);
