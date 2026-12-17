@@ -9540,6 +9540,40 @@ class Runtime(unittest.TestCase):
             self.assertEqual(word(0x110), 0x02000200)   # raw[12..15]: MSF 00:02:00 + mode 2
             self.assertEqual(word(0x120), 0xCAFEBABE)   # raw[24..27]: payload advanced past 12-byte header
 
+    def test_libgpu_direct_reset_graph_mode3_and_guest_env(self):
+        """ResetGraph(3) preserves display enable, and psx_libgpu_direct_init_guest_env writes 1024x512 VRAM bounds."""
+        a = Asm(BASE)
+        for name in ("g_reset", "g_mask", "g_init_env", "g_stat"):
+            a.label(name); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP); a.li(S0, DATA)
+        # Cold reset (mode 0) -> display disabled (GPUSTAT bit 23 = 1)
+        a.li(A0, 0); a.jal("g_reset"); a.nop()
+        a.jal("g_stat"); a.nop(); a.sw(V0, 0x00, S0)
+        # Enable display -> bit 23 = 0
+        a.li(A0, 1); a.jal("g_mask"); a.nop()
+        # Warm reset (mode 3) -> MUST preserve display enable (bit 23 = 0)
+        a.li(A0, 3); a.jal("g_reset"); a.nop()
+        a.jal("g_stat"); a.nop(); a.sw(V0, 0x04, S0)
+        # Populate guest GPU_ENV header at DATA+0x20
+        a.addiu(A0, S0, 0x20); a.jal("g_init_env"); a.nop()
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+        overrides = {
+            "g_reset": "harness_gpu_direct_reset_graph",
+            "g_mask": "harness_gpu_direct_set_disp_mask",
+            "g_init_env": "harness_gpu_direct_init_env",
+            "g_stat": "harness_gpu_direct_get_stat",
+        }
+        stop, _, ram = self.run_program(
+            a, "main", "gpu-direct-mode3-env", overrides=overrides,
+            env={"HARNESS_DISABLE_DEVICE": "gpu"},
+        )
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertTrue(word(0x00) & (1 << 23))       # mode 0 blanks display
+        self.assertFalse(word(0x04) & (1 << 23))      # mode 3 keeps display enabled
+        self.assertEqual(ram[0x20:0x28], bytes([2, 1, 0, 0, 0x00, 0x04, 0x00, 0x02]))
+
 
 if __name__ == "__main__":
     unittest.main()

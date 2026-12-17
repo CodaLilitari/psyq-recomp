@@ -57,13 +57,26 @@ void psx_libgpu_direct_reset_graph(psx_cpu *c, uint32_t pc, uint32_t reset_cb_ad
             c->r[4] = saved_a0;
         }
         draw_sync_cb = 0;
-        psx_gpu_gp1(0x00000000u);   /* GP1(00h): reset GPU */
-        psx_gpu_gp1(0x03000001u);   /* GP1(03h): display off until SetDispMask(1) */
+        if (mode == 3u) {
+            /* Warm reset: clear command queue and IRQ without resetting display mode/enable. */
+            psx_gpu_gp1(0x02000000u);
+            psx_gpu_gp1(0x01000000u);
+        } else {
+            psx_gpu_gp1(0x00000000u);   /* GP1(00h): reset GPU */
+            psx_gpu_gp1(0x03000001u);   /* GP1(03h): display off until SetDispMask(1) */
+        }
         psx_note_progress();
     } else if (mode == 1u) {
+        psx_gpu_gp1(0x02000000u);   /* GP1(02h): acknowledge GPU IRQ */
         psx_gpu_gp1(0x01000000u);   /* GP1(01h): reset command buffer */
     }
     c->r[2] = 0u;
+}
+
+void psx_libgpu_direct_init_guest_env(uint32_t env_addr) {
+    if (!env_addr) return;
+    uint8_t hdr[8] = { 2u, 1u, 0u, (uint8_t)(video_mode & 1u), 0x00u, 0x04u, 0x00u, 0x02u };
+    psx_guest_write(env_addr, hdr, sizeof hdr);
 }
 
 void psx_libgpu_direct_set_debug(psx_cpu *c, uint32_t pc) {

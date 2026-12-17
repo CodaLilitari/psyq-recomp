@@ -2770,6 +2770,7 @@ void psx_libmcrd_delete_file(psx_cpu *c, uint32_t pc);
 
 /* ---- native direct libgpu replacement (runtime/libgpu_direct.c; bypasses GPU/DMA2/DMA6) ------- */
 void psx_libgpu_direct_reset_graph(psx_cpu *c, uint32_t pc, uint32_t reset_cb_addr);
+void psx_libgpu_direct_init_guest_env(uint32_t env_addr);
 void psx_libgpu_direct_set_debug(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_draw_sync_cb(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_set_disp_mask(psx_cpu *c, uint32_t pc);

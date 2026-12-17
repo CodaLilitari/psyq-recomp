@@ -1798,6 +1798,8 @@ void harness_mcrd_format(psx_cpu *c) { psx_libmcrd_format(c, 0); }
 
 /* ---- direct libgpu test wrappers ---------------------------------------------------------------- */
 void harness_gpu_direct_reset_graph(psx_cpu *c) { psx_libgpu_direct_reset_graph(c, 0, 0); }
+void harness_gpu_direct_init_env(psx_cpu *c) { psx_libgpu_direct_init_guest_env(c->r[4]); }
+void harness_gpu_direct_get_stat(psx_cpu *c) { c->r[2] = psx_gpu_stat(c->cycles); }
 void harness_gpu_direct_set_disp_mask(psx_cpu *c) { psx_libgpu_direct_set_disp_mask(c, 0); }
 void harness_gpu_direct_draw_sync(psx_cpu *c) { psx_libgpu_direct_draw_sync(c, 0); }
 void harness_gpu_direct_clear_image(psx_cpu *c) { psx_libgpu_direct_clear_image(c, 0); }
