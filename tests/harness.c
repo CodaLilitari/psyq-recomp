@@ -708,6 +708,24 @@ void harness_cd_double_read(psx_cpu *c) {
     layout.dest = 0x80100140u;
     psx_libcd_double_read(c, 0, &layout);
 }
+static void harness_slot_state(psx_cpu *c, uint32_t clear_word, uint32_t name_open) {
+    psx_libetc_slotstate_layout layout;
+    layout.state = 0x80100100u;
+    layout.slot_word = 0x8010010Cu;
+    layout.clear_word = clear_word;
+    layout.name_init = 0xB000u;
+    layout.name_open = name_open;
+    layout.claim_fn = psx_lw(c, 0x80100040u, 0);
+    layout.claim_ret_init = 0xE1u;
+    layout.claim_ret_open = 0xE3u;
+    layout.open_fn = psx_lw(c, 0x80100044u, 0);
+    layout.open_ret = 0xE2u;
+    layout.close_fn = psx_lw(c, 0x80100048u, 0);
+    layout.close_ret = 0xE4u;
+    psx_libetc_slot_state(c, 0, &layout);
+}
+void harness_etc_slot_state_a(psx_cpu *c) { harness_slot_state(c, 0x80100180u, 0xB005u); }
+void harness_etc_slot_state_b(psx_cpu *c) { harness_slot_state(c, 0x80100184u, 0xB006u); }
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

@@ -1722,6 +1722,88 @@ void psx_libetc_state_reset(psx_cpu *c, uint32_t pc, const psx_libetc_reset_layo
     c->r[29] = sp + 0x18u;
 }
 
+void psx_libetc_slot_state(psx_cpu *c, uint32_t pc, const psx_libetc_slotstate_layout *l) {
+    c->cycles += 16;
+    uint32_t sp = c->r[29] - 0x20u;
+    c->r[29] = sp;
+    psx_sw(c, sp + 0x14u, c->r[17], pc);
+    psx_sw(c, sp + 0x18u, c->r[31], pc);
+    psx_sw(c, sp + 0x10u, c->r[16], pc);
+    uint32_t cell = c->r[4];
+    c->r[17] = cell;
+    uint32_t value = psx_lw(c, cell, pc);
+    c->r[16] = 10;
+    c->r[2] = 0;
+    if (value == 10u) {
+        c->cycles += 10;
+        c->r[16] = l->state;
+        if (psx_lw(c, l->state, pc) != 0) {
+            c->r[2] = 1;
+        } else {
+            c->cycles += 3;
+            c->r[4] = l->state + 0x1Cu;
+            c->r[5] = 0x8001u;
+            c->r[31] = l->open_ret;
+            psx_call(c, l->open_fn, pc);
+            c->cycles += 3;
+            uint32_t got = c->r[2];
+            psx_sw(c, l->state + 0xCu, got, pc);
+            if ((int32_t)got >= 0) goto open_claim;
+            c->cycles += 6;
+            psx_sw(c, l->state, 5, pc);
+            c->r[2] = 1;
+        }
+    } else if ((int32_t)value < 11) {
+        c->cycles += 2;
+        c->cycles += 2;
+        if (value == 0) {
+            c->cycles += 6;
+            c->r[4] = l->name_init;
+            c->r[31] = l->claim_ret_init;
+            psx_sw(c, l->clear_word, 0, pc);
+            psx_call(c, l->claim_fn, pc);
+            c->cycles += 3;
+            psx_sw(c, cell, 10, pc);
+            c->cycles += 1;
+            c->r[2] = 0;
+        } else {
+            c->cycles += 2;
+        }
+    } else {
+        c->cycles += 2;
+        c->cycles += 2;
+        if (value == 11u) goto open_claim;
+        c->cycles += 2;
+        if (value == 20u) {
+            c->cycles += 9;
+            c->r[16] = l->slot_word;
+            c->r[4] = psx_lw(c, l->slot_word, pc);
+            c->r[31] = l->close_ret;
+            psx_call(c, l->close_fn, pc);
+            c->cycles += 5;
+            psx_sw(c, l->slot_word, 0xFFFFFFFFu, pc);
+            c->r[2] = 1;
+        } else {
+            c->cycles += 2;
+        }
+    }
+    goto done;
+open_claim:
+    c->cycles += 6;
+    c->r[4] = l->name_open;
+    c->r[31] = l->claim_ret_open;
+    psx_sw(c, cell, 20, pc);
+    psx_call(c, l->claim_fn, pc);
+    c->cycles += 2;
+    c->r[2] = 0;
+done:
+    c->cycles += 17;
+    c->r[31] = psx_lw(c, sp + 0x18u, pc);
+    c->r[17] = psx_lw(c, sp + 0x14u, pc);
+    c->r[16] = psx_lw(c, sp + 0x10u, pc);
+    c->r[29] = sp + 0x20u;
+}
+
 void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *l) {
     c->cycles += 4;
     uint32_t sp = call_frame_open(c, pc);

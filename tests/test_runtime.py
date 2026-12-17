@@ -2027,6 +2027,77 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x60)[2:], [0xE3, 6])          # resets + reads
         self.assertEqual(got(0x74)[2:], [0xE4, 5])          # resets + waits
 
+    def test_native_slot_states(self):
+        """The twin slot state machines. The drive covers
+        every state value: 0 claims and becomes 10, 5 idles,
+        10 refuses on a set state word, plants 5 there on a
+        negative open answer, and falls into the open claim
+        on a good one; 11 claims open and becomes 20; 20
+        closes the slot; 99 idles. The second twin clears
+        its own word."""
+        a = Asm(BASE)
+        self._record_stub(a, "claim", 0x60, 0x170)
+        self._record_stub(a, "open", 0x74, 0x174)
+        self._record_stub(a, "close", 0x88, 0x178)
+        a.label("slota"); a.jr(RA); a.nop()                 # natives (tests/harness.c)
+        a.label("slotb"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x190
+        a.li(T1, a.labels["claim"]); a.sw(T1, 0x40, S0)
+        a.li(T1, a.labels["open"]); a.sw(T1, 0x44, S0)
+        a.li(T1, a.labels["close"]); a.sw(T1, 0x48, S0)
+        a.li(T1, 1); a.sw(T1, 0x180, S0)                    # clear word A
+        a.li(T1, 1); a.sw(T1, 0x184, S0)                    # clear word B
+        a.li(A0, DATA + 0x188); a.jal("slota"); a.nop()     # cell 0 -> claim, 10
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 5); a.sw(T1, 0x188, S0)
+        a.li(A0, DATA + 0x188); a.jal("slota"); a.nop()     # 5: idle
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 10); a.sw(T1, 0x188, S0)
+        a.li(T1, 7); a.sw(T1, 0x100, S0)                    # state word set
+        a.li(A0, DATA + 0x188); a.jal("slota"); a.nop()     # 10: refuse
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x100, S0)
+        a.li(T1, -3); a.sw(T1, 0x174, S0)                   # open fails
+        a.li(A0, DATA + 0x188); a.jal("slota"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x100, S0)
+        a.li(T1, 4); a.sw(T1, 0x174, S0)                    # open succeeds
+        a.li(A0, DATA + 0x188); a.jal("slota"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 11); a.sw(T1, 0x188, S0)
+        a.li(A0, DATA + 0x188); a.jal("slota"); a.nop()     # 11: open claim
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 0x66); a.sw(T1, 0x10C, S0)                 # the slot value
+        a.li(T1, 20); a.sw(T1, 0x188, S0)
+        a.li(A0, DATA + 0x188); a.jal("slota"); a.nop()     # 20: close
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 99); a.sw(T1, 0x188, S0)
+        a.li(A0, DATA + 0x188); a.jal("slota"); a.nop()     # 99: idle
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x188, S0)
+        a.li(A0, DATA + 0x188); a.jal("slotb"); a.nop()     # twin B claims
+        a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "slotstates",
+            overrides={"slota": "harness_etc_slot_state_a", "slotb": "harness_etc_slot_state_b"},
+            roots=["claim", "open", "close"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x190 + 4 * i) for i in range(9)],
+                         [0, 0, 1, 1, 0, 0, 1, 0, 0])
+        self.assertEqual([word(0x180), word(0x184)], [0, 0])  # both clear words hit
+        self.assertEqual(word(0x188), 10)                   # twin B's claim stands
+        self.assertEqual(word(0x100), 0)                    # state word after reset
+        self.assertEqual(word(0x10C), 0xFFFFFFFF)           # slot closed to -1
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual([got(0x60)[0]] + got(0x60)[2:], [0xB000, 0xE1, 4])
+        self.assertEqual([got(0x74)[0]] + got(0x74)[2:], [DATA + 0x11C, 0xE2, 2])
+        self.assertEqual([got(0x88)[0]] + got(0x88)[2:], [0x66, 0xE4, 1])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

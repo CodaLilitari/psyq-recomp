@@ -652,6 +652,26 @@ typedef struct psx_libetc_reset_layout {
  * words across the base. The answer is the finisher's. */
 void psx_libetc_state_reset(psx_cpu *c, uint32_t pc, const psx_libetc_reset_layout *layout);
 
+/* A state block and its slot word, a clear word, two claim
+ * names, and claim, open and close callees with their return
+ * addresses. */
+typedef struct psx_libetc_slotstate_layout {
+    uint32_t state, slot_word, clear_word, name_init, name_open,
+        claim_fn, claim_ret_init, claim_ret_open,
+        open_fn, open_ret, close_fn, close_ret;
+} psx_libetc_slotstate_layout;
+
+/* Drive the word at a0 as a state: 0 clears the clear word,
+ * claims under the init name, becomes 10 and answers 0; 10
+ * answers 1 while the state word is set, else opens through
+ * the open callee on (state+0x1c, 0x8001), keeping its
+ * answer at state+0xc — a negative answer plants 5 in the
+ * state word and answers 1, else it falls into the 11 case;
+ * 11 claims under the open name, becomes 20 and answers 0;
+ * 20 closes the slot word's value through the close callee,
+ * plants -1 there and answers 1; anything else answers 0. */
+void psx_libetc_slot_state(psx_cpu *c, uint32_t pc, const psx_libetc_slotstate_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
