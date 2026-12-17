@@ -886,6 +886,23 @@ typedef struct psx_libgpu_font_layout {
  * answering stream+16 (0 when the current stream has no text). */
 void psx_libgpu_font_flush(psx_cpu *c, uint32_t pc, const psx_libgpu_font_layout *layout);
 
+/* The addresses the formatted print needs: the stream array (as for
+ * the font flush), the count and current-index words, the conversion
+ * jump table, the word holding the hex-digit string, and the
+ * string-length entry. */
+typedef struct psx_libgpu_print_layout {
+    uint32_t structs;
+    uint32_t count_word;
+    uint32_t cur_word;
+    uint32_t jump_table;
+    uint32_t hex_word;
+    uint32_t strlen;
+} psx_libgpu_print_layout;
+
+/* The formatted print: append to a text stream, answering the used
+ * count, or -1 when the stream is missing or full. */
+void psx_libgpu_font_print(psx_cpu *c, uint32_t pc, const psx_libgpu_print_layout *layout);
+
 /* The print-then-+8 dispatch: optional level-2 print, then the +8
  * worker with (the table's +24 word, a0, 0, 0). */
 void psx_libgpu_print_dispatch8(psx_cpu *c, uint32_t pc, const psx_libgpu_dispatch_layout *layout);

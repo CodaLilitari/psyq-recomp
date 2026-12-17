@@ -3297,6 +3297,84 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x144), uword(0x148)), (0, 1))
         self.assertEqual((uword(0x14C), uword(0x150), uword(0x154)), (env, 4, 0x1808))
 
+    def test_native_libgpu_font_print(self):
+        """The formatted print appends to the stream: %5d of -42
+        space-pads to '  -42', %04x zero-pads, %c and %s and %% work,
+        the answer is the used count with a terminating zero; a
+        second call appends; a full stream answers -1; with a0 itself
+        a format pointer the current stream is used and the arguments
+        start at a1."""
+        a = Asm(BASE)
+        a.label("lenstub")
+        a.addiu(V0, ZERO, 0)
+        a.label("lenloop"); a.lbu(T0, 0, A0); a.nop()
+        a.beq(T0, ZERO, "lendone"); a.nop()
+        a.addiu(A0, A0, 1); a.addiu(V0, V0, 1); a.b("lenloop"); a.nop()
+        a.label("lendone"); a.jr(RA); a.nop()
+        a.label("fontp"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -64); a.sw(RA, 60, SP)
+        a.li(S0, DATA)
+        for i in range(33):
+            a.li(T1, 0x8008A1A0); a.sw(T1, 0x600 + 4 * i, S0)
+        a.li(T1, 0x8008A0E8); a.sw(T1, 0x600, S0); a.sw(T1, 0x600 + 4 * 32, S0)
+        a.li(T1, 0x8008A160); a.sw(T1, 0x600 + 4 * 11, S0)
+        a.li(T1, 0x8008A068); a.sw(T1, 0x600 + 4 * 12, S0)
+        a.li(T1, 0x8008A180); a.sw(T1, 0x600 + 4 * 27, S0)
+        a.li(T1, DATA + 0x690); a.sw(T1, 0x24C, S0)
+        a.li(T1, a.labels["lenstub"]); a.sw(T1, 0x250, S0)
+        for i, ch in enumerate(b"0123456789abcdef"):
+            a.li(T1, ch); a.sb(T1, 0x690 + i, S0)
+        for i, ch in enumerate(b"v=%5d|%04x|%c|%s|%%\x00"):
+            a.li(T1, ch); a.sb(T1, 0x6C0 + i, S0)
+        for i, ch in enumerate(b"hi\x00"):
+            a.li(T1, ch); a.sb(T1, 0x6E0 + i, S0)
+        for i, ch in enumerate(b"n=%d\x00"):
+            a.li(T1, ch); a.sb(T1, 0x6F0 + i, S0)
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x244, S0)
+        s = 0x380
+        a.li(T1, 60); a.sw(T1, s + 28, S0)
+        a.li(T1, DATA + 0x400); a.sw(T1, s + 36, S0)
+        a.sw(ZERO, s + 40, S0)
+        a.addiu(A0, ZERO, 0); a.li(A1, DATA + 0x6C0)
+        a.li(A2, -42); a.li(A3, 0xAB)
+        a.li(T1, 0x4B); a.sw(T1, 16, SP)
+        a.li(T1, DATA + 0x6E0); a.sw(T1, 20, SP)
+        a.jal("fontp"); a.nop(); a.sw(V0, 0x100, S0)
+        a.li(T2, DATA + 0x108); a.li(T3, DATA + 0x400); a.addiu(T0, ZERO, 22)
+        a.label("cpy1"); a.lbu(T1, 0, T3); a.addiu(T3, T3, 1)
+        a.sb(T1, 0, T2); a.addiu(T2, T2, 1)
+        a.addiu(T0, T0, -1); a.bne(T0, ZERO, "cpy1"); a.nop()
+        for i, ch in enumerate(b"%d\x00"):
+            a.li(T1, ch); a.sb(T1, 0x6C0 + i, S0)
+        a.addiu(A0, ZERO, 0); a.li(A1, DATA + 0x6C0); a.addiu(A2, ZERO, 7)
+        a.jal("fontp"); a.nop(); a.sw(V0, 0x104, S0)
+        a.li(T1, 20); a.sw(T1, s + 28, S0)
+        a.li(T1, 0x78); a.sb(T1, 0x6C0, S0); a.sb(ZERO, 0x6C1, S0)
+        a.addiu(A0, ZERO, 0); a.li(A1, DATA + 0x6C0)
+        a.jal("fontp"); a.nop(); a.sw(V0, 0x120, S0)
+        a.li(T1, 60); a.sw(T1, s + 28, S0); a.sw(ZERO, s + 40, S0)
+        a.sw(ZERO, 0x248, S0)
+        a.li(A0, DATA + 0x6F0); a.addiu(A1, ZERO, 123)
+        a.jal("fontp"); a.nop(); a.sw(V0, 0x124, S0)
+        a.li(T2, DATA + 0x128); a.li(T3, DATA + 0x400); a.addiu(T0, ZERO, 7)
+        a.label("cpy2"); a.lbu(T1, 0, T3); a.addiu(T3, T3, 1)
+        a.sb(T1, 0, T2); a.addiu(T2, T2, 1)
+        a.addiu(T0, T0, -1); a.bne(T0, ZERO, "cpy2"); a.nop()
+        a.lw(RA, 60, SP); a.jr(RA); a.addiu(SP, SP, 64)
+        stop, _, ram = self.run_program(
+            a, "main", "gpufontprint",
+            overrides={"fontp": "harness_gpu_font_print"},
+            roots=["lenstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(uword(0x100), 19, bytes(ram[0x108:0x130]))
+        self.assertEqual(bytes(ram[0x108:0x108 + 20]), b"v=  -42|00ab|K|hi|%\x00")
+        self.assertEqual(uword(0x104), 20)
+        self.assertEqual(uword(0x120), 0xFFFFFFFF)
+        self.assertEqual(uword(0x124), 5)
+        self.assertEqual(bytes(ram[0x128:0x128 + 6]), b"n=123\x00")
+
     def test_native_libgpu_display(self):
         """The byte fill and the display setter: the fill writes the byte
         count times (and nothing at count zero, answering -1 either way);

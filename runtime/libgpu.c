@@ -1050,6 +1050,282 @@ epilogue:
     c->r[29] += 80u;
 }
 
+/* The formatted print: append formatted text to one of the layout's
+ * 48-byte streams (the same array the font flush renders). With a0 a
+ * stream index in range of the count word, the format is a1 and the
+ * arguments follow it; otherwise the current-index word names the
+ * stream and a0 itself is the format. Text lands at the stream's +36
+ * pointer plus its +40 used count, bounded by its +28 capacity (the
+ * answer is -1 when full, else the used count at the end, with a
+ * terminating zero stored). Conversions come from the layout's jump
+ * table indexed by the specifier less 'X' (33 entries): signed
+ * decimal with the 0xCCCCCCCD divide-by-ten, hex through the digit
+ * string its word points to, a single character, and a string
+ * measured by the length entry; a width and a leading zero pad as in
+ * printf, and %% emits one '%'. Digits are built downward from the
+ * argument-pointer slot on the stack. */
+void psx_libgpu_font_print(psx_cpu *c, uint32_t pc, const psx_libgpu_print_layout *l) {
+    uint32_t arg = c->r[4];
+    uint32_t len = c->r[5];
+    c->cycles += 29;
+    uint32_t old_sp = c->r[29];
+    psx_sw(c, old_sp, c->r[4], pc);
+    psx_sw(c, old_sp + 4u, c->r[5], pc);
+    psx_sw(c, old_sp + 8u, c->r[6], pc);
+    psx_sw(c, old_sp + 12u, c->r[7], pc);
+    c->r[29] -= 568u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 560u, c->r[31], pc);
+    psx_sw(c, sp + 556u, c->r[21], pc);
+    psx_sw(c, sp + 552u, c->r[20], pc);
+    psx_sw(c, sp + 548u, c->r[19], pc);
+    psx_sw(c, sp + 544u, c->r[18], pc);
+    psx_sw(c, sp + 540u, c->r[17], pc);
+    psx_sw(c, sp + 536u, c->r[16], pc);
+    psx_sw(c, sp + 568u, arg, pc);
+    psx_sw(c, sp + 528u, sp + 572u, pc);
+    uint32_t fmt;
+    int chosen = 0;
+    if ((int32_t)arg >= 0) {
+        c->cycles += 10;
+        if ((int32_t)arg < (int32_t)psx_lw(c, l->count_word, pc)) chosen = 1;
+    }
+    if (chosen) {
+        c->cycles += 7;
+        fmt = psx_lw(c, sp + 572u, pc);
+        psx_sw(c, sp + 528u, sp + 576u, pc);
+    } else {
+        c->cycles += 21;
+        uint32_t cur = psx_lw(c, l->cur_word, pc);
+        fmt = arg;
+        psx_sw(c, sp + 568u, cur, pc);
+        if (psx_lw(c, l->structs + cur * 48u + 36u, pc) == 0) {
+            c->cycles += 2;
+            c->r[2] = 0xFFFFFFFFu;
+            goto epilogue;
+        }
+    }
+    {
+    uint32_t s = l->structs + psx_lw(c, sp + 568u, pc) * 48u;
+    c->cycles += 26;
+    if ((int32_t)psx_lw(c, s + 28u, pc) < (int32_t)psx_lw(c, s + 40u, pc)) {
+        PSX_LOOP(c, pc + 0xC8u);
+        c->cycles += 2;
+        c->r[2] = 0xFFFFFFFFu;
+        goto epilogue;
+    }
+    c->cycles += 8;
+    int32_t ch = (int8_t)psx_lb(c, fmt, pc);
+    if (ch == 0) goto finish;
+    c->cycles += 3;
+    for (;;) {
+        uint32_t width = 0, zpad = 0;
+        c->cycles += 2;
+        if (ch == 37) {
+            c->cycles += 9;
+            fmt += 1u;
+            ch = (int8_t)psx_lb(c, fmt, pc);
+            if (ch != 37) {
+                c->cycles += 4;
+                zpad = (ch == 48);
+                for (;;) {
+                    c->cycles += 4;
+                    if ((uint32_t)(ch - 48) >= 10u) break;
+                    PSX_LOOP(c, pc + 0x16Cu);
+                    c->cycles += 11;
+                    width = width * 10u + (uint32_t)(ch - 48);
+                    fmt += 1u;
+                    ch = (int8_t)psx_lb(c, fmt, pc);
+                }
+                c->cycles += 2;
+                if ((int32_t)width <= 0) {
+                    c->cycles += 1;
+                    width = 1;
+                }
+                c->cycles += 3;
+                uint32_t digits = sp + 528u;
+                uint32_t spec = (uint32_t)(ch - 88);
+                if (spec < 33u) {
+                    c->cycles += 11;
+                    uint32_t target = psx_lw(c, l->jump_table + spec * 4u, pc);
+                    if (target == pc + 0x1A8u) {          /* d */
+                        c->cycles += 15;
+                        uint32_t ap = psx_lw(c, sp + 528u, pc);
+                        uint32_t val = psx_lw(c, ap, pc);
+                        psx_sw(c, sp + 528u, ap + 4u, pc);
+                        uint32_t sign = 0;
+                        if ((int32_t)val < 0) {
+                            c->cycles += 3;
+                            val = 0u - val;
+                            sign = 45;
+                        } else {
+                            c->cycles += 1;
+                        }
+                        c->cycles += 1;
+                        len = 0;
+                        for (;;) {
+                            c->cycles += 22;
+                            uint32_t q = (uint32_t)(((uint64_t)val * 0xCCCCCCCDull) >> 32) >> 3;
+                            digits -= 1u;
+                            len += 1u;
+                            psx_sb(c, digits, val - q * 10u + 48u, pc);
+                            val = q;
+                            c->cycles += 2;
+                            if (val == 0) break;
+                            PSX_LOOP(c, pc + 0x208u);
+                        }
+                        c->cycles += 2;
+                        if (sign == 0) goto pad;
+                        c->cycles += 5;
+                        digits -= 1u;
+                        psx_sb(c, digits, sign, pc);
+                        len += 1u;
+                        c->cycles += 1;
+                        goto pad;
+                    } else if (target == pc + 0x228u) {   /* x, X */
+                        c->cycles += 14;
+                        uint32_t ap = psx_lw(c, sp + 528u, pc);
+                        uint32_t val = psx_lw(c, ap, pc);
+                        psx_sw(c, sp + 528u, ap + 4u, pc);
+                        len = 0;
+                        c->cycles += 1;
+                        digits -= 1u;
+                        for (;;) {
+                            c->cycles += 18;
+                            uint32_t dt = psx_lw(c, l->hex_word, pc);
+                            uint32_t db = psx_lbu(c, dt + (val & 15u), pc);
+                            val >>= 4;
+                            len += 1u;
+                            psx_sb(c, digits, db, pc);
+                            c->cycles += 2;
+                            digits -= 1u;
+                            if (val == 0) break;
+                            PSX_LOOP(c, pc + 0x264u);
+                        }
+                        c->cycles += 4;
+                        digits += 1u;
+                        if (zpad != 0) {
+                            c->cycles += 2;
+                            if ((int32_t)len < (int32_t)width) {
+                                for (;;) {
+                                    c->cycles += 6;
+                                    digits -= 1u;
+                                    len += 1u;
+                                    psx_sb(c, digits, 48, pc);
+                                    if (!((int32_t)len < (int32_t)width)) break;
+                                    PSX_LOOP(c, pc + 0x290u);
+                                }
+                                c->cycles += 4;
+                                goto copy;
+                            }
+                            goto copy;
+                        }
+                    } else if (target == pc + 0x2A0u) {   /* c */
+                        c->cycles += 18;
+                        digits -= 1u;
+                        uint32_t ap = psx_lw(c, sp + 528u, pc);
+                        psx_sb(c, digits, psx_lbu(c, ap, pc), pc);
+                        psx_sw(c, sp + 528u, ap + 4u, pc);
+                        len = 1;
+                    } else if (target == pc + 0x2C0u) {   /* s */
+                        c->cycles += 16;
+                        uint32_t ap = psx_lw(c, sp + 528u, pc);
+                        digits = psx_lw(c, ap, pc);
+                        psx_sw(c, sp + 528u, ap + 4u, pc);
+                        c->r[4] = digits;
+                        psx_call(c, l->strlen, pc);
+                        c->cycles += 1;
+                        len = c->r[2];
+                    }
+                    /* A1A0 and unlisted targets fall through. */
+                }
+                c->cycles += 1;
+            pad:
+                c->cycles += 2;
+                if ((int32_t)len < (int32_t)width) {
+                    for (;;) {
+                        c->cycles += 24;
+                        uint32_t used = psx_lw(c, s + 40u, pc);
+                        psx_sb(c, psx_lw(c, s + 36u, pc) + used, 32, pc);
+                        used += 1u;
+                        psx_sw(c, s + 40u, used, pc);
+                        if ((int32_t)psx_lw(c, s + 28u, pc) < (int32_t)used) {
+                            PSX_LOOP(c, pc + 0x30Cu);
+                            c->cycles += 2;
+                            c->r[2] = 0xFFFFFFFFu;
+                            goto epilogue;
+                        }
+                        c->cycles += 4;
+                        width -= 1u;
+                        if (!((int32_t)len < (int32_t)width)) break;
+                        PSX_LOOP(c, pc + 0x31Cu);
+                    }
+                }
+            copy:
+                c->cycles += 4;
+                len -= 1u;
+                if (len != 0xFFFFFFFFu) {
+                    c->cycles += 1;
+                    for (;;) {
+                        c->cycles += 29;
+                        uint32_t out = psx_lbu(c, digits, pc);
+                        digits += 1u;
+                        uint32_t used = psx_lw(c, s + 40u, pc);
+                        psx_sb(c, psx_lw(c, s + 36u, pc) + used, out, pc);
+                        used += 1u;
+                        psx_sw(c, s + 40u, used, pc);
+                        if ((int32_t)psx_lw(c, s + 28u, pc) < (int32_t)used) {
+                            PSX_LOOP(c, pc + 0x35Cu);
+                            c->cycles += 2;
+                            c->r[2] = 0xFFFFFFFFu;
+                            goto epilogue;
+                        }
+                        c->cycles += 3;
+                        len -= 1u;
+                        if (len == 0xFFFFFFFFu) break;
+                        PSX_LOOP(c, pc + 0x368u);
+                    }
+                }
+                goto next;
+            }
+        }
+        /* Plain character (and %%): emit it. */
+        {
+        c->cycles += 24;
+        uint32_t used = psx_lw(c, s + 40u, pc);
+        psx_sb(c, psx_lw(c, s + 36u, pc) + used, (uint32_t)ch, pc);
+        used += 1u;
+        psx_sw(c, s + 40u, used, pc);
+        if ((int32_t)psx_lw(c, s + 28u, pc) < (int32_t)used) {
+            c->cycles += 2;
+            c->r[2] = 0xFFFFFFFFu;
+            goto epilogue;
+        }
+        }
+    next:
+        c->cycles += 9;
+        fmt += 1u;
+        ch = (int8_t)psx_lb(c, fmt, pc);
+        if (ch == 0) break;
+        PSX_LOOP(c, pc + 0x37Cu);
+    }
+finish:
+    c->cycles += 19;
+    psx_sb(c, psx_lw(c, s + 36u, pc) + psx_lw(c, s + 40u, pc), 0, pc);
+    c->r[2] = psx_lw(c, s + 40u, pc);
+    }
+epilogue:
+    c->cycles += 37;
+    c->r[31] = psx_lw(c, sp + 560u, pc);
+    c->r[21] = psx_lw(c, sp + 556u, pc);
+    c->r[20] = psx_lw(c, sp + 552u, pc);
+    c->r[19] = psx_lw(c, sp + 548u, pc);
+    c->r[18] = psx_lw(c, sp + 544u, pc);
+    c->r[17] = psx_lw(c, sp + 540u, pc);
+    c->r[16] = psx_lw(c, sp + 536u, pc);
+    c->r[29] += 568u;
+}
+
 /* The debug-level setter: store a0's low byte at the layout's debug
  * base; when it is nonzero, report the state (the layout's string with
  * the bytes at base, base-2 and base+1) through the layout's print
