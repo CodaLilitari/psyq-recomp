@@ -856,6 +856,20 @@ typedef struct psx_libgpu_display_layout {
     uint32_t fill;
 } psx_libgpu_display_layout;
 
+/* The guard, its name, the queue-table word, and the packet address,
+ * for the move dispatch. */
+typedef struct psx_libgpu_move_layout {
+    uint32_t guard;
+    uint32_t load_name;
+    uint32_t table_word;
+    uint32_t packet;
+} psx_libgpu_move_layout;
+
+/* The move dispatch: guard the rect; -1 on an empty width or height;
+ * else build the packet and run the +8 worker with (its +24 word,
+ * the packet less 8, 20, 0). */
+void psx_libgpu_move_dispatch(psx_cpu *c, uint32_t pc, const psx_libgpu_move_layout *layout);
+
 /* The print-then-+8 dispatch: optional level-2 print, then the +8
  * worker with (the table's +24 word, a0, 0, 0). */
 void psx_libgpu_print_dispatch8(psx_cpu *c, uint32_t pc, const psx_libgpu_dispatch_layout *layout);

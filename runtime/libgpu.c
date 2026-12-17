@@ -775,6 +775,58 @@ void psx_libgpu_reset_graph(psx_cpu *c, uint32_t pc, const psx_libgpu_reset_layo
     c->r[29] += 32u;
 }
 
+/* The move dispatch: guard the rect at a0 under the layout's name; an
+ * empty width or height (the halfwords at +4/+6) answers -1 at once.
+ * Otherwise build the packet at the layout's address — its first word
+ * and its +8 word from the rect's two words, its +4 word from a2 high
+ * and a1 low — and run the queue table's +8 worker with (its +24
+ * word, the packet address less 8, 20, 0). */
+void psx_libgpu_move_dispatch(psx_cpu *c, uint32_t pc, const psx_libgpu_move_layout *l) {
+    uint32_t rect = c->r[4], low = c->r[5], high = c->r[6];
+    c->cycles += 16;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 28u, c->r[31], pc);
+    c->r[4] = l->load_name;
+    c->r[5] = rect;
+    psx_call(c, l->guard, pc);
+    c->cycles += 8;
+    int done = 0;
+    if (psx_lh(c, rect + 4u, pc) == 0) {
+        c->r[2] = 0xFFFFFFFFu;
+        done = 1;
+    } else {
+        c->cycles += 8;
+        if (psx_lh(c, rect + 6u, pc) == 0) {
+            c->cycles += 2;
+            c->r[2] = 0xFFFFFFFFu;
+            done = 1;
+        }
+    }
+    if (!done) {
+        c->cycles += 41;
+        psx_sw(c, l->packet + 4u, (high << 16) | (low & 0xFFFFu), pc);
+        psx_sw(c, l->packet, psx_lw(c, rect, pc), pc);
+        psx_sw(c, l->packet + 8u, psx_lw(c, rect + 4u, pc), pc);
+        uint32_t table = psx_lw(c, l->table_word, pc);
+        c->r[4] = psx_lw(c, table + 24u, pc);
+        uint32_t worker = psx_lw(c, table + 8u, pc);
+        c->r[5] = l->packet - 8u;
+        c->r[6] = 20;
+        c->r[7] = 0;
+        psx_call(c, worker, pc);
+    }
+    c->cycles += 22;
+    c->r[31] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
 /* The debug-level setter: store a0's low byte at the layout's debug
  * base; when it is nonzero, report the state (the layout's string with
  * the bytes at base, base-2 and base+1) through the layout's print

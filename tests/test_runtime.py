@@ -3161,6 +3161,59 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x15C), uword(0x160), uword(0x164)),
                          (1, 1, 320 | (240 << 16)))
 
+    def test_native_libgpu_move_dispatch(self):
+        """The move dispatch guards the rect, answers -1 for a zero
+        width or a zero height without touching the worker, and
+        otherwise packs (rect word 0, a2 high | a1 low, rect word 1)
+        into the packet and runs the +8 worker with (the +24 word,
+        the packet less 8, 20, 0)."""
+        a = Asm(BASE)
+        a.label("guardstub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9); a.sw(A1, 0x04, T9); a.jr(RA); a.nop()
+        a.label("workerstub")
+        a.li(T9, DATA); a.sw(A0, 0x08, T9); a.sw(A1, 0x0C, T9)
+        a.sw(A2, 0x10, T9); a.sw(A3, 0x14, T9)
+        a.lw(T2, 0x30, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x30, T9)
+        a.addiu(V0, ZERO, 6); a.jr(RA); a.nop()
+        a.label("move"); a.jr(RA); a.nop()                   # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["guardstub"]); a.sw(T1, 0x264, S0)
+        a.li(T1, DATA + 0x2A0); a.sw(T1, 0x240, S0)
+        a.li(T1, a.labels["workerstub"]); a.sw(T1, 0x2A0 + 8, S0)
+        a.li(T1, 0x44556677); a.sw(T1, 0x2A0 + 24, S0)
+        a.li(T1, 0x00020001); a.sw(T1, 0x80, S0)             # rect word 0
+        a.li(T1, 0x00040003); a.sw(T1, 0x84, S0)             # w=3, h=4
+        a.li(A0, DATA + 0x80); a.li(A1, 0xCAFE); a.li(A2, 0xBEEF)
+        a.jal("move"); a.nop(); a.sw(V0, 0x100, S0)
+        for i, src in enumerate((0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x30)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x104 + 4 * i, S0)
+        for i, src in enumerate((0x2F0, 0x2F4, 0x2F8)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x120 + 4 * i, S0)
+        a.sh(ZERO, 0x84, S0)                                 # w = 0
+        a.li(A0, DATA + 0x80); a.li(A1, 1); a.li(A2, 2)
+        a.jal("move"); a.nop(); a.sw(V0, 0x12C, S0)
+        a.li(T1, 3); a.sh(T1, 0x84, S0); a.sh(ZERO, 0x86, S0)  # h = 0
+        a.li(A0, DATA + 0x80); a.li(A1, 1); a.li(A2, 2)
+        a.jal("move"); a.nop(); a.sw(V0, 0x130, S0)
+        a.lw(T1, 0x30, S0); a.nop(); a.sw(T1, 0x134, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpumove",
+            overrides={"move": "harness_gpu_move_dispatch"},
+            roots=["guardstub", "workerstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        rect = DATA + 0x80
+        self.assertEqual(uword(0x100), 6)
+        self.assertEqual(tuple(uword(0x104 + 4 * i) for i in range(7)),
+                         (DATA + 0x2E0, rect, 0x44556677, DATA + 0x2F0 - 8, 20, 0, 1))
+        self.assertEqual(tuple(uword(0x120 + 4 * i) for i in range(3)),
+                         (0x00020001, 0xBEEFCAFE, 0x00040003))
+        self.assertEqual((uword(0x12C), uword(0x130), uword(0x134)),
+                         (0xFFFFFFFF, 0xFFFFFFFF, 1))
+
     def test_native_libgpu_display(self):
         """The byte fill and the display setter: the fill writes the byte
         count times (and nothing at count zero, answering -1 either way);
