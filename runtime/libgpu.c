@@ -3059,10 +3059,13 @@ void psx_libgpu_put_draw_env_direct(psx_cpu *c, uint32_t pc, const psx_libgpu_dr
     c->r[29] += 32u;
 }
 
-/* The draw-environment packet builder: see the declaration. The
+/* The draw-environment packet builder: see the declarations. The
  * coloured rectangle's size clamps on a stack copy of the rect,
- * whose origin is then shifted back by the offset. */
-void psx_libgpu_set_draw_env_packet(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_packet_layout *l) {
+ * whose origin is then shifted back by the offset; the split
+ * variant instead picks its command (and the shift) by the wide
+ * test on the copied rect. */
+static void set_draw_env_packet(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_packet_layout *l,
+                                int split) {
     uint32_t packet = c->r[4], env = c->r[5];
     c->cycles += 21;
     c->r[29] -= 40u;
@@ -3134,14 +3137,36 @@ void psx_libgpu_set_draw_env_packet(psx_cpu *c, uint32_t pc, const psx_libgpu_dr
                 ch = psx_lhu(c, sp + 22u, pc);
             }
         }
-        c->cycles += 74;
-        psx_sh(c, sp + 22u, ch, pc);
-        psx_sh(c, sp + 16u, psx_lhu(c, sp + 16u, pc) - psx_lhu(c, env + 8u, pc), pc);
-        psx_sh(c, sp + 18u, psx_lhu(c, sp + 18u, pc) - psx_lhu(c, env + 10u, pc), pc);
-        psx_sw(c, packet + 28u, 0x60000000u | (psx_lbu(c, env + 27u, pc) << 16)
-                              | (psx_lbu(c, env + 26u, pc) << 8) | psx_lbu(c, env + 25u, pc), pc);
-        psx_sw(c, packet + 32u, psx_lw(c, sp + 16u, pc), pc);
-        psx_sw(c, packet + 36u, psx_lw(c, sp + 20u, pc), pc);
+        uint32_t colour = (psx_lbu(c, env + 27u, pc) << 16)
+                        | (psx_lbu(c, env + 26u, pc) << 8) | psx_lbu(c, env + 25u, pc);
+        if (!split) {
+            c->cycles += 74;
+            psx_sh(c, sp + 22u, ch, pc);
+            psx_sh(c, sp + 16u, psx_lhu(c, sp + 16u, pc) - psx_lhu(c, env + 8u, pc), pc);
+            psx_sh(c, sp + 18u, psx_lhu(c, sp + 18u, pc) - psx_lhu(c, env + 10u, pc), pc);
+            psx_sw(c, packet + 28u, 0x60000000u | colour, pc);
+            psx_sw(c, packet + 32u, psx_lw(c, sp + 16u, pc), pc);
+            psx_sw(c, packet + 36u, psx_lw(c, sp + 20u, pc), pc);
+        } else {
+            c->cycles += 10;
+            psx_sh(c, sp + 22u, ch, pc);
+            int wide = (psx_lhu(c, sp + 16u, pc) & 0x3Fu) != 0;
+            if (!wide) {
+                c->cycles += 9;
+                wide = (psx_lhu(c, sp + 20u, pc) & 0x3Fu) != 0;
+            }
+            if (wide) {
+                c->cycles += 67;
+                psx_sh(c, sp + 16u, psx_lhu(c, sp + 16u, pc) - psx_lhu(c, env + 8u, pc), pc);
+                psx_sh(c, sp + 18u, psx_lhu(c, sp + 18u, pc) - psx_lhu(c, env + 10u, pc), pc);
+                psx_sw(c, packet + 28u, 0x60000000u | colour, pc);
+            } else {
+                c->cycles += 45;
+                psx_sw(c, packet + 28u, 0x02000000u | colour, pc);
+            }
+            psx_sw(c, packet + 32u, psx_lw(c, sp + 16u, pc), pc);
+            psx_sw(c, packet + 36u, psx_lw(c, sp + 20u, pc), pc);
+        }
         count = 10;
     }
     c->cycles += 20;
@@ -3151,4 +3176,12 @@ void psx_libgpu_set_draw_env_packet(psx_cpu *c, uint32_t pc, const psx_libgpu_dr
     c->r[17] = psx_lw(c, sp + 28u, pc);
     c->r[16] = psx_lw(c, sp + 24u, pc);
     c->r[29] += 40u;
+}
+
+void psx_libgpu_set_draw_env_packet(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_packet_layout *l) {
+    set_draw_env_packet(c, pc, l, 0);
+}
+
+void psx_libgpu_set_draw_env_packet_fill(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_packet_layout *l) {
+    set_draw_env_packet(c, pc, l, 1);
 }

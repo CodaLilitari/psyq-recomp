@@ -1210,6 +1210,12 @@ typedef struct psx_libgpu_draw_env_packet_layout {
  * (on a stack copy). The count byte at a0+3 ends at 6 or 9. */
 void psx_libgpu_set_draw_env_packet(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_packet_layout *layout);
 
+/* The split variant of the packet builder: its coloured rectangle
+ * chooses the 0x60 command with the origin adjusted on the wide
+ * path (rect x or width not a multiple of 64), or the 0x02 command
+ * with the origin as-is on the narrow path. */
+void psx_libgpu_set_draw_env_packet_fill(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_packet_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;
