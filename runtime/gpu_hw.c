@@ -14,6 +14,7 @@
 
 #include "gpu_hw.h"
 #include "gpu_hw_shaders.h"
+#include "png_io.h"
 
 enum {
     HW_VRAM_W = 1024,
@@ -72,13 +73,18 @@ typedef struct hw_frame {
     uint16_t *pixels;
     uint32_t pix_count, pix_cap;
     psx_gpu_hw_display_info disp;
+    int had_3d;                  /* 1 if any GTE RTPS/RTPT executed during this frame */
 } hw_frame;
 
 typedef struct prim_uniforms {
     uint32_t res_scale;
     uint32_t filter_mode;
     uint32_t dither_mode;
-    uint32_t pad;
+    uint32_t hd_enabled;
+    float hd_x0;
+    float hd_y0;
+    float hd_inv_w;
+    float hd_inv_h;
 } prim_uniforms;
 
 typedef struct present_uniforms {
@@ -102,6 +108,40 @@ typedef struct pending_quad {
     uint32_t vtx_first, vtx_count;
 } pending_quad;
 
+/* ---- VRAM region tracking & HD texture pack structures ---------------------------------------- */
+enum {
+    VRAM_REGIONS_MAX = 2048,
+    TEX_CACHE_SIZE   = 512,   /* power of 2 direct-mapped cache */
+};
+
+typedef struct vram_region {
+    uint16_t x, y, w, h;
+} vram_region;
+
+typedef struct pack_entry {
+    uint64_t hash;
+    char *path;
+    SDL_GPUTexture *gpu_tex;
+    uint32_t w, h;
+    int load_failed;
+    int upload_queued;
+    uint8_t *staged_rgba;        /* temporary decoded RGBA awaiting copy-pass upload */
+} pack_entry;
+
+typedef struct tex_cache_entry {
+    uint32_t gen;
+    uint16_t tpage;
+    uint16_t clut;
+    uint16_t tx0, ty0, tw, th;
+    uint64_t hash;
+    int pack_idx;                /* -1 = no replacement in pack */
+} tex_cache_entry;
+
+typedef struct draw_hd_bind {
+    int pack_idx;                /* -1 = PS1 native vram_raw */
+    uint16_t tx0, ty0, tw, th;
+} draw_hd_bind;
+
 struct psx_gpu_hw_ctx {
     SDL_Window *window;
     SDL_GPUDevice *dev;
@@ -112,11 +152,15 @@ struct psx_gpu_hw_ctx {
     int vram_raw_inited;
     int pending_full_blit;
     int need_present;
+    int frames_since_3d;         /* hysteresis counter for auto-pillarboxing 2D frames in wide mode */
+    uint64_t last_rtps_count;
 
     SDL_GPUTexture *vram_raw;        /* 1024x512 R16_UINT */
     SDL_GPUTexture *vram_color;      /* 1024*S x 512*S R8G8B8A8_UNORM */
+    SDL_GPUTexture *dummy_hd_tex;    /* 1x1 white RGBA8 bound to slot 1 when hd_enabled == 0 */
     SDL_GPUSampler *samp_nearest;
     SDL_GPUSampler *samp_linear;
+    SDL_GPUSampler *samp_linear_clamp;
 
     SDL_GPUGraphicsPipeline *prim_pipes[PIPE_COUNT];
     SDL_GPUGraphicsPipeline *present_swap_pipe;
@@ -132,6 +176,29 @@ struct psx_gpu_hw_ctx {
     /* Staging scratch on main thread for op replay */
     pending_quad *blits;
     uint32_t blit_cap;
+
+    /* Texture dumping & HD replacement pack state (main thread only) */
+    uint16_t *vram_cpu;              /* 1024x512 exact CPU mirror (allocated only when dump/pack active) */
+    uint32_t vram_gen;
+    vram_region regions[VRAM_REGIONS_MAX];
+    uint32_t region_count;
+    tex_cache_entry tex_cache[TEX_CACHE_SIZE];
+
+    char *dump_dir;
+    uint64_t *dumped_hashes;         /* open-addressed hash set of already-dumped textures */
+    uint32_t dumped_cap, dumped_count;
+
+    pack_entry *pack_entries;
+    uint32_t pack_count, pack_cap;
+    int *pack_htab;                  /* open-addressed hash table -> index into pack_entries, -1 empty */
+    uint32_t pack_hcap;
+    int pack_enabled;
+    uint32_t pack_hits;
+
+    draw_hd_bind *tri_binds;         /* per-triangle resolved HD binding during replay_frame */
+    uint32_t tri_bind_cap;
+    int *upload_queue;               /* indices into pack_entries queued for GPU upload this frame */
+    uint32_t upload_queue_count, upload_queue_cap;
 
     /* 2-frame-in-flight fence ring (prevents unbounded CPU-ahead-of-GPU submissions) */
     SDL_GPUFence *fences[2];
@@ -523,6 +590,381 @@ static int ensure_pix_tbuf(psx_gpu_hw_ctx *ctx, uint32_t need_bytes) {
     return 1;
 }
 
+/* ---- texture dumping & HD texture replacement pack helpers (main thread only) ----------------- */
+static char *dup_str(const char *s) {
+    if (!s) return NULL;
+    size_t n = strlen(s) + 1u;
+    char *p = malloc(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+
+static uint64_t fnv1a_bytes(uint64_t h, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < len; i++) {
+        h ^= p[i];
+        h *= 0x100000001B3ull;
+    }
+    return h;
+}
+
+static uint16_t cpu_fetch_psx_texel(const uint16_t *vram, uint32_t uu, uint32_t vv,
+                                    uint32_t tpage, uint32_t clut) {
+    uint32_t base_x = (tpage & 15u) * 64u;
+    uint32_t base_y = ((tpage >> 4u) & 1u) * 256u;
+    uint32_t depth = (tpage >> 7u) & 3u;
+    uint32_t y = (base_y + (vv & 255u)) & (HW_VRAM_H - 1u);
+    if (depth >= 2u) {
+        uint32_t x = (base_x + (uu & 255u)) & (HW_VRAM_W - 1u);
+        return vram[y * HW_VRAM_W + x];
+    } else if (depth == 1u) {
+        uint32_t x = (base_x + ((uu & 255u) >> 1u)) & (HW_VRAM_W - 1u);
+        uint16_t hw = vram[y * HW_VRAM_W + x];
+        uint32_t idx = (hw >> ((uu & 1u) * 8u)) & 255u;
+        uint32_t cx = ((clut & 63u) * 16u + idx) & (HW_VRAM_W - 1u);
+        uint32_t cy = (clut >> 6u) & (HW_VRAM_H - 1u);
+        return vram[cy * HW_VRAM_W + cx];
+    } else {
+        uint32_t x = (base_x + ((uu & 255u) >> 2u)) & (HW_VRAM_W - 1u);
+        uint16_t hw = vram[y * HW_VRAM_W + x];
+        uint32_t idx = (hw >> ((uu & 3u) * 4u)) & 15u;
+        uint32_t cx = ((clut & 63u) * 16u + idx) & (HW_VRAM_W - 1u);
+        uint32_t cy = (clut >> 6u) & (HW_VRAM_H - 1u);
+        return vram[cy * HW_VRAM_W + cx];
+    }
+}
+
+static void regions_remove_overlap(psx_gpu_hw_ctx *ctx, uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh) {
+    uint32_t dst = 0;
+    for (uint32_t i = 0; i < ctx->region_count; i++) {
+        vram_region r = ctx->regions[i];
+        int overlap = (rx < (uint32_t)r.x + r.w) && ((uint32_t)r.x < rx + rw) &&
+                      (ry < (uint32_t)r.y + r.h) && ((uint32_t)r.y < ry + rh);
+        if (!overlap) ctx->regions[dst++] = r;
+    }
+    ctx->region_count = dst;
+}
+
+static void regions_add(psx_gpu_hw_ctx *ctx, uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh) {
+    regions_remove_overlap(ctx, rx, ry, rw, rh);
+    if (rw < 2u || rh < 4u) return; /* ignore 1-2 row CLUT palette uploads as texture bounds */
+    if (ctx->region_count >= VRAM_REGIONS_MAX) {
+        /* Evict oldest quarter */
+        uint32_t drop = VRAM_REGIONS_MAX / 4u;
+        memmove(ctx->regions, ctx->regions + drop, (size_t)(ctx->region_count - drop) * sizeof(vram_region));
+        ctx->region_count -= drop;
+    }
+    ctx->regions[ctx->region_count++] = (vram_region){(uint16_t)rx, (uint16_t)ry, (uint16_t)rw, (uint16_t)rh};
+}
+
+static void find_tex_subrect(const psx_gpu_hw_ctx *ctx, uint32_t tpage, uint32_t texwin,
+                             const hw_vertex v[3],
+                             uint16_t *out_x0, uint16_t *out_y0, uint16_t *out_w, uint16_t *out_h) {
+    if (texwin != 0u) {
+        *out_x0 = 0; *out_y0 = 0; *out_w = 256; *out_h = 256;
+        return;
+    }
+    int umin = 256, umax = -1, vmin = 256, vmax = -1;
+    for (int i = 0; i < 3; i++) {
+        int iu = (int)v[i].u;
+        int iv = (int)v[i].v;
+        if (iu < 0) iu = 0;
+        if (iu > 256) iu = 256;
+        if (iv < 0) iv = 0;
+        if (iv > 256) iv = 256;
+        if (iu < umin) umin = iu;
+        if (iu > umax) umax = iu;
+        if (iv < vmin) vmin = iv;
+        if (iv > vmax) vmax = iv;
+    }
+    if (umin >= 256) umin = 255;
+    if (vmin >= 256) vmin = 255;
+
+    uint32_t depth = (tpage >> 7u) & 3u;
+    uint32_t shift = (depth == 0u) ? 2u : (depth == 1u ? 1u : 0u);
+    uint32_t page_hw_w = 256u >> shift;
+    uint32_t base_x = (tpage & 15u) * 64u;
+    uint32_t base_y = ((tpage >> 4u) & 1u) * 256u;
+
+    uint32_t best_area = 0xFFFFFFFFu;
+    uint16_t bx = 0, by = 0, bw = 256, bh = 256;
+    for (uint32_t i = 0; i < ctx->region_count; i++) {
+        vram_region r = ctx->regions[i];
+        if ((uint32_t)r.x < base_x || (uint32_t)r.x >= base_x + page_hw_w) continue;
+        if ((uint32_t)r.y < base_y || (uint32_t)r.y >= base_y + 256u) continue;
+        int tx0 = (int)(((uint32_t)r.x - base_x) << shift);
+        int ty0 = (int)((uint32_t)r.y - base_y);
+        int tw = (int)((uint32_t)r.w << shift);
+        int th = (int)r.h;
+        if (tx0 + tw > 256) tw = 256 - tx0;
+        if (ty0 + th > 256) th = 256 - ty0;
+        if (tw <= 0 || th <= 0) continue;
+        if (umin >= tx0 && vmin >= ty0 && umax <= tx0 + tw && vmax <= ty0 + th &&
+            umin < tx0 + tw && vmin < ty0 + th) {
+            uint32_t area = (uint32_t)tw * (uint32_t)th;
+            if (area < best_area) {
+                best_area = area;
+                bx = (uint16_t)tx0; by = (uint16_t)ty0;
+                bw = (uint16_t)tw; bh = (uint16_t)th;
+            }
+        }
+    }
+    *out_x0 = bx; *out_y0 = by; *out_w = bw; *out_h = bh;
+}
+
+static int dumped_set_contains_or_insert(psx_gpu_hw_ctx *ctx, uint64_t hash) {
+    if (hash == 0u) hash = 1u;
+    if (ctx->dumped_count * 2u >= ctx->dumped_cap) {
+        uint32_t ncap = ctx->dumped_cap ? ctx->dumped_cap * 2u : 256u;
+        uint64_t *nt = calloc(ncap, sizeof(uint64_t));
+        if (!nt) return 1;
+        uint32_t nmask = ncap - 1u;
+        for (uint32_t i = 0; i < ctx->dumped_cap; i++) {
+            uint64_t h = ctx->dumped_hashes[i];
+            if (!h) continue;
+            uint32_t s = (uint32_t)(h ^ (h >> 32)) & nmask;
+            while (nt[s]) s = (s + 1u) & nmask;
+            nt[s] = h;
+        }
+        free(ctx->dumped_hashes);
+        ctx->dumped_hashes = nt;
+        ctx->dumped_cap = ncap;
+    }
+    uint32_t mask = ctx->dumped_cap - 1u;
+    uint32_t s = (uint32_t)(hash ^ (hash >> 32)) & mask;
+    while (ctx->dumped_hashes[s]) {
+        if (ctx->dumped_hashes[s] == hash) return 1;
+        s = (s + 1u) & mask;
+    }
+    ctx->dumped_hashes[s] = hash;
+    ctx->dumped_count++;
+    return 0;
+}
+
+static int pack_find(const psx_gpu_hw_ctx *ctx, uint64_t hash) {
+    if (!ctx->pack_htab || !ctx->pack_hcap) return -1;
+    uint32_t mask = ctx->pack_hcap - 1u;
+    uint32_t s = (uint32_t)(hash ^ (hash >> 32)) & mask;
+    while (ctx->pack_htab[s] >= 0) {
+        int idx = ctx->pack_htab[s];
+        if (ctx->pack_entries[idx].hash == hash) return idx;
+        s = (s + 1u) & mask;
+    }
+    return -1;
+}
+
+static void pack_rebuild_htab(psx_gpu_hw_ctx *ctx) {
+    uint32_t cap = 64u;
+    while (cap < ctx->pack_count * 2u) cap *= 2u;
+    int *ht = malloc((size_t)cap * sizeof(int));
+    if (!ht) return;
+    for (uint32_t i = 0; i < cap; i++) ht[i] = -1;
+    uint32_t mask = cap - 1u;
+    for (uint32_t i = 0; i < ctx->pack_count; i++) {
+        uint64_t h = ctx->pack_entries[i].hash;
+        uint32_t s = (uint32_t)(h ^ (h >> 32)) & mask;
+        while (ht[s] >= 0) s = (s + 1u) & mask;
+        ht[s] = (int)i;
+    }
+    free(ctx->pack_htab);
+    ctx->pack_htab = ht;
+    ctx->pack_hcap = cap;
+}
+
+static int parse_hex64_prefix(const char *name, uint64_t *out_hash) {
+    uint64_t h = 0;
+    for (int i = 0; i < 16; i++) {
+        char c = name[i];
+        uint64_t d;
+        if (c >= '0' && c <= '9') d = (uint64_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (uint64_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (uint64_t)(c - 'A' + 10);
+        else return 0;
+        h = (h << 4) | d;
+    }
+    if (name[16] != '_' && name[16] != '.') return 0;
+    size_t len = strlen(name);
+    if (len < 20u) return 0;
+    const char *ext = name + len - 4u;
+    if ((ext[0] != '.') || ((ext[1] | 0x20) != 'p') || ((ext[2] | 0x20) != 'n') || ((ext[3] | 0x20) != 'g'))
+        return 0;
+    *out_hash = h;
+    return 1;
+}
+
+static SDL_EnumerationResult SDLCALL scan_pack_dir_cb(void *userdata, const char *dirname, const char *fname) {
+    psx_gpu_hw_ctx *ctx = (psx_gpu_hw_ctx *)userdata;
+    if (!fname || fname[0] == '.') return SDL_ENUM_CONTINUE;
+    size_t dlen = strlen(dirname);
+    int has_sep = (dlen > 0 && (dirname[dlen - 1] == '/' || dirname[dlen - 1] == '\\'));
+    size_t flen = strlen(fname);
+    char *full = malloc(dlen + (has_sep ? 0u : 1u) + flen + 1u);
+    if (!full) return SDL_ENUM_CONTINUE;
+    memcpy(full, dirname, dlen);
+    size_t pos = dlen;
+    if (!has_sep) full[pos++] = '/';
+    memcpy(full + pos, fname, flen + 1u);
+
+    SDL_PathInfo info;
+    if (SDL_GetPathInfo(full, &info) && info.type == SDL_PATHTYPE_DIRECTORY) {
+        SDL_EnumerateDirectory(full, scan_pack_dir_cb, ctx);
+        free(full);
+        return SDL_ENUM_CONTINUE;
+    }
+    uint64_t hash = 0;
+    if (parse_hex64_prefix(fname, &hash)) {
+        if (grow_array((void **)&ctx->pack_entries, &ctx->pack_cap, ctx->pack_count + 1u, sizeof(pack_entry))) {
+            pack_entry *e = &ctx->pack_entries[ctx->pack_count++];
+            memset(e, 0, sizeof *e);
+            e->hash = hash;
+            e->path = full;
+            return SDL_ENUM_CONTINUE;
+        }
+    }
+    free(full);
+    return SDL_ENUM_CONTINUE;
+}
+
+static uint64_t hash_and_maybe_dump_tex(psx_gpu_hw_ctx *ctx, uint32_t tpage, uint32_t clut,
+                                        uint16_t tx0, uint16_t ty0, uint16_t tw, uint16_t th) {
+    uint8_t hdr[5] = {
+        (uint8_t)(tw & 0xFFu), (uint8_t)(tw >> 8),
+        (uint8_t)(th & 0xFFu), (uint8_t)(th >> 8),
+        (uint8_t)((tpage >> 7u) & 3u),
+    };
+    uint64_t h = fnv1a_bytes(0xCBF29CE484222325ull, hdr, sizeof hdr);
+    static uint16_t decoded[256 * 256];
+    uint32_t idx = 0;
+    for (uint32_t y = 0; y < th; y++) {
+        for (uint32_t x = 0; x < tw; x++) {
+            decoded[idx++] = cpu_fetch_psx_texel(ctx->vram_cpu, tx0 + x, ty0 + y, tpage, clut);
+        }
+    }
+    h = fnv1a_bytes(h, decoded, (size_t)tw * th * 2u);
+
+    if (ctx->dump_dir && !dumped_set_contains_or_insert(ctx, h)) {
+        static uint8_t rgba[256 * 256 * 4];
+        for (uint32_t i = 0; i < (uint32_t)tw * th; i++) {
+            uint16_t hw = decoded[i];
+            if (hw == 0u) {
+                rgba[i * 4u + 0] = 0u; rgba[i * 4u + 1] = 0u;
+                rgba[i * 4u + 2] = 0u; rgba[i * 4u + 3] = 0u;
+            } else {
+                uint8_t r = (uint8_t)(hw & 31u);
+                uint8_t g = (uint8_t)((hw >> 5u) & 31u);
+                uint8_t b = (uint8_t)((hw >> 10u) & 31u);
+                rgba[i * 4u + 0] = (uint8_t)((r << 3u) | (r >> 2u));
+                rgba[i * 4u + 1] = (uint8_t)((g << 3u) | (g >> 2u));
+                rgba[i * 4u + 2] = (uint8_t)((b << 3u) | (b >> 2u));
+                rgba[i * 4u + 3] = 255u;
+            }
+        }
+        size_t dlen = strlen(ctx->dump_dir);
+        char *out_path = malloc(dlen + 64u);
+        if (out_path) {
+            snprintf(out_path, dlen + 64u, "%s/%016llx_%ux%u.png",
+                     ctx->dump_dir, (unsigned long long)h, (unsigned)tw, (unsigned)th);
+            psx_png_write_rgba(out_path, rgba, tw, th);
+            free(out_path);
+        }
+    }
+    return h;
+}
+
+static draw_hd_bind resolve_tri_texture(psx_gpu_hw_ctx *ctx, const hw_vertex v[3]) {
+    draw_hd_bind none = {-1, 0, 0, 256, 256};
+    if (!(v[0].flags & FLAG_TEXTURED) || (v[0].flags & FLAG_VRAM_BLIT)) return none;
+    uint32_t tpage = v[0].tpage & 0x9FFu;
+    uint32_t depth = (tpage >> 7u) & 3u;
+    uint32_t clut = (depth < 2u) ? (v[0].clut & 0x7FFFu) : 0u;
+
+    uint16_t tx0, ty0, tw, th;
+    find_tex_subrect(ctx, tpage, v[0].texwin, v, &tx0, &ty0, &tw, &th);
+
+    uint32_t key = (tpage * 2654435761u) ^ (clut * 2246822519u) ^
+                   (((uint32_t)tx0 << 16) | ty0) ^ (((uint32_t)tw << 8) | th);
+    tex_cache_entry *ce = &ctx->tex_cache[key & (TEX_CACHE_SIZE - 1u)];
+    if (ce->gen != ctx->vram_gen || ce->tpage != (uint16_t)tpage || ce->clut != (uint16_t)clut ||
+        ce->tx0 != tx0 || ce->ty0 != ty0 || ce->tw != tw || ce->th != th) {
+        uint64_t hash = hash_and_maybe_dump_tex(ctx, tpage, clut, tx0, ty0, tw, th);
+        ce->gen = ctx->vram_gen;
+        ce->tpage = (uint16_t)tpage;
+        ce->clut = (uint16_t)clut;
+        ce->tx0 = tx0; ce->ty0 = ty0; ce->tw = tw; ce->th = th;
+        ce->hash = hash;
+        ce->pack_idx = pack_find(ctx, hash);
+    }
+
+    if (ce->pack_idx >= 0) {
+        pack_entry *pe = &ctx->pack_entries[ce->pack_idx];
+        if (!pe->gpu_tex && !pe->load_failed && !pe->upload_queued) {
+            uint8_t *rgba = NULL;
+            uint32_t pw = 0, ph = 0;
+            if (psx_png_read_rgba(pe->path, &rgba, &pw, &ph) == 0 && pw > 0 && ph > 0) {
+                pe->staged_rgba = rgba;
+                pe->w = pw;
+                pe->h = ph;
+                pe->upload_queued = 1;
+                if (grow_array((void **)&ctx->upload_queue, &ctx->upload_queue_cap,
+                               ctx->upload_queue_count + 1u, sizeof(int))) {
+                    ctx->upload_queue[ctx->upload_queue_count++] = ce->pack_idx;
+                }
+            } else {
+                pe->load_failed = 1;
+            }
+        }
+        if (!pe->load_failed) {
+            return (draw_hd_bind){ce->pack_idx, tx0, ty0, tw, th};
+        }
+    }
+    return none;
+}
+
+static void upload_queued_hd_textures(psx_gpu_hw_ctx *ctx, SDL_GPUCopyPass *cp) {
+    for (uint32_t i = 0; i < ctx->upload_queue_count; i++) {
+        pack_entry *pe = &ctx->pack_entries[ctx->upload_queue[i]];
+        pe->upload_queued = 0;
+        if (!pe->staged_rgba) continue;
+
+        SDL_GPUTextureCreateInfo ti;
+        memset(&ti, 0, sizeof ti);
+        ti.type = SDL_GPU_TEXTURETYPE_2D;
+        ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        ti.width = pe->w;
+        ti.height = pe->h;
+        ti.layer_count_or_depth = 1;
+        ti.num_levels = 1;
+        ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
+        SDL_GPUTexture *tex = SDL_CreateGPUTexture(ctx->dev, &ti);
+
+        uint32_t bytes = pe->w * pe->h * 4u;
+        SDL_GPUTransferBufferCreateInfo tbi;
+        memset(&tbi, 0, sizeof tbi);
+        tbi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        tbi.size = bytes;
+        SDL_GPUTransferBuffer *tb = tex ? SDL_CreateGPUTransferBuffer(ctx->dev, &tbi) : NULL;
+        if (tex && tb) {
+            void *dst = SDL_MapGPUTransferBuffer(ctx->dev, tb, false);
+            if (dst) {
+                memcpy(dst, pe->staged_rgba, bytes);
+                SDL_UnmapGPUTransferBuffer(ctx->dev, tb);
+                SDL_GPUTextureTransferInfo tti = {tb, 0, pe->w, pe->h};
+                SDL_GPUTextureRegion tr = {tex, 0, 0, 0, 0, 0, pe->w, pe->h, 1};
+                SDL_UploadToGPUTexture(cp, &tti, &tr, false);
+                pe->gpu_tex = tex;
+                tex = NULL;
+            }
+        }
+        if (tb) SDL_ReleaseGPUTransferBuffer(ctx->dev, tb);
+        if (tex) SDL_ReleaseGPUTexture(ctx->dev, tex);
+        if (!pe->gpu_tex) pe->load_failed = 1;
+        free(pe->staged_rgba);
+        pe->staged_rgba = NULL;
+    }
+    ctx->upload_queue_count = 0;
+}
+
 /* ---- lifecycle -------------------------------------------------------------------------------- */
 psx_gpu_hw_ctx *psx_gpu_hw_create(SDL_Window *window, const psx_gpu_hw_config *cfg) {
     psx_gpu_hw_ctx *ctx = calloc(1, sizeof *ctx);
@@ -554,7 +996,7 @@ psx_gpu_hw_ctx *psx_gpu_hw_create(SDL_Window *window, const psx_gpu_hw_config *c
                                            psx_shader_prim_vert_dxil, sizeof psx_shader_prim_vert_dxil, 0, 0);
     SDL_GPUShader *prim_fs = create_shader(ctx->dev, SDL_GPU_SHADERSTAGE_FRAGMENT,
                                            psx_shader_prim_frag_spv, sizeof psx_shader_prim_frag_spv,
-                                           psx_shader_prim_frag_dxil, sizeof psx_shader_prim_frag_dxil, 1, 1);
+                                           psx_shader_prim_frag_dxil, sizeof psx_shader_prim_frag_dxil, 2, 1);
     SDL_GPUShader *pres_vs = create_shader(ctx->dev, SDL_GPU_SHADERSTAGE_VERTEX,
                                            psx_shader_present_vert_spv, sizeof psx_shader_present_vert_spv,
                                            psx_shader_present_vert_dxil, sizeof psx_shader_present_vert_dxil, 0, 0);
@@ -603,6 +1045,20 @@ psx_gpu_hw_ctx *psx_gpu_hw_create(SDL_Window *window, const psx_gpu_hw_config *c
     ctx->vram_raw = SDL_CreateGPUTexture(ctx->dev, &rti);
     if (!ctx->vram_raw) ok = 0;
 
+    /* 1x1 white dummy RGBA8 texture bound to fragment sampler slot 1 when hd_enabled == 0 */
+    SDL_GPUTextureCreateInfo dti;
+    memset(&dti, 0, sizeof dti);
+    dti.type = SDL_GPU_TEXTURETYPE_2D;
+    dti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    dti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    dti.width = 1;
+    dti.height = 1;
+    dti.layer_count_or_depth = 1;
+    dti.num_levels = 1;
+    dti.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    ctx->dummy_hd_tex = SDL_CreateGPUTexture(ctx->dev, &dti);
+    if (!ctx->dummy_hd_tex) ok = 0;
+
     if (!create_vram_color(ctx, ctx->cfg.res_scale)) ok = 0;
 
     SDL_GPUSamplerCreateInfo si;
@@ -617,7 +1073,57 @@ psx_gpu_hw_ctx *psx_gpu_hw_create(SDL_Window *window, const psx_gpu_hw_config *c
     si.min_filter = SDL_GPU_FILTER_LINEAR;
     si.mag_filter = SDL_GPU_FILTER_LINEAR;
     ctx->samp_linear = SDL_CreateGPUSampler(ctx->dev, &si);
-    if (!ctx->samp_nearest || !ctx->samp_linear) ok = 0;
+    si.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    si.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    ctx->samp_linear_clamp = SDL_CreateGPUSampler(ctx->dev, &si);
+    if (!ctx->samp_nearest || !ctx->samp_linear || !ctx->samp_linear_clamp) ok = 0;
+
+    /* Initialize 1x1 dummy_hd_tex with white so slot 1 is always valid on Vulkan & D3D12 */
+    if (ok && ctx->dummy_hd_tex) {
+        SDL_GPUTransferBufferCreateInfo tbi;
+        memset(&tbi, 0, sizeof tbi);
+        tbi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        tbi.size = 4;
+        SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(ctx->dev, &tbi);
+        SDL_GPUCommandBuffer *cmd = tb ? SDL_AcquireGPUCommandBuffer(ctx->dev) : NULL;
+        if (tb && cmd) {
+            uint8_t *dst = SDL_MapGPUTransferBuffer(ctx->dev, tb, false);
+            if (dst) {
+                dst[0] = dst[1] = dst[2] = dst[3] = 255u;
+                SDL_UnmapGPUTransferBuffer(ctx->dev, tb);
+                SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+                SDL_GPUTextureTransferInfo tti = {tb, 0, 1, 1};
+                SDL_GPUTextureRegion tr = {ctx->dummy_hd_tex, 0, 0, 0, 0, 0, 1, 1, 1};
+                SDL_UploadToGPUTexture(cp, &tti, &tr, false);
+                SDL_EndGPUCopyPass(cp);
+                SDL_SubmitGPUCommandBuffer(cmd);
+            } else {
+                SDL_CancelGPUCommandBuffer(cmd);
+            }
+        }
+        if (tb) SDL_ReleaseGPUTransferBuffer(ctx->dev, tb);
+    }
+
+    if (ctx->cfg.dump_textures_dir && ctx->cfg.dump_textures_dir[0]) {
+        ctx->dump_dir = dup_str(ctx->cfg.dump_textures_dir);
+        if (ctx->dump_dir) SDL_CreateDirectory(ctx->dump_dir);
+    }
+    if (ctx->cfg.texture_pack_dir && ctx->cfg.texture_pack_dir[0]) {
+        SDL_EnumerateDirectory(ctx->cfg.texture_pack_dir, scan_pack_dir_cb, ctx);
+        if (ctx->pack_count > 0) {
+            pack_rebuild_htab(ctx);
+            ctx->pack_enabled = 1;
+        }
+    }
+    if (ctx->dump_dir || ctx->pack_count > 0) {
+        ctx->vram_cpu = calloc(HW_VRAM_W * HW_VRAM_H, sizeof(uint16_t));
+        ctx->vram_gen = 1u;
+    }
+
+    /* Sync GTE widescreen projection scale with configured aspect mode */
+    if (ctx->cfg.aspect == PSX_ASPECT_16_9_WIDE) psx_gte_set_widescreen(3, 4);
+    else psx_gte_set_widescreen(1, 1);
 
     ctx->mu = SDL_CreateMutex();
     ctx->cond = SDL_CreateCondition();
@@ -646,20 +1152,40 @@ void psx_gpu_hw_destroy(psx_gpu_hw_ctx *ctx) {
         if (ctx->pix_tbuf) SDL_ReleaseGPUTransferBuffer(ctx->dev, ctx->pix_tbuf);
         if (ctx->samp_nearest) SDL_ReleaseGPUSampler(ctx->dev, ctx->samp_nearest);
         if (ctx->samp_linear) SDL_ReleaseGPUSampler(ctx->dev, ctx->samp_linear);
+        if (ctx->samp_linear_clamp) SDL_ReleaseGPUSampler(ctx->dev, ctx->samp_linear_clamp);
         if (ctx->vram_raw) SDL_ReleaseGPUTexture(ctx->dev, ctx->vram_raw);
         if (ctx->vram_color) SDL_ReleaseGPUTexture(ctx->dev, ctx->vram_color);
+        if (ctx->dummy_hd_tex) SDL_ReleaseGPUTexture(ctx->dev, ctx->dummy_hd_tex);
+        for (uint32_t i = 0; i < ctx->pack_count; i++) {
+            if (ctx->pack_entries[i].gpu_tex)
+                SDL_ReleaseGPUTexture(ctx->dev, ctx->pack_entries[i].gpu_tex);
+            free(ctx->pack_entries[i].staged_rgba);
+            free(ctx->pack_entries[i].path);
+        }
         for (int i = 0; i < PIPE_COUNT; i++)
             if (ctx->prim_pipes[i]) SDL_ReleaseGPUGraphicsPipeline(ctx->dev, ctx->prim_pipes[i]);
         if (ctx->present_swap_pipe) SDL_ReleaseGPUGraphicsPipeline(ctx->dev, ctx->present_swap_pipe);
         if (ctx->present_rgba_pipe) SDL_ReleaseGPUGraphicsPipeline(ctx->dev, ctx->present_rgba_pipe);
         if (ctx->has_swapchain && ctx->window) SDL_ReleaseWindowFromGPUDevice(ctx->dev, ctx->window);
         SDL_DestroyGPUDevice(ctx->dev);
+    } else {
+        for (uint32_t i = 0; i < ctx->pack_count; i++) {
+            free(ctx->pack_entries[i].staged_rgba);
+            free(ctx->pack_entries[i].path);
+        }
     }
     if (ctx->cond) SDL_DestroyCondition(ctx->cond);
     if (ctx->mu) SDL_DestroyMutex(ctx->mu);
     frame_free(&ctx->frames[0]);
     frame_free(&ctx->frames[1]);
     free(ctx->blits);
+    free(ctx->vram_cpu);
+    free(ctx->dump_dir);
+    free(ctx->dumped_hashes);
+    free(ctx->pack_entries);
+    free(ctx->pack_htab);
+    free(ctx->tri_binds);
+    free(ctx->upload_queue);
     free(ctx);
 }
 
@@ -687,12 +1213,16 @@ void psx_gpu_hw_submit_frame(psx_gpu_hw_ctx *ctx) {
     if (!ctx) return;
     psx_gpu_hw_display_info disp;
     psx_gpu_get_display_info(&disp);
+    uint64_t rtps_now = psx_gte_rtps_count();
+    int had_3d = (rtps_now != ctx->last_rtps_count);
+    ctx->last_rtps_count = rtps_now;
 
     SDL_LockMutex(ctx->mu);
     while (ctx->has_pending && !ctx->shutting_down)
         SDL_WaitCondition(ctx->cond, ctx->mu);
     if (!ctx->shutting_down) {
         ctx->frames[ctx->rec_idx].disp = disp;
+        ctx->frames[ctx->rec_idx].had_3d = had_3d;
         ctx->rec_idx ^= 1;
         frame_clear(&ctx->frames[ctx->rec_idx]);
         ctx->has_pending = 1;
@@ -721,7 +1251,38 @@ static void append_quad(hw_vertex *out, uint32_t *cursor,
     *cursor = c + 6u;
 }
 
-static SDL_GPURenderPass *open_vram_pass(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd) {
+static void bind_prim_hd_state(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *rp,
+                               const draw_hd_bind *bind) {
+    uint32_t scale = (uint32_t)ctx->cfg.res_scale;
+    SDL_GPUTexture *hd_tex = ctx->dummy_hd_tex;
+    SDL_GPUSampler *hd_samp = ctx->samp_nearest;
+    prim_uniforms pu;
+    pu.res_scale = scale;
+    pu.filter_mode = (uint32_t)(ctx->cfg.filter_linear ? 1u : 0u);
+    pu.dither_mode = (uint32_t)(ctx->cfg.dither ? 1u : 0u);
+    pu.hd_enabled = 0u;
+    pu.hd_x0 = 0.0f; pu.hd_y0 = 0.0f; pu.hd_inv_w = 1.0f / 256.0f; pu.hd_inv_h = 1.0f / 256.0f;
+
+    if (bind && bind->pack_idx >= 0 && (uint32_t)bind->pack_idx < ctx->pack_count &&
+        ctx->pack_entries[bind->pack_idx].gpu_tex && bind->tw > 0 && bind->th > 0) {
+        hd_tex = ctx->pack_entries[bind->pack_idx].gpu_tex;
+        hd_samp = ctx->samp_linear_clamp;
+        pu.hd_enabled = 1u;
+        pu.hd_x0 = (float)bind->tx0;
+        pu.hd_y0 = (float)bind->ty0;
+        pu.hd_inv_w = 1.0f / (float)bind->tw;
+        pu.hd_inv_h = 1.0f / (float)bind->th;
+    }
+    SDL_GPUTextureSamplerBinding sbs[2] = {
+        {ctx->vram_raw, ctx->samp_nearest},
+        {hd_tex, hd_samp},
+    };
+    SDL_BindGPUFragmentSamplers(rp, 0, sbs, 2);
+    SDL_PushGPUFragmentUniformData(cmd, 0, &pu, sizeof pu);
+}
+
+static SDL_GPURenderPass *open_vram_pass(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd,
+                                         draw_hd_bind *cur_hd) {
     SDL_GPUColorTargetInfo cti;
     memset(&cti, 0, sizeof cti);
     cti.texture = ctx->vram_color;
@@ -740,22 +1301,23 @@ static SDL_GPURenderPass *open_vram_pass(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuff
     SDL_GPUBufferBinding vb = {ctx->vbuf, 0};
     SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
 
-    SDL_GPUTextureSamplerBinding sb = {ctx->vram_raw, ctx->samp_nearest};
-    SDL_BindGPUFragmentSamplers(rp, 0, &sb, 1);
-
-    prim_uniforms pu = {scale, (uint32_t)(ctx->cfg.filter_linear ? 1u : 0u),
-                        (uint32_t)(ctx->cfg.dither ? 1u : 0u), 0u};
-    SDL_PushGPUFragmentUniformData(cmd, 0, &pu, sizeof pu);
+    *cur_hd = (draw_hd_bind){-1, 0, 0, 256, 256};
+    bind_prim_hd_state(ctx, cmd, rp, cur_hd);
     return rp;
 }
 
-static void flush_blits(psx_gpu_hw_ctx *ctx, SDL_GPURenderPass *rp, uint32_t *blit_count,
-                        int *cur_pipe, int *cur_scissor_full) {
+static void flush_blits(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *rp,
+                        uint32_t *blit_count, int *cur_pipe, int *cur_scissor_full,
+                        draw_hd_bind *cur_hd) {
     if (!*blit_count) return;
     uint32_t scale = (uint32_t)ctx->cfg.res_scale;
     SDL_Rect full = {0, 0, (int)(HW_VRAM_W * scale), (int)(HW_VRAM_H * scale)};
     SDL_SetGPUScissor(rp, &full);
     *cur_scissor_full = 1;
+    if (cur_hd->pack_idx >= 0) {
+        *cur_hd = (draw_hd_bind){-1, 0, 0, 256, 256};
+        bind_prim_hd_state(ctx, cmd, rp, cur_hd);
+    }
     if (*cur_pipe != PIPE_OPAQUE) {
         SDL_BindGPUGraphicsPipeline(rp, ctx->prim_pipes[PIPE_OPAQUE]);
         *cur_pipe = PIPE_OPAQUE;
@@ -882,12 +1444,66 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
     if (pmap) SDL_UnmapGPUTransferBuffer(ctx->dev, ctx->pix_tbuf);
     SDL_UnmapGPUTransferBuffer(ctx->dev, ctx->vbuf_tbuf);
 
-    /* 3. Upload vertex buffer (and initial zeroed vram_raw if needed). */
+    /* 2b. When texture dumping or HD pack is active, mirror VRAM ops in strict order & resolve draws. */
+    int use_hd_split = (ctx->vram_cpu != NULL && ctx->pack_enabled && ctx->pack_count > 0);
+    if (ctx->vram_cpu) {
+        uint32_t num_tris = f->vtx_count / 3u;
+        if (num_tris > 0 && !grow_array((void **)&ctx->tri_binds, &ctx->tri_bind_cap,
+                                        num_tris, sizeof(draw_hd_bind))) {
+            use_hd_split = 0;
+        }
+        for (uint32_t i = 0; i < f->op_count; i++) {
+            const hw_op *op = &f->ops[i];
+            if (op->kind == OP_RESET) {
+                memset(ctx->vram_cpu, 0, HW_VRAM_W * HW_VRAM_H * sizeof(uint16_t));
+                ctx->region_count = 0;
+                ctx->vram_gen++;
+            } else if (op->kind == OP_UPLOAD) {
+                const op_stage *st = &stages[i];
+                const uint16_t *src = f->pixels + op->pix_off;
+                for (unsigned r = 0; r < st->rect_count; r++) {
+                    sub_rect sr = st->rects[r];
+                    for (uint32_t row = 0; row < sr.h; row++) {
+                        memcpy(ctx->vram_cpu + (size_t)(sr.dy + row) * HW_VRAM_W + sr.dx,
+                               src + (size_t)(sr.sy + row) * op->w + sr.sx,
+                               (size_t)sr.w * 2u);
+                    }
+                    regions_add(ctx, sr.dx, sr.dy, sr.w, sr.h);
+                }
+                ctx->vram_gen++;
+            } else if (op->kind == OP_FILL) {
+                const op_stage *st = &stages[i];
+                for (unsigned r = 0; r < st->rect_count; r++) {
+                    sub_rect sr = st->rects[r];
+                    for (uint32_t row = 0; row < sr.h; row++) {
+                        uint16_t *d = ctx->vram_cpu + (size_t)(sr.dy + row) * HW_VRAM_W + sr.dx;
+                        for (uint32_t col = 0; col < sr.w; col++) d[col] = op->fill_hw;
+                    }
+                    regions_remove_overlap(ctx, sr.dx, sr.dy, sr.w, sr.h);
+                }
+                ctx->vram_gen++;
+            } else if (op->kind == OP_DRAW) {
+                uint32_t t0 = op->vtx_first / 3u;
+                uint32_t tc = op->vtx_count / 3u;
+                for (uint32_t t = 0; t < tc; t++) {
+                    draw_hd_bind b = resolve_tri_texture(ctx, &f->verts[(t0 + t) * 3u]);
+                    if (ctx->tri_binds && (t0 + t) < ctx->tri_bind_cap)
+                        ctx->tri_binds[t0 + t] = b;
+                    if (use_hd_split && b.pack_idx >= 0) ctx->pack_hits++;
+                }
+            }
+        }
+    }
+
+    /* 3. Upload vertex buffer, lazy-loaded HD textures, and initial zeroed vram_raw if needed. */
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     if (vcur > 0) {
         SDL_GPUTransferBufferLocation tbl = {ctx->vbuf_tbuf, 0};
         SDL_GPUBufferRegion br = {ctx->vbuf, 0, vcur * (uint32_t)sizeof(hw_vertex)};
         SDL_UploadToGPUBuffer(cp, &tbl, &br, true);
+    }
+    if (ctx->upload_queue_count > 0) {
+        upload_queued_hd_textures(ctx, cp);
     }
     if (!ctx->vram_raw_inited) {
         SDL_GPUTextureTransferInfo ti = {ctx->pix_tbuf, zero_vram_off, HW_VRAM_W, HW_VRAM_H};
@@ -901,6 +1517,7 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
     uint32_t blit_count = 0;
     int cur_pipe = -1;
     int cur_scissor_full = 0;
+    draw_hd_bind cur_hd = {-1, 0, 0, 256, 256};
     uint32_t scale = (uint32_t)ctx->cfg.res_scale;
 
     if (ctx->pending_full_blit) {
@@ -913,7 +1530,7 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
         const hw_op *op = &f->ops[i];
         if (op->kind == OP_RESET) {
             if (rp) {
-                flush_blits(ctx, rp, &blit_count, &cur_pipe, &cur_scissor_full);
+                flush_blits(ctx, cmd, rp, &blit_count, &cur_pipe, &cur_scissor_full, &cur_hd);
                 SDL_EndGPURenderPass(rp);
                 rp = NULL;
                 cur_pipe = -1;
@@ -926,7 +1543,7 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
             blit_count = 0;
         } else if (op->kind == OP_UPLOAD || op->kind == OP_FILL) {
             if (rp) {
-                flush_blits(ctx, rp, &blit_count, &cur_pipe, &cur_scissor_full);
+                flush_blits(ctx, cmd, rp, &blit_count, &cur_pipe, &cur_scissor_full, &cur_hd);
                 SDL_EndGPURenderPass(rp);
                 rp = NULL;
                 cur_pipe = -1;
@@ -946,12 +1563,12 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
         } else if (op->kind == OP_DRAW) {
             if (cp) { SDL_EndGPUCopyPass(cp); cp = NULL; }
             if (!rp) {
-                rp = open_vram_pass(ctx, cmd);
+                rp = open_vram_pass(ctx, cmd, &cur_hd);
                 cur_pipe = -1;
                 cur_scissor_full = 0;
             }
             if (!rp) continue;
-            flush_blits(ctx, rp, &blit_count, &cur_pipe, &cur_scissor_full);
+            flush_blits(ctx, cmd, rp, &blit_count, &cur_pipe, &cur_scissor_full, &cur_hd);
 
             int sx = op->clip_x1 * (int)scale;
             int sy = op->clip_y1 * (int)scale;
@@ -970,18 +1587,49 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
                     SDL_SetGPUBlendConstants(rp, (SDL_FColor){0.25f, 0.25f, 0.25f, 1.0f});
                 cur_pipe = (int)op->pipe;
             }
-            SDL_DrawGPUPrimitives(rp, op->vtx_count, 1, op->vtx_first, 0);
+            if (!use_hd_split) {
+                if (cur_hd.pack_idx >= 0) {
+                    cur_hd = (draw_hd_bind){-1, 0, 0, 256, 256};
+                    bind_prim_hd_state(ctx, cmd, rp, &cur_hd);
+                }
+                SDL_DrawGPUPrimitives(rp, op->vtx_count, 1, op->vtx_first, 0);
+            } else {
+                uint32_t t0 = op->vtx_first / 3u;
+                uint32_t tc = op->vtx_count / 3u;
+                uint32_t run_start = 0;
+                while (run_start < tc) {
+                    draw_hd_bind b = ctx->tri_binds[t0 + run_start];
+                    uint32_t run_end = run_start + 1u;
+                    while (run_end < tc) {
+                        draw_hd_bind nb = ctx->tri_binds[t0 + run_end];
+                        if (nb.pack_idx != b.pack_idx ||
+                            (b.pack_idx >= 0 && (nb.tx0 != b.tx0 || nb.ty0 != b.ty0 ||
+                                                 nb.tw != b.tw || nb.th != b.th)))
+                            break;
+                        run_end++;
+                    }
+                    if (b.pack_idx != cur_hd.pack_idx ||
+                        (b.pack_idx >= 0 && (b.tx0 != cur_hd.tx0 || b.ty0 != cur_hd.ty0 ||
+                                             b.tw != cur_hd.tw || b.th != cur_hd.th))) {
+                        cur_hd = b;
+                        bind_prim_hd_state(ctx, cmd, rp, &cur_hd);
+                    }
+                    SDL_DrawGPUPrimitives(rp, (run_end - run_start) * 3u, 1,
+                                          (t0 + run_start) * 3u, 0);
+                    run_start = run_end;
+                }
+            }
         }
     }
 
     if (cp) { SDL_EndGPUCopyPass(cp); cp = NULL; }
     if (blit_count > 0 || !ctx->vram_color_inited) {
         if (!rp) {
-            rp = open_vram_pass(ctx, cmd);
+            rp = open_vram_pass(ctx, cmd, &cur_hd);
             cur_pipe = -1;
             cur_scissor_full = 0;
         }
-        if (rp) flush_blits(ctx, rp, &blit_count, &cur_pipe, &cur_scissor_full);
+        if (rp) flush_blits(ctx, cmd, rp, &blit_count, &cur_pipe, &cur_scissor_full, &cur_hd);
     }
     if (rp) SDL_EndGPURenderPass(rp);
     free(stages);
@@ -1003,9 +1651,14 @@ static void encode_present(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd,
     SDL_GPUViewport vp = {0.0f, 0.0f, (float)tw, (float)th, 0.0f, 1.0f};
     if (apply_aspect && ctx->last_disp.w > 0 && ctx->last_disp.h > 0) {
         float target_ar = 4.0f / 3.0f;
-        if (ctx->cfg.aspect == PSX_ASPECT_16_9) target_ar = 16.0f / 9.0f;
-        else if (ctx->cfg.aspect == PSX_ASPECT_NATIVE)
+        if (ctx->cfg.aspect == PSX_ASPECT_16_9_WIDE) {
+            /* Auto-pillarbox 24-bit MDEC FMVs and pure-2D menus/title screens to 4:3 */
+            target_ar = (ctx->last_disp.rgb24 || ctx->frames_since_3d >= 6) ? (4.0f / 3.0f) : (16.0f / 9.0f);
+        } else if (ctx->cfg.aspect == PSX_ASPECT_16_9) {
+            target_ar = 16.0f / 9.0f;
+        } else if (ctx->cfg.aspect == PSX_ASPECT_NATIVE) {
             target_ar = (float)ctx->last_disp.w / (float)ctx->last_disp.h;
+        }
         float win_ar = (float)tw / (float)th;
         if (win_ar > target_ar) {
             float vw = (float)th * target_ar;
@@ -1045,6 +1698,8 @@ int psx_gpu_hw_step(psx_gpu_hw_ctx *ctx, int present_now) {
     if (ctx->has_pending) {
         work_idx = ctx->rec_idx ^ 1;
         ctx->last_disp = ctx->frames[work_idx].disp;
+        if (ctx->frames[work_idx].had_3d) ctx->frames_since_3d = 0;
+        else if (ctx->frames_since_3d < 60) ctx->frames_since_3d++;
     }
     SDL_UnlockMutex(ctx->mu);
 
@@ -1211,7 +1866,18 @@ void psx_gpu_hw_set_dither(psx_gpu_hw_ctx *ctx, int dither) {
 }
 
 void psx_gpu_hw_set_aspect(psx_gpu_hw_ctx *ctx, psx_gpu_hw_aspect aspect) {
-    if (ctx) { ctx->cfg.aspect = aspect; ctx->need_present = 1; }
+    if (!ctx) return;
+    ctx->cfg.aspect = aspect;
+    if (aspect == PSX_ASPECT_16_9_WIDE) psx_gte_set_widescreen(3, 4);
+    else psx_gte_set_widescreen(1, 1);
+    ctx->need_present = 1;
+}
+
+void psx_gpu_hw_set_texture_pack_enabled(psx_gpu_hw_ctx *ctx, int enabled) {
+    if (ctx && ctx->pack_count > 0) {
+        ctx->pack_enabled = enabled ? 1 : 0;
+        ctx->need_present = 1;
+    }
 }
 
 const char *psx_gpu_hw_driver_name(const psx_gpu_hw_ctx *ctx) {
@@ -1224,3 +1890,9 @@ int psx_gpu_hw_dither(const psx_gpu_hw_ctx *ctx) { return ctx ? ctx->cfg.dither 
 psx_gpu_hw_aspect psx_gpu_hw_aspect_mode(const psx_gpu_hw_ctx *ctx) {
     return ctx ? ctx->cfg.aspect : PSX_ASPECT_4_3;
 }
+int psx_gpu_hw_texture_pack_enabled(const psx_gpu_hw_ctx *ctx) {
+    return (ctx && ctx->pack_count > 0 && ctx->pack_enabled) ? 1 : 0;
+}
+uint32_t psx_gpu_hw_dumped_count(const psx_gpu_hw_ctx *ctx) { return ctx ? ctx->dumped_count : 0u; }
+uint32_t psx_gpu_hw_pack_count(const psx_gpu_hw_ctx *ctx) { return ctx ? ctx->pack_count : 0u; }
+uint32_t psx_gpu_hw_pack_hits(const psx_gpu_hw_ctx *ctx) { return ctx ? ctx->pack_hits : 0u; }

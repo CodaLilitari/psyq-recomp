@@ -1,12 +1,14 @@
 #version 450
 
 layout(set = 2, binding = 0) uniform usampler2D vram_raw;
+layout(set = 2, binding = 1) uniform sampler2D hd_tex;
 
 layout(set = 3, binding = 0) uniform PrimUniforms {
     uint res_scale;
     uint filter_mode;
     uint dither_mode;
-    uint pad;
+    uint hd_enabled;
+    vec4 hd_rect;   /* x0, y0, inv_w, inv_h in page-local [0..256] texel units */
 } u;
 
 layout(location = 0) in vec2 in_uv;
@@ -79,32 +81,66 @@ void main() {
     uint tex15 = 0u;
 
     if ((flags & 1u) != 0u) {
-        int iu = int(floor(in_uv.x));
-        int iv = int(floor(in_uv.y));
-        uint center = fetch_psx_texel(iu, iv, tpage, clut, texwin);
-        if (center == 0u) discard;
-        tex15 = (center >> 15u) & 1u;
+        vec3 tcol;
         uint pass_mode = (flags >> 8u) & 3u;
-        if (pass_mode == 1u && tex15 != 0u) discard;
-        if (pass_mode == 2u && tex15 == 0u) discard;
+        if (u.hd_enabled != 0u) {
+            vec2 fuv = in_uv;
+            if (texwin != 0u) {
+                uint mx = texwin & 31u;
+                uint my = (texwin >> 5u) & 31u;
+                uint ox = (texwin >> 10u) & 31u;
+                uint oy = (texwin >> 15u) & 31u;
+                vec2 fl = floor(in_uv);
+                vec2 fr = in_uv - fl;
+                uint uu = ((uint(int(fl.x)) & 255u) & ~(mx * 8u)) | ((ox & mx) * 8u);
+                uint vv = ((uint(int(fl.y)) & 255u) & ~(my * 8u)) | ((oy & my) * 8u);
+                fuv = vec2(float(uu), float(vv)) + fr;
+            }
+            vec2 hd_uv = clamp((fuv - u.hd_rect.xy) * u.hd_rect.zw, 0.0, 1.0);
+            vec4 hd = texture(hd_tex, hd_uv);
+            if (hd.a < 0.5) discard;
+            int iu = int(floor(in_uv.x));
+            int iv = int(floor(in_uv.y));
+            uint center = fetch_psx_texel(iu, iv, tpage, clut, texwin);
+            if (center == 0u && pass_mode != 0u) {
+                /* Edge pixel inside crisp HD cutout: inherit STP bit from nearest non-zero PS1 texel. */
+                uint n0 = fetch_psx_texel(iu - 1, iv, tpage, clut, texwin);
+                uint n1 = fetch_psx_texel(iu + 1, iv, tpage, clut, texwin);
+                uint n2 = fetch_psx_texel(iu, iv - 1, tpage, clut, texwin);
+                uint n3 = fetch_psx_texel(iu, iv + 1, tpage, clut, texwin);
+                center = n0 | n1 | n2 | n3;
+            }
+            tex15 = (center >> 15u) & 1u;
+            if (pass_mode == 1u && tex15 != 0u) discard;
+            if (pass_mode == 2u && tex15 == 0u) discard;
+            tcol = hd.rgb * 255.0;
+        } else {
+            int iu = int(floor(in_uv.x));
+            int iv = int(floor(in_uv.y));
+            uint center = fetch_psx_texel(iu, iv, tpage, clut, texwin);
+            if (center == 0u) discard;
+            tex15 = (center >> 15u) & 1u;
+            if (pass_mode == 1u && tex15 != 0u) discard;
+            if (pass_mode == 2u && tex15 == 0u) discard;
 
-        vec3 tcol = expand5_8(center);
-        if (u.filter_mode != 0u && (flags & 32u) == 0u) {
-            vec2 p = in_uv - vec2(0.5);
-            ivec2 base = ivec2(floor(p));
-            vec2 f = fract(p);
-            uint t00 = fetch_psx_texel(base.x,     base.y,     tpage, clut, texwin);
-            uint t10 = fetch_psx_texel(base.x + 1, base.y,     tpage, clut, texwin);
-            uint t01 = fetch_psx_texel(base.x,     base.y + 1, tpage, clut, texwin);
-            uint t11 = fetch_psx_texel(base.x + 1, base.y + 1, tpage, clut, texwin);
-            float w00 = (t00 != 0u) ? (1.0 - f.x) * (1.0 - f.y) : 0.0;
-            float w10 = (t10 != 0u) ? f.x         * (1.0 - f.y) : 0.0;
-            float w01 = (t01 != 0u) ? (1.0 - f.x) * f.y         : 0.0;
-            float w11 = (t11 != 0u) ? f.x         * f.y         : 0.0;
-            float wsum = w00 + w10 + w01 + w11;
-            if (wsum > 0.0001) {
-                tcol = (expand5_8(t00) * w00 + expand5_8(t10) * w10 +
-                        expand5_8(t01) * w01 + expand5_8(t11) * w11) / wsum;
+            tcol = expand5_8(center);
+            if (u.filter_mode != 0u && (flags & 32u) == 0u) {
+                vec2 p = in_uv - vec2(0.5);
+                ivec2 base = ivec2(floor(p));
+                vec2 f = fract(p);
+                uint t00 = fetch_psx_texel(base.x,     base.y,     tpage, clut, texwin);
+                uint t10 = fetch_psx_texel(base.x + 1, base.y,     tpage, clut, texwin);
+                uint t01 = fetch_psx_texel(base.x,     base.y + 1, tpage, clut, texwin);
+                uint t11 = fetch_psx_texel(base.x + 1, base.y + 1, tpage, clut, texwin);
+                float w00 = (t00 != 0u) ? (1.0 - f.x) * (1.0 - f.y) : 0.0;
+                float w10 = (t10 != 0u) ? f.x         * (1.0 - f.y) : 0.0;
+                float w01 = (t01 != 0u) ? (1.0 - f.x) * f.y         : 0.0;
+                float w11 = (t11 != 0u) ? f.x         * f.y         : 0.0;
+                float wsum = w00 + w10 + w01 + w11;
+                if (wsum > 0.0001) {
+                    tcol = (expand5_8(t00) * w00 + expand5_8(t10) * w10 +
+                            expand5_8(t01) * w01 + expand5_8(t11) * w11) / wsum;
+                }
             }
         }
 

@@ -32,6 +32,34 @@ void psx_events_reset(void);
 extern uint64_t psx_frames;                            /* vblanks so far */
 extern uint64_t psx_frame_budget;                      /* stop after this many frames; 0 = none */
 extern void (*psx_frame_hook)(uint64_t frame);         /* called at each vblank: host input goes in here */
+extern void (*psx_game_frame_hook)(psx_cpu *c, uint64_t frame); /* optional game-level per-vblank hook */
+
+/* ---- GTE widescreen projection & 3D activity counter (gte.c) ------------------------------------ */
+void psx_gte_set_widescreen(int num, int den);         /* X projection scale around OFX (1/1=off, 3/4=16:9) */
+void psx_gte_get_widescreen(int *out_num, int *out_den);
+int psx_gte_widescreen_enabled(void);                  /* 1 when num != den */
+uint64_t psx_gte_rtps_count(void);                     /* monotonic RTPS/RTPT count for 2D-vs-3D detection */
+
+/* ---- host mouse input (time.c, fed by play.c or tests on guest thread) ------------------------- */
+enum {
+    PSX_MOUSE_LEFT   = 1u << 0,
+    PSX_MOUSE_RIGHT  = 1u << 1,
+    PSX_MOUSE_MIDDLE = 1u << 2,
+};
+typedef struct psx_mouse_delta {
+    float dx, dy;          /* accumulated relative motion (pixels) since last consume */
+    float wheel_y;         /* accumulated vertical wheel scroll since last consume */
+    uint32_t buttons;      /* PSX_MOUSE_* bitmask */
+    int captured;          /* 1 when relative mouse capture is active */
+} psx_mouse_delta;
+extern int psx_mouse_game_handled;                     /* game sets 1 when its own aiming hook consumes mouse */
+void psx_mouse_set_config(int enabled, float sens, int invert_y);
+int psx_mouse_is_enabled(void);
+float psx_mouse_sensitivity(void);
+int psx_mouse_invert_y(void);
+void psx_mouse_push(float dx, float dy, float wheel_y, uint32_t buttons, int captured);
+void psx_mouse_consume(psx_mouse_delta *out);
+void psx_mouse_reset_deltas(void);
 
 /* ---- interrupt controller (psx-spx, "Interrupts") ---------------------------------------------- */
 enum { IRQ_VBLANK = 0, IRQ_GPU = 1, IRQ_CDROM = 2, IRQ_DMA = 3, IRQ_TIMER0 = 4, IRQ_TIMER1 = 5,

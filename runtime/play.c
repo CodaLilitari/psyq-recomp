@@ -102,11 +102,61 @@ static void apply_script(uint64_t frame) {
     psx_pad_buttons[0] = buttons;
 }
 
+/* ---- --mouse-script: scripted mouse deltas by frame (for deterministic aiming tests) ----------- */
+typedef struct mouse_step { uint64_t first, frames; float dx, dy, wheel; } mouse_step;
+static mouse_step mscript[256];
+static unsigned mscript_count;
+
+static int load_mouse_script(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) { perror(path); return 1; }
+    char line[256];
+    unsigned line_no = 0;
+    while (fgets(line, sizeof line, f)) {
+        line_no++;
+        char *hash = strchr(line, '#');
+        if (hash) *hash = 0;
+        unsigned long long first = 0, frames = 1;
+        float dx = 0.0f, dy = 0.0f, wheel = 0.0f;
+        int got = sscanf(line, "%llu %f %f %f %llu", &first, &dx, &dy, &wheel, &frames);
+        if (got <= 0) continue;
+        if (got < 3 || mscript_count == sizeof mscript / sizeof mscript[0]) {
+            fprintf(stderr, "%s:%u: expected FRAME DX DY [WHEEL [FRAMES]]\n", path, line_no);
+            fclose(f);
+            return 1;
+        }
+        mouse_step *s = &mscript[mscript_count++];
+        s->first = first;
+        s->frames = got >= 5 ? frames : 1u;
+        s->dx = dx;
+        s->dy = dy;
+        s->wheel = got >= 4 ? wheel : 0.0f;
+    }
+    fclose(f);
+    return 0;
+}
+
+static void apply_mouse_script(uint64_t frame) {
+    float dx = 0.0f, dy = 0.0f, wh = 0.0f;
+    for (unsigned i = 0; i < mscript_count; i++) {
+        if (frame >= mscript[i].first && frame < mscript[i].first + mscript[i].frames) {
+            dx += mscript[i].dx;
+            dy += mscript[i].dy;
+            wh += mscript[i].wheel;
+        }
+    }
+    psx_mouse_push(dx, dy, wh, 0u, 1);
+}
+
 /* ---- shared between the guest thread and the SDL thread ------------------------------------------------ */
 static SDL_Mutex *lock;
 static uint32_t framebuf[1024 * 512], scratch[1024 * 512];
 static uint32_t fb_w, fb_h;
 static int fb_new;
+static float mouse_raw_dx, mouse_raw_dy, mouse_raw_wheel;
+static uint32_t mouse_raw_buttons;
+static int mouse_captured;
+static int kb_wasd;
 static SDL_AtomicInt in_buttons;                 /* PSX_PAD_* bits, written by the SDL thread */
 static SDL_AtomicInt in_sticks;                  /* RX | RY<<8 | LX<<16 | LY<<24 */
 static SDL_AtomicInt guest_done;
@@ -116,7 +166,7 @@ static psx_cpu guest_cpu;
 static psx_stop_kind guest_stop = PSX_STOP_NONE;
 static int scripted, muted, unthrottled;
 static uint64_t pace_epoch;                      /* SDL ticks (ns) at frame 0 */
-static const char *arg_exe, *arg_disc, *arg_input, *arg_trace, *arg_vram_in, *arg_vram_out;
+static const char *arg_exe, *arg_disc, *arg_input, *arg_mscript, *arg_trace, *arg_vram_in, *arg_vram_out;
 static const char *arg_cards[2];
 static uint32_t arg_stack;
 
@@ -133,6 +183,27 @@ static void on_frame(uint64_t frame) {
         psx_pad_buttons[0] = (uint16_t)SDL_GetAtomicInt(&in_buttons);
         int sticks = SDL_GetAtomicInt(&in_sticks);
         for (int i = 0; i < 4; i++) psx_pad_sticks[i] = (uint8_t)(sticks >> (8 * i));
+    }
+    if (mscript_count > 0) {
+        apply_mouse_script(frame);
+    } else if (psx_mouse_is_enabled()) {
+        SDL_LockMutex(lock);
+        float dx = mouse_raw_dx, dy = mouse_raw_dy, wh = mouse_raw_wheel;
+        uint32_t btns = mouse_raw_buttons;
+        int cap = mouse_captured;
+        mouse_raw_dx = mouse_raw_dy = mouse_raw_wheel = 0.0f;
+        SDL_UnlockMutex(lock);
+        psx_mouse_push(dx, dy, wh, btns, cap);
+        /* Generic fallback for PSY-Q games without a dedicated aiming hook: map mouse to Right Stick */
+        if (!psx_mouse_game_handled && !scripted && cap && (dx != 0.0f || dy != 0.0f)) {
+            float sens = psx_mouse_sensitivity() * 4.0f;
+            float rx = 128.0f + dx * sens;
+            float ry = 128.0f + (psx_mouse_invert_y() ? -dy : dy) * sens;
+            if (rx < 0.0f) rx = 0.0f; else if (rx > 255.0f) rx = 255.0f;
+            if (ry < 0.0f) ry = 0.0f; else if (ry > 255.0f) ry = 255.0f;
+            psx_pad_sticks[0] = (uint8_t)rx;
+            psx_pad_sticks[1] = (uint8_t)ry;
+        }
     }
     if (gpu_hw) {
         psx_gpu_hw_submit_frame(gpu_hw);
@@ -243,18 +314,44 @@ static void poll_pad(void) {
     if (keys[SDL_SCANCODE_DOWN]) b |= PSX_PAD_DOWN;
     if (keys[SDL_SCANCODE_LEFT]) b |= PSX_PAD_LEFT;
     if (keys[SDL_SCANCODE_RIGHT]) b |= PSX_PAD_RIGHT;
-    if (keys[SDL_SCANCODE_Z]) b |= PSX_PAD_CROSS;
-    if (keys[SDL_SCANCODE_X]) b |= PSX_PAD_CIRCLE;
-    if (keys[SDL_SCANCODE_A]) b |= PSX_PAD_SQUARE;
-    if (keys[SDL_SCANCODE_S]) b |= PSX_PAD_TRIANGLE;
-    if (keys[SDL_SCANCODE_Q]) b |= PSX_PAD_L1;
-    if (keys[SDL_SCANCODE_E]) b |= PSX_PAD_R1;
-    if (keys[SDL_SCANCODE_1]) b |= PSX_PAD_L2;
-    if (keys[SDL_SCANCODE_3]) b |= PSX_PAD_R2;
-    if (keys[SDL_SCANCODE_C]) b |= PSX_PAD_L3;
-    if (keys[SDL_SCANCODE_V]) b |= PSX_PAD_R3;
-    if (keys[SDL_SCANCODE_RSHIFT]) b |= PSX_PAD_SELECT;
-    if (keys[SDL_SCANCODE_RETURN]) b |= PSX_PAD_START;
+    if (kb_wasd) {
+        if (keys[SDL_SCANCODE_W]) b |= PSX_PAD_UP;
+        if (keys[SDL_SCANCODE_S]) b |= PSX_PAD_DOWN;
+        if (keys[SDL_SCANCODE_A]) b |= PSX_PAD_LEFT;
+        if (keys[SDL_SCANCODE_D]) b |= PSX_PAD_RIGHT;
+        if (keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_SPACE]) b |= PSX_PAD_CROSS;
+        if (keys[SDL_SCANCODE_F]) b |= PSX_PAD_CIRCLE;
+        if (keys[SDL_SCANCODE_C]) b |= PSX_PAD_TRIANGLE;
+        if (keys[SDL_SCANCODE_Q]) b |= PSX_PAD_L2;
+        if (keys[SDL_SCANCODE_R]) b |= PSX_PAD_R1;
+        if (keys[SDL_SCANCODE_LSHIFT]) b |= PSX_PAD_R2;
+        if (keys[SDL_SCANCODE_TAB] || keys[SDL_SCANCODE_RSHIFT]) b |= PSX_PAD_SELECT;
+        if (keys[SDL_SCANCODE_RETURN]) b |= PSX_PAD_START;
+        if (keys[SDL_SCANCODE_V]) b |= PSX_PAD_SQUARE;
+    } else {
+        if (keys[SDL_SCANCODE_Z]) b |= PSX_PAD_CROSS;
+        if (keys[SDL_SCANCODE_X]) b |= PSX_PAD_CIRCLE;
+        if (keys[SDL_SCANCODE_A]) b |= PSX_PAD_SQUARE;
+        if (keys[SDL_SCANCODE_S]) b |= PSX_PAD_TRIANGLE;
+        if (keys[SDL_SCANCODE_Q]) b |= PSX_PAD_L1;
+        if (keys[SDL_SCANCODE_E]) b |= PSX_PAD_R1;
+        if (keys[SDL_SCANCODE_1]) b |= PSX_PAD_L2;
+        if (keys[SDL_SCANCODE_3]) b |= PSX_PAD_R2;
+        if (keys[SDL_SCANCODE_C]) b |= PSX_PAD_L3;
+        if (keys[SDL_SCANCODE_V]) b |= PSX_PAD_R3;
+        if (keys[SDL_SCANCODE_RSHIFT]) b |= PSX_PAD_SELECT;
+        if (keys[SDL_SCANCODE_RETURN]) b |= PSX_PAD_START;
+    }
+    if (psx_mouse_is_enabled()) {
+        SDL_MouseButtonFlags mb = SDL_GetMouseState(NULL, NULL);
+        uint32_t m = 0;
+        if (mb & SDL_BUTTON_LMASK) { m |= PSX_MOUSE_LEFT; b |= PSX_PAD_SQUARE; }
+        if (mb & SDL_BUTTON_RMASK) { m |= PSX_MOUSE_RIGHT; b |= PSX_PAD_L1; }
+        if (mb & SDL_BUTTON_MMASK) { m |= PSX_MOUSE_MIDDLE; b |= PSX_PAD_L2; }
+        SDL_LockMutex(lock);
+        mouse_raw_buttons = m;
+        SDL_UnlockMutex(lock);
+    }
     int sticks = 0x80808080;
     if (gamepad) {
         if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP)) b |= PSX_PAD_UP;
@@ -284,34 +381,41 @@ static void poll_pad(void) {
 
 static void update_gpu_title(SDL_Window *window) {
     if (!window || !gpu_hw) return;
-    static const char *const aspects[] = {"4:3", "16:9", "native"};
-    char title[160];
-    snprintf(title, sizeof title, "psyq-recomp play [%s %dx %s %s %s]",
+    static const char *const aspects[] = {"4:3", "16:9-wide", "16:9", "native"};
+    char title[220];
+    snprintf(title, sizeof title, "psyq-recomp play [%s %dx %s %s %s%s%s]",
              psx_gpu_hw_driver_name(gpu_hw),
              psx_gpu_hw_res_scale(gpu_hw),
-             aspects[psx_gpu_hw_aspect_mode(gpu_hw)],
+             aspects[psx_gpu_hw_aspect_mode(gpu_hw) & 3],
              psx_gpu_hw_filter(gpu_hw) ? "linear" : "nearest",
-             psx_gpu_hw_dither(gpu_hw) ? "15-bit" : "24-bit");
+             psx_gpu_hw_dither(gpu_hw) ? "15-bit" : "24-bit",
+             psx_gpu_hw_texture_pack_enabled(gpu_hw) ? " HD-tex" : "",
+             psx_mouse_is_enabled() ? (mouse_captured ? " mouse:locked" : " mouse:free") : "");
     SDL_SetWindowTitle(window, title);
 }
 
 static int usage(void) {
-    fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] "
-                    "[--report FILE] [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] "
-                    "[--budget CYCLES] [--scale N] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd] "
-                    "[--disable-device NAMES] [--instant-cd] [--renderer auto|gpu|cpu] [--res-scale N] "
-                    "[--aspect 4:3|16:9|native] [--texture-filter nearest|linear] [--dither|--true-color] "
-                    "[--gpu-driver NAME]\n");
+    fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--mouse-script FILE] "
+                    "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm] [--stack ADDR] "
+                    "[--waits N] [--frames N] [--budget CYCLES] [--scale N] [--mute] [--unthrottled] "
+                    "[--card FILE.mcd] [--card2 FILE.mcd] [--disable-device NAMES] [--instant-cd] "
+                    "[--renderer auto|gpu|cpu] [--res-scale N] [--aspect 4:3|16:9-wide|16:9|native] "
+                    "[--widescreen] [--texture-filter nearest|linear] [--dither|--true-color] "
+                    "[--gpu-driver NAME] [--dump-textures DIR] [--texture-pack DIR] "
+                    "[--mouse] [--mouse-sens FLOAT] [--mouse-invert-y] [--kb-layout classic|wasd]\n");
     return 2;
 }
 
 int main(int argc, char **argv) {
     const char *report = NULL, *frame = NULL, *gpu_driver = NULL;
+    const char *dump_tex_dir = NULL, *tex_pack_dir = NULL;
     int scale = 3;
     int req_renderer = 0;            /* 0 = auto, 1 = gpu, 2 = cpu */
     int res_scale = 0;               /* 0 = default (4 in gpu mode, 1 in cpu mode) */
     int filter_linear = 0;
     int dither_opt = -1;             /* -1 = auto (on at 1x, off at HD), 0 = off, 1 = on */
+    int use_mouse = 0, mouse_inv_y = 0, kb_layout_opt = -1;
+    float mouse_sens = 1.0f;
     psx_gpu_hw_aspect aspect = PSX_ASPECT_4_3;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace") && i + 1 < argc) arg_trace = argv[++i];
@@ -322,6 +426,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) psx_frame_budget = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--disc") && i + 1 < argc) arg_disc = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) arg_input = argv[++i];
+        else if (!strcmp(argv[i], "--mouse-script") && i + 1 < argc) { arg_mscript = argv[++i]; use_mouse = 1; }
         else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
         else if (!strcmp(argv[i], "--vram-in") && i + 1 < argc) arg_vram_in = argv[++i];
         else if (!strcmp(argv[i], "--vram-out") && i + 1 < argc) arg_vram_out = argv[++i];
@@ -354,10 +459,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--aspect") && i + 1 < argc) {
             const char *a = argv[++i];
             if (!strcmp(a, "4:3")) aspect = PSX_ASPECT_4_3;
+            else if (!strcmp(a, "16:9-wide") || !strcmp(a, "widescreen")) aspect = PSX_ASPECT_16_9_WIDE;
             else if (!strcmp(a, "16:9")) aspect = PSX_ASPECT_16_9;
             else if (!strcmp(a, "native")) aspect = PSX_ASPECT_NATIVE;
             else return usage();
         }
+        else if (!strcmp(argv[i], "--widescreen")) aspect = PSX_ASPECT_16_9_WIDE;
         else if (!strcmp(argv[i], "--texture-filter") && i + 1 < argc) {
             const char *tf = argv[++i];
             if (!strcmp(tf, "nearest")) filter_linear = 0;
@@ -370,6 +477,27 @@ int main(int argc, char **argv) {
             gpu_driver = argv[++i];
             if (req_renderer == 0) req_renderer = 1;
         }
+        else if (!strcmp(argv[i], "--dump-textures") && i + 1 < argc) {
+            dump_tex_dir = argv[++i];
+            if (req_renderer == 0) req_renderer = 1;
+        }
+        else if (!strcmp(argv[i], "--texture-pack") && i + 1 < argc) {
+            tex_pack_dir = argv[++i];
+            if (req_renderer == 0) req_renderer = 1;
+        }
+        else if (!strcmp(argv[i], "--mouse")) use_mouse = 1;
+        else if (!strcmp(argv[i], "--mouse-sens") && i + 1 < argc) {
+            mouse_sens = strtof(argv[++i], NULL);
+            if (mouse_sens <= 0.01f) mouse_sens = 1.0f;
+            use_mouse = 1;
+        }
+        else if (!strcmp(argv[i], "--mouse-invert-y")) { mouse_inv_y = 1; use_mouse = 1; }
+        else if (!strcmp(argv[i], "--kb-layout") && i + 1 < argc) {
+            const char *kl = argv[++i];
+            if (!strcmp(kl, "classic")) kb_layout_opt = 0;
+            else if (!strcmp(kl, "wasd")) kb_layout_opt = 1;
+            else return usage();
+        }
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
         else arg_exe = argv[i];
@@ -379,6 +507,10 @@ int main(int argc, char **argv) {
         if (load_input(arg_input)) return 1;
         scripted = 1;
     }
+    if (arg_mscript && load_mouse_script(arg_mscript)) return 1;
+    kb_wasd = (kb_layout_opt >= 0) ? kb_layout_opt : use_mouse;
+    if (use_mouse) psx_mouse_set_config(1, mouse_sens, mouse_inv_y);
+    if (aspect == PSX_ASPECT_16_9_WIDE) psx_gte_set_widescreen(3, 4);
 
     SDL_SetMainReady();
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
@@ -389,7 +521,7 @@ int main(int argc, char **argv) {
     int is_dummy_video = vdrv && (!strcmp(vdrv, "dummy") || !strcmp(vdrv, "offscreen"));
     int try_gpu = (req_renderer == 1) || (req_renderer == 0 && !is_dummy_video);
 
-    int win_w = (aspect == PSX_ASPECT_16_9 ? 426 : 320) * scale;
+    int win_w = ((aspect == PSX_ASPECT_16_9 || aspect == PSX_ASPECT_16_9_WIDE) ? 426 : 320) * scale;
     int win_h = 240 * scale;
     SDL_Window *window = SDL_CreateWindow("psyq-recomp play", win_w, win_h, SDL_WINDOW_RESIZABLE);
     if (!window) {
@@ -407,6 +539,8 @@ int main(int argc, char **argv) {
         cfg.aspect = aspect;
         cfg.driver = gpu_driver;
         cfg.unthrottled = unthrottled;
+        cfg.dump_textures_dir = dump_tex_dir;
+        cfg.texture_pack_dir = tex_pack_dir;
         gpu_hw = psx_gpu_hw_create(is_dummy_video ? NULL : window, &cfg);
         if (!gpu_hw && req_renderer == 1) {
             fprintf(stderr, "SDL GPU backend failed: %s\n", SDL_GetError());
@@ -426,6 +560,12 @@ int main(int argc, char **argv) {
             SDL_DestroyWindow(window);
             SDL_Quit();
             return 1;
+        }
+    }
+    if (use_mouse && !is_dummy_video && !scripted && !arg_mscript) {
+        if (SDL_SetWindowRelativeMouseMode(window, true)) {
+            mouse_captured = 1;
+            update_gpu_title(window);
         }
     }
     if (!muted) {
@@ -462,10 +602,35 @@ int main(int argc, char **argv) {
                 update_gpu_title(window);
             } else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F3) {
                 psx_gpu_hw_aspect a = psx_gpu_hw_aspect_mode(gpu_hw);
-                psx_gpu_hw_set_aspect(gpu_hw, (psx_gpu_hw_aspect)((a + 1) % 3));
+                psx_gpu_hw_set_aspect(gpu_hw, (psx_gpu_hw_aspect)((a + 1) % 4));
                 update_gpu_title(window);
             } else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F4) {
                 psx_gpu_hw_set_dither(gpu_hw, !psx_gpu_hw_dither(gpu_hw));
+                update_gpu_title(window);
+            } else if (use_mouse && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F5) {
+                mouse_captured = !mouse_captured;
+                SDL_SetWindowRelativeMouseMode(window, mouse_captured != 0);
+                update_gpu_title(window);
+            } else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F6) {
+                psx_gpu_hw_set_texture_pack_enabled(gpu_hw, !psx_gpu_hw_texture_pack_enabled(gpu_hw));
+                update_gpu_title(window);
+            } else if (use_mouse && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !mouse_captured && !is_dummy_video) {
+                if (SDL_SetWindowRelativeMouseMode(window, true)) {
+                    mouse_captured = 1;
+                    update_gpu_title(window);
+                }
+            } else if (use_mouse && mouse_captured && event.type == SDL_EVENT_MOUSE_MOTION) {
+                SDL_LockMutex(lock);
+                mouse_raw_dx += event.motion.xrel;
+                mouse_raw_dy += event.motion.yrel;
+                SDL_UnlockMutex(lock);
+            } else if (use_mouse && event.type == SDL_EVENT_MOUSE_WHEEL) {
+                SDL_LockMutex(lock);
+                mouse_raw_wheel += event.wheel.y;
+                SDL_UnlockMutex(lock);
+            } else if (use_mouse && mouse_captured && event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                mouse_captured = 0;
+                SDL_SetWindowRelativeMouseMode(window, false);
                 update_gpu_title(window);
             }
             else if (event.type == SDL_EVENT_GAMEPAD_ADDED && !gamepad)
@@ -563,10 +728,18 @@ int main(int argc, char **argv) {
         fprintf(out, "virtual time: %llu cycles, %llu frames\n", (unsigned long long)c->cycles,
                 (unsigned long long)psx_frames);
         if (gpu_hw) {
-            fprintf(out, "renderer: SDL3 GPU (%s, %dx internal scale, %s, %s)\n",
+            static const char *const aspects[] = {"4:3", "16:9-wide", "16:9", "native"};
+            fprintf(out, "renderer: SDL3 GPU (%s, %dx internal scale, %s, %s, %s)\n",
                     psx_gpu_hw_driver_name(gpu_hw), psx_gpu_hw_res_scale(gpu_hw),
+                    aspects[psx_gpu_hw_aspect_mode(gpu_hw) & 3],
                     psx_gpu_hw_filter(gpu_hw) ? "linear" : "nearest",
                     psx_gpu_hw_dither(gpu_hw) ? "15-bit dither" : "24-bit true color");
+            if (dump_tex_dir)
+                fprintf(out, "texture dump: %u unique PNGs written to %s\n",
+                        psx_gpu_hw_dumped_count(gpu_hw), dump_tex_dir);
+            if (tex_pack_dir)
+                fprintf(out, "texture pack: %u PNGs indexed from %s (%u HD triangle hits)\n",
+                        psx_gpu_hw_pack_count(gpu_hw), tex_pack_dir, psx_gpu_hw_pack_hits(gpu_hw));
         }
         psx_bios_report(out);
         psx_gpu_report(out);

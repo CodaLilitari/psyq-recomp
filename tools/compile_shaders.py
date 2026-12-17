@@ -67,8 +67,8 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        # Put DXIL outputs under a Windows-accessible temp path when calling dxc.exe from WSL
-        win_tmp = Path("/mnt/c/Users/Andrei/OpenMKSF/build") if dxc.endswith(".exe") else tmp_dir
+        # Put HLSL/DXIL staging under a Windows-accessible temp path when calling dxc.exe from WSL
+        win_tmp = Path("/mnt/c/Windows/Temp") if dxc.endswith(".exe") and Path("/mnt/c/Windows/Temp").is_dir() else tmp_dir
         for sym, base, glsl_stage, hlsl_profile in SHADERS:
             # 1. SPIR-V via glslc
             glsl_src = SHADERS_DIR / f"{base}.glsl"
@@ -81,14 +81,19 @@ def main() -> None:
 
             # 2. DXIL via dxc / dxc.exe
             hlsl_src = SHADERS_DIR / f"{base}.hlsl"
-            dxil_out = win_tmp / f".tmp_{sym}.dxil"
+            hlsl_stage = (win_tmp / f".tmp_{os.getpid()}_{sym}.hlsl") if dxc.endswith(".exe") else hlsl_src
+            dxil_out = win_tmp / f".tmp_{os.getpid()}_{sym}.dxil"
             try:
+                if hlsl_stage != hlsl_src:
+                    shutil.copyfile(hlsl_src, hlsl_stage)
                 cmd = [dxc, "-T", hlsl_profile, "-E", "main", "-O3",
-                       win_path(hlsl_src) if dxc.endswith(".exe") else str(hlsl_src),
+                       win_path(hlsl_stage) if dxc.endswith(".exe") else str(hlsl_stage),
                        "-Fo", win_path(dxil_out) if dxc.endswith(".exe") else str(dxil_out)]
                 subprocess.run(cmd, stdin=subprocess.DEVNULL, check=True)
                 dxil_bytes = dxil_out.read_bytes()
             finally:
+                if hlsl_stage != hlsl_src and hlsl_stage.exists():
+                    hlsl_stage.unlink()
                 if dxil_out.exists():
                     dxil_out.unlink()
             parts.append(format_array(f"psx_shader_{sym}_dxil", dxil_bytes))

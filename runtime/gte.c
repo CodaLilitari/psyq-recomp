@@ -7,7 +7,25 @@
  * perspective division ("GTE Division Inaccuracy", the UNR algorithm). An opcode psx-spx lists
  * as unused still stops the run and says so.
  */
-#include "runtime.h"
+#include "devices.h"
+
+static volatile int gte_ws_num = 1;
+static volatile int gte_ws_den = 1;
+static uint64_t gte_rtps_counter;
+
+void psx_gte_set_widescreen(int num, int den) {
+    if (num <= 0 || den <= 0) { num = 1; den = 1; }
+    gte_ws_num = num;
+    gte_ws_den = den;
+}
+
+void psx_gte_get_widescreen(int *out_num, int *out_den) {
+    if (out_num) *out_num = gte_ws_num;
+    if (out_den) *out_den = gte_ws_den;
+}
+
+int psx_gte_widescreen_enabled(void) { return gte_ws_num != gte_ws_den; }
+uint64_t psx_gte_rtps_count(void) { return gte_rtps_counter; }
 
 static const char *command_name(uint32_t command) {
     switch (command & 0x3F) {
@@ -252,8 +270,12 @@ static void rtps_one(gte *g, int which) {
     if (check < -32768 || check > 32767) g->flag |= 1u << 22;
     int32_t lo = g->lm ? 0 : -32768;
     g->d[11] = (uint32_t)(acc[2] < lo ? lo : acc[2] > 32767 ? 32767 : (int32_t)acc[2]);
+    gte_rtps_counter++;
     uint32_t n = unr_divide(g, g->k[26] & 0xFFFFu, (uint32_t)sz);
-    int64_t mac0 = store_mac0(g, (int64_t)n * ir1 + (int32_t)g->k[24]);
+    int64_t proj_x = (int64_t)n * ir1;
+    int ws_n = gte_ws_num, ws_d = gte_ws_den;
+    if (ws_n != ws_d) proj_x = (proj_x * ws_n) / ws_d;
+    int64_t mac0 = store_mac0(g, proj_x + (int32_t)g->k[24]);
     int64_t sx = mac0 >> 16;
     if (sx < -0x400) { g->flag |= FLAG_SX; sx = -0x400; }
     if (sx > 0x3FF) { g->flag |= FLAG_SX; sx = 0x3FF; }

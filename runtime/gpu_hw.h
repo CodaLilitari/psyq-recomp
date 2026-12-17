@@ -4,7 +4,9 @@
  * per-frame VRAM uploads, fills, copies, and primitives on the main thread via SDL_GPUDevice
  * (Vulkan on Linux/Windows, Direct3D 12 on Windows). Renders into an upscaled (1024*S x 512*S)
  * RGBA8 VRAM target while sampling raw 1024x512 R16_UINT VRAM for exact PS1 4/8/15-bit CLUT,
- * texture-window, semi-transparency, and 24-bit MDEC FMV presentation.
+ * texture-window, semi-transparency, and 24-bit MDEC FMV presentation, with optional true
+ * expanded-FOV 16:9 widescreen, texture dumping (--dump-textures), and HD texture replacement
+ * packs (--texture-pack).
  */
 #ifndef PSX_GPU_HW_H
 #define PSX_GPU_HW_H
@@ -16,17 +18,20 @@
 
 typedef enum psx_gpu_hw_aspect {
     PSX_ASPECT_4_3 = 0,
-    PSX_ASPECT_16_9 = 1,
-    PSX_ASPECT_NATIVE = 2,
+    PSX_ASPECT_16_9_WIDE = 1,   /* true expanded-FOV 16:9 (auto-pillarboxes 24-bit FMVs & 2D-only frames) */
+    PSX_ASPECT_16_9 = 2,        /* 16:9 stretch */
+    PSX_ASPECT_NATIVE = 3,
 } psx_gpu_hw_aspect;
 
 typedef struct psx_gpu_hw_config {
-    int res_scale;          /* internal VRAM multiplier 1..8 (default 1) */
-    int filter_linear;      /* 0 = nearest texels, 1 = transparency-aware bilinear */
-    int dither;             /* 0 = true 24-bit colour, 1 = PS1 4x4 Bayer dither + 5-bit quantize */
+    int res_scale;                  /* internal VRAM multiplier 1..8 (default 1) */
+    int filter_linear;              /* 0 = nearest texels, 1 = transparency-aware bilinear */
+    int dither;                     /* 0 = true 24-bit colour, 1 = PS1 4x4 Bayer dither + 5-bit quantize */
     psx_gpu_hw_aspect aspect;
-    const char *driver;     /* NULL = auto, or "vulkan" / "direct3d12" */
-    int unthrottled;        /* 1 = prefer IMMEDIATE present mode (no vsync cap) */
+    const char *driver;             /* NULL = auto, or "vulkan" / "direct3d12" */
+    int unthrottled;                /* 1 = prefer IMMEDIATE present mode (no vsync cap) */
+    const char *dump_textures_dir;  /* NULL = off; dump unique PS1 textures as RGBA PNGs */
+    const char *texture_pack_dir;   /* NULL = off; load HD replacement PNGs (<hash>[_*].png) */
 } psx_gpu_hw_config;
 
 typedef struct psx_gpu_hw_ctx psx_gpu_hw_ctx;
@@ -61,10 +66,15 @@ void psx_gpu_hw_set_res_scale(psx_gpu_hw_ctx *ctx, int scale);
 void psx_gpu_hw_set_filter(psx_gpu_hw_ctx *ctx, int linear);
 void psx_gpu_hw_set_dither(psx_gpu_hw_ctx *ctx, int dither);
 void psx_gpu_hw_set_aspect(psx_gpu_hw_ctx *ctx, psx_gpu_hw_aspect aspect);
+void psx_gpu_hw_set_texture_pack_enabled(psx_gpu_hw_ctx *ctx, int enabled);
 const char *psx_gpu_hw_driver_name(const psx_gpu_hw_ctx *ctx);
 int psx_gpu_hw_res_scale(const psx_gpu_hw_ctx *ctx);
 int psx_gpu_hw_filter(const psx_gpu_hw_ctx *ctx);
 int psx_gpu_hw_dither(const psx_gpu_hw_ctx *ctx);
 psx_gpu_hw_aspect psx_gpu_hw_aspect_mode(const psx_gpu_hw_ctx *ctx);
+int psx_gpu_hw_texture_pack_enabled(const psx_gpu_hw_ctx *ctx);
+uint32_t psx_gpu_hw_dumped_count(const psx_gpu_hw_ctx *ctx);
+uint32_t psx_gpu_hw_pack_count(const psx_gpu_hw_ctx *ctx);
+uint32_t psx_gpu_hw_pack_hits(const psx_gpu_hw_ctx *ctx);
 
 #endif /* PSX_GPU_HW_H */

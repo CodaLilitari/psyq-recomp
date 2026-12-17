@@ -11,7 +11,44 @@
 uint64_t psx_next_event;
 uint64_t psx_frames, psx_frame_budget, psx_loop_budget;
 void (*psx_frame_hook)(uint64_t frame);
+void (*psx_game_frame_hook)(psx_cpu *c, uint64_t frame);
 static uint64_t at[PSX_EVENT_COUNT];
+
+/* ---- host mouse state (fed on guest thread from play.c on_frame or tests) ---------------------- */
+int psx_mouse_game_handled;
+static int mouse_enabled;
+static float mouse_sens = 1.0f;
+static int mouse_invert_y;
+static psx_mouse_delta mouse_accum;
+
+void psx_mouse_set_config(int enabled, float sens, int invert_y) {
+    mouse_enabled = enabled ? 1 : 0;
+    mouse_sens = sens > 0.01f ? sens : 1.0f;
+    mouse_invert_y = invert_y ? 1 : 0;
+}
+
+int psx_mouse_is_enabled(void) { return mouse_enabled; }
+float psx_mouse_sensitivity(void) { return mouse_sens; }
+int psx_mouse_invert_y(void) { return mouse_invert_y; }
+
+void psx_mouse_push(float dx, float dy, float wheel_y, uint32_t buttons, int captured) {
+    mouse_accum.dx += dx;
+    mouse_accum.dy += dy;
+    mouse_accum.wheel_y += wheel_y;
+    mouse_accum.buttons = buttons;
+    mouse_accum.captured = captured;
+}
+
+void psx_mouse_consume(psx_mouse_delta *out) {
+    if (out) *out = mouse_accum;
+    mouse_accum.dx = 0.0f;
+    mouse_accum.dy = 0.0f;
+    mouse_accum.wheel_y = 0.0f;
+}
+
+void psx_mouse_reset_deltas(void) {
+    memset(&mouse_accum, 0, sizeof mouse_accum);
+}
 
 enum { CHECK_QUANTUM = 1 << 22 };   /* about 4.2 million cycles, an eighth of a second */
 
@@ -84,6 +121,7 @@ void psx_events(psx_cpu *c, uint32_t pc) {
             psx_gpu_vblank_event(c, when);
             psx_timers_vblank(c, when);
             if (psx_frame_hook) psx_frame_hook(psx_frames);
+            if (psx_game_frame_hook) psx_game_frame_hook(c, psx_frames);
             psx_libpad_vblank();
             if (psx_frame_budget && psx_frames >= psx_frame_budget)
                 psx_stop(PSX_STOP_BUDGET, pc, "%llu frames run", (unsigned long long)psx_frames);

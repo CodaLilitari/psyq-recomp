@@ -1877,6 +1877,44 @@ void harness_gpu_hw_stats(psx_cpu *c) {
     c->r[2] = hw_probe_counts[4];
 }
 
+void harness_gte_set_widescreen(psx_cpu *c) {
+    psx_gte_set_widescreen((int)c->r[4], (int)c->r[5]);
+    c->r[2] = (uint32_t)psx_gte_widescreen_enabled();
+}
+
+void harness_gte_rtps_count(psx_cpu *c) {
+    c->r[2] = (uint32_t)psx_gte_rtps_count();
+}
+
+static uint32_t harness_frame_hook_addr;
+static void harness_on_game_frame(psx_cpu *c, uint64_t frame) {
+    (void)c;
+    if (!harness_frame_hook_addr) return;
+    psx_mouse_delta md;
+    psx_mouse_consume(&md);
+    psx_sw(c, harness_frame_hook_addr + 0u, (uint32_t)frame, 0);
+    psx_sw(c, harness_frame_hook_addr + 4u, (uint32_t)(int32_t)(md.dx * 100.0f), 0);
+    psx_sw(c, harness_frame_hook_addr + 8u, (uint32_t)(int32_t)(md.dy * 100.0f), 0);
+    psx_sw(c, harness_frame_hook_addr + 12u, (uint32_t)(int32_t)(md.wheel_y * 100.0f), 0);
+    psx_sw(c, harness_frame_hook_addr + 16u, md.buttons, 0);
+}
+
+void harness_mouse_setup(psx_cpu *c) {
+    harness_frame_hook_addr = c->r[4];
+    psx_mouse_set_config(1, 1.5f, 1);
+    psx_mouse_reset_deltas();
+    psx_mouse_push(12.5f, -4.0f, 1.0f, PSX_MOUSE_LEFT | PSX_MOUSE_RIGHT, 1);
+    psx_mouse_push(2.5f, 1.0f, 0.5f, PSX_MOUSE_LEFT | PSX_MOUSE_RIGHT, 1);
+    psx_game_frame_hook = harness_on_game_frame;
+    c->r[2] = (uint32_t)(psx_mouse_is_enabled() | (psx_mouse_invert_y() << 1));
+}
+
+void harness_wait_one_vblank(psx_cpu *c) {
+    uint64_t f0 = psx_frames;
+    while (psx_frames == f0) psx_wait_event(c, 0);
+    c->r[2] = (uint32_t)psx_frames;
+}
+
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {

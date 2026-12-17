@@ -9630,6 +9630,163 @@ class Runtime(unittest.TestCase):
             self.assertEqual(word(0x28), 0)            # StGetNext succeeded
             self.assertEqual(word(0x2C), 0xDEADBEEF)   # Frame payload ingested via StCdInterrupt
 
+    def test_gte_widescreen_scales_x_and_preserves_nclip(self):
+        """psx_gte_set_widescreen(3, 4) scales projected X around OFX by 3/4, keeps Y exact, preserves NCLIP sign."""
+        a = Asm(BASE)
+        a.label("set_ws"); a.jr(RA); a.nop()
+        a.label("rtps_cnt"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        # Identity rotation matrix, zero translation, OFX=256<<16, OFY=120<<16, H=200
+        gte_set(a, {
+            0: (0 << 16) | (160 & 0xFFFF), 1: 200,      # V0 = (160, 0, 200) -> 4:3 (416,120), 16:9 (376,120)
+            2: (80 << 16) | (0 & 0xFFFF), 3: 200,       # V1 = (0, 80, 200)  -> (256, 200)
+            4: (0 << 16) | ((-160) & 0xFFFF), 5: 200,   # V2 = (-160, 0, 200)-> 4:3 (96,120), 16:9 (136,120)
+        }, {
+            0: 0x00001000, 1: 0x00000000, 2: 0x00001000, 3: 0x00000000, 4: 0x00001000,
+            5: 0, 6: 0, 7: 0,
+            24: 256 << 16, 25: 120 << 16, 26: 200,
+        })
+        a.jal("rtps_cnt"); a.nop()
+        a.sw(V0, 0x00, S0)
+        # 4:3 baseline RTPT + NCLIP
+        a.gte(0x0280030)
+        a.gte(0x1400006)
+        a.swc2(12, 0x04, S0); a.swc2(13, 0x08, S0); a.swc2(14, 0x0C, S0); a.swc2(24, 0x10, S0)
+        # Switch to 16:9 widescreen (3/4 X scale)
+        a.li(A0, 3); a.li(A1, 4); a.jal("set_ws"); a.nop()
+        a.sw(V0, 0x14, S0)
+        a.gte(0x0280030)
+        a.gte(0x1400006)
+        a.swc2(12, 0x18, S0); a.swc2(13, 0x1C, S0); a.swc2(14, 0x20, S0); a.swc2(24, 0x24, S0)
+        a.jal("rtps_cnt"); a.nop()
+        a.sw(V0, 0x28, S0)
+        # Restore 1/1
+        a.li(A0, 1); a.li(A1, 1); a.jal("set_ws"); a.nop()
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+
+        stop, _, ram = self.run_program(a, "main", "gte-widescreen", overrides={
+            "set_ws": "harness_gte_set_widescreen",
+            "rtps_cnt": "harness_gte_rtps_count",
+        })
+        self.assertEqual(stop, 5, self.last_stderr)
+        u32 = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        s32 = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        xy = lambda o: (int.from_bytes(ram[o:o + 2], "little", signed=True),  # noqa: E731
+                        int.from_bytes(ram[o + 2:o + 4], "little", signed=True))
+        self.assertEqual(u32(0x14), 1)
+        self.assertEqual(xy(0x04), (416, 120))          # 4:3 V0
+        self.assertEqual(xy(0x08), (256, 200))          # 4:3 V1
+        self.assertEqual(xy(0x0C), (96, 120))           # 4:3 V2
+        self.assertEqual(xy(0x18), (376, 120))          # 16:9 V0: 256 + 160*3/4 = 376, Y unchanged
+        self.assertEqual(xy(0x1C), (256, 200))          # 16:9 V1: center X unchanged, Y unchanged
+        self.assertEqual(xy(0x20), (136, 120))          # 16:9 V2: 256 - 160*3/4 = 136, Y unchanged
+        self.assertGreater(s32(0x10), 0)
+        self.assertGreater(s32(0x24), 0)                # NCLIP sign preserved
+        self.assertEqual(u32(0x28) - u32(0x00), 6)      # 2 x RTPT = 6 vertex projections
+
+    def test_mouse_input_and_game_frame_hook(self):
+        """Mouse deltas accumulate, consume clears them, and psx_game_frame_hook runs on vblank."""
+        a = Asm(BASE)
+        a.label("setup_mouse"); a.jr(RA); a.nop()
+        a.label("vsync"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.addiu(A0, S0, 0x40); a.jal("setup_mouse"); a.nop()
+        a.sw(V0, 0x00, S0)
+        # Wait one vblank using native VSync (layout at DATA+0x80)
+        a.li(T0, 0); a.sw(T0, 0x80, S0)
+        a.li(A0, 0); a.jal("vsync"); a.nop()
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+
+        stop, _, ram = self.run_program(a, "main", "mouse-hook", overrides={
+            "setup_mouse": "harness_mouse_setup",
+            "vsync": "harness_wait_one_vblank",
+        })
+        self.assertEqual(stop, 5, self.last_stderr)
+        s32 = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
+        self.assertEqual(s32(0x00), 3)                  # enabled=1 | invert_y=1
+        self.assertGreaterEqual(s32(0x40), 1)           # vblank frame number
+        self.assertEqual(s32(0x44), 1500)               # (12.5 + 2.5) * 100
+        self.assertEqual(s32(0x48), -300)               # (-4.0 + 1.0) * 100
+        self.assertEqual(s32(0x4C), 150)                # (1.0 + 0.5) * 100
+        self.assertEqual(s32(0x50), 3)                  # LEFT | RIGHT
+
+    def test_png_io_roundtrip_and_compressed_decode(self):
+        """runtime/png_io.c writes valid RGBA PNGs (>64KB multi-block) and decodes compressed filtered PNGs."""
+        import struct, zlib
+        driver = self.tmp / "png_driver.c"
+        driver.write_text(
+            '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include "png_io.h"\n'
+            'int main(int argc, char **argv) {\n'
+            '  if (argc == 4 && !strcmp(argv[1], "write")) {\n'
+            '    uint32_t w = 256, h = 128;\n'
+            '    uint8_t *buf = malloc((size_t)w * h * 4);\n'
+            '    for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {\n'
+            '      uint8_t *p = buf + ((size_t)y * w + x) * 4;\n'
+            '      p[0] = (uint8_t)(x * 7 + y * 13); p[1] = (uint8_t)(x * 3 ^ y * 5);\n'
+            '      p[2] = (uint8_t)(y * 11); p[3] = ((x + y) % 17 == 0) ? 0 : 255;\n'
+            '    }\n'
+            '    if (psx_png_write_rgba(argv[2], buf, w, h) != 0) return 1;\n'
+            '    uint8_t *got = NULL; uint32_t gw = 0, gh = 0;\n'
+            '    if (psx_png_read_rgba(argv[2], &got, &gw, &gh) != 0) return 2;\n'
+            '    int ok = (gw == w && gh == h && memcmp(buf, got, (size_t)w * h * 4) == 0);\n'
+            '    free(got); free(buf);\n'
+            '    if (!ok) return 3;\n'
+            '    if (psx_png_read_rgba(argv[3], &got, &gw, &gh) != 0) return 4;\n'
+            '    uint32_t sum = 0;\n'
+            '    for (size_t i = 0; i < (size_t)gw * gh * 4; i++) sum = sum * 33u + got[i];\n'
+            '    printf("%u %u %08x\\n", gw, gh, sum);\n'
+            '    free(got); return 0;\n'
+            '  }\n'
+            '  return 9;\n'
+            '}\n'
+        )
+        exe = self.tmp / f"png_driver{EXE}"
+        subprocess.run([CC, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *EXTRA_FLAGS,
+                        "-I", str(ROOT / "runtime"), str(driver), str(ROOT / "runtime" / "png_io.c"),
+                        "-o", str(exe)], check=True)
+        # Build a compressed dynamic-Huffman PNG using all 5 scanline filters
+        tw, th = 64, 48
+        rows = [bytes(((x * 11 + y * 3) & 255, (x * 5 + y * 7) & 255, (x ^ y) & 255, (x * 13) & 255)[c]
+                      for x in range(tw) for c in range(4)) for y in range(th)]
+        expected = b"".join(rows)
+        exp_sum = 0
+        for b in expected:
+            exp_sum = (exp_sum * 33 + b) & 0xFFFFFFFF
+        raw = bytearray()
+        prev = bytes(tw * 4)
+        for y, row in enumerate(rows):
+            ft = y % 5
+            raw.append(ft)
+            for x, v in enumerate(row):
+                a = row[x - 4] if x >= 4 else 0
+                b = prev[x]
+                c = prev[x - 4] if x >= 4 else 0
+                if ft == 0: raw.append(v)
+                elif ft == 1: raw.append((v - a) & 0xFF)
+                elif ft == 2: raw.append((v - b) & 0xFF)
+                elif ft == 3: raw.append((v - ((a + b) >> 1)) & 0xFF)
+                else:
+                    p = a + b - c
+                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    raw.append((v - pr) & 0xFF)
+            prev = row
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        z = zlib.compress(bytes(raw), 9)
+        comp_png = self.tmp / "comp.png"
+        comp_png.write_bytes(b"\x89PNG\r\n\x1a\n" +
+                             chunk(b"IHDR", struct.pack(">IIBBBBB", tw, th, 8, 6, 0, 0, 0)) +
+                             chunk(b"IDAT", z[:len(z) // 2]) + chunk(b"IDAT", z[len(z) // 2:]) +
+                             chunk(b"IEND", b""))
+        rt_png = self.tmp / "rt.png"
+        out = subprocess.check_output([str(exe), "write", str(rt_png), str(comp_png)], text=True).strip()
+        self.assertEqual(out, f"{tw} {th} {exp_sum:08x}")
+
 
 if __name__ == "__main__":
     unittest.main()
