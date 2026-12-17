@@ -418,6 +418,31 @@ void harness_etc_block_setup(psx_cpu *c) {
     layout.exit_ret = 0xE9u;
     psx_libetc_block_setup(c, 0, &layout);
 }
+void harness_etc_mode_call(psx_cpu *c) {
+    psx_libetc_mode_layout layout;
+    layout.mode_word = 0x80100170u;
+    layout.main_fn = psx_lw(c, 0x80100050u, 0);
+    layout.ret1 = 0xE1u;
+    layout.ret2 = 0xE2u;
+    layout.ret3 = 0xE3u;
+    layout.alt_fn = psx_lw(c, 0x80100054u, 0);
+    layout.alt_ret = 0xE4u;
+    layout.half_addr = 0x80100130u;
+    layout.shift_word = 0x80100134u;
+    psx_libetc_mode_call(c, 0, &layout);
+}
+void harness_etc_poll_state(psx_cpu *c) {
+    psx_libetc_poll_layout layout;
+    layout.poll_fn = psx_lw(c, 0x80100050u, 0);
+    layout.ret1 = 0xE1u;
+    layout.mid_fn = psx_lw(c, 0x80100054u, 0);
+    layout.mid_ret = 0xE2u;
+    layout.ret2 = 0xE3u;
+    layout.state = 0x80100160u;
+    layout.out_pair = 0x801001B0u;
+    layout.cb_ret = 0xE4u;
+    psx_libetc_poll_state(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

@@ -426,6 +426,33 @@ typedef struct psx_libetc_bsetup_layout {
  * answer 1. */
 void psx_libetc_block_setup(psx_cpu *c, uint32_t pc, const psx_libetc_bsetup_layout *layout);
 
+/* A mode-selected call's parts: the mode word, the main callee
+ * with three return addresses, an alternate callee, a
+ * halfword cell and a shift word. */
+typedef struct psx_libetc_mode_layout {
+    uint32_t mode_word, main_fn, ret1, ret2, ret3;
+    uint32_t alt_fn, alt_ret, half_addr, shift_word;
+} psx_libetc_mode_layout;
+
+/* When the mode word reads zero, run main_fn on (2, s),
+ * (1, s) and (3, a0, a1) with s the halfword cell shifted by
+ * the shift word; otherwise run alt_fn on (a0, a1). Both
+ * answer the original a1. */
+void psx_libetc_mode_call(psx_cpu *c, uint32_t pc, const psx_libetc_mode_layout *layout);
+
+/* A polling dispatch's parts: the poll and middle callees, a
+ * state block and an output pair. */
+typedef struct psx_libetc_poll_layout {
+    uint32_t poll_fn, ret1, mid_fn, mid_ret, ret2, state, out_pair, cb_ret;
+} psx_libetc_poll_layout;
+
+/* Poll; a nonzero answer returns at once. Run the middle
+ * callee and poll again; a zero answer now answers 1.
+ * Otherwise mark state+8, move the pair at state to out_pair,
+ * clear it, and run the callback at state+0x40 on the moved
+ * pair when set. */
+void psx_libetc_poll_state(psx_cpu *c, uint32_t pc, const psx_libetc_poll_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {

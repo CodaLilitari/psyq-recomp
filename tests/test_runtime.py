@@ -1209,6 +1209,73 @@ class Runtime(unittest.TestCase):
         # the planted block
         self.assertEqual([word(0x180 + 4 * i) for i in range(4)], [0, 0xAAAA, 0xBBBB, 0])
 
+    def test_native_mode_and_poll(self):
+        """The mode-selected call and the polling dispatch. The
+        mode call runs its triple at mode zero and its
+        alternate otherwise, answering a1 either way. The poll
+        returns a nonzero first answer at once, answers 1 when
+        the second poll reads zero, and otherwise moves the
+        state pair out and dispatches the callback."""
+        a = Asm(BASE)
+        a.label("app")                                      # appends (a0, a1, a2) at the cursor
+        a.li(T9, DATA); a.lw(T2, 0xB8, T9); a.nop()
+        a.addu(T3, T9, T2)
+        a.sw(A0, 0, T3); a.sw(A1, 4, T3); a.sw(A2, 8, T3)
+        a.addiu(T2, T2, 12); a.sw(T2, 0xB8, T9)
+        a.li(V0, 0); a.jr(RA); a.nop()
+        a.label("flip")                                     # middle: counts, arms the poll
+        a.li(T9, DATA); a.lw(T2, 0x9C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x9C, T9)
+        a.li(T1, 5); a.sw(T1, 0x7C, T9)
+        a.li(V0, 0); a.jr(RA); a.nop()
+        self._record_stub(a, "sP", 0x80, 0x7C)             # the poll
+        self._record_stub(a, "sM", 0x90, 0x60)             # the mode alternate
+        self._record_stub(a, "sC", 0xA0, 0x64)             # the callback
+        a.label("mode"); a.jr(RA); a.nop()                  # natives (tests/harness.c)
+        a.label("poll"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        a.li(T1, a.labels["app"]); a.sw(T1, 0x50, S0)       # mode's main callee
+        a.li(T1, a.labels["sM"]); a.sw(T1, 0x54, S0)        # mode's alternate / poll's middle
+        a.li(T1, 0xC0); a.sw(T1, 0xB8, S0)                  # the append cursor
+        a.li(T1, 0x15); a.sh(T1, 0x130, S0)
+        a.li(T1, 2); a.sw(T1, 0x134, S0)
+        a.li(A0, 0xAA); a.li(A1, 0xBB); a.jal("mode"); a.nop()      # mode word 0: triple
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 1); a.sw(T1, 0x170, S0)
+        a.li(A0, 0xAA); a.li(A1, 0xBB); a.jal("mode"); a.nop()      # mode set: alternate
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, a.labels["sP"]); a.sw(T1, 0x50, S0)        # the poll callee now
+        a.li(T1, 9); a.sw(T1, 0x7C, S0)                     # poll answers 9 at once
+        a.jal("poll"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x7C, S0)                                # poll answers 0 twice
+        a.jal("poll"); a.nop(); a.sw(V0, out, S0); out += 4
+        # third: first poll 0, the middle stub arms 5, second poll dispatches
+        a.li(T1, a.labels["flip"]); a.sw(T1, 0x54, S0)
+        a.li(T1, 0x111); a.sw(T1, 0x160, S0)
+        a.li(T1, 0x222); a.sw(T1, 0x164, S0)
+        a.li(T1, a.labels["sC"]); a.sw(T1, 0x1A0, S0)       # state+0x40 callback
+        a.jal("poll"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "modepoll",
+            overrides={"mode": "harness_etc_mode_call", "poll": "harness_etc_poll_state"},
+            roots=["app", "flip", "sP", "sM", "sC"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        got = lambda base: [word(base + 4 * i) for i in range(4)]  # noqa: E731
+        # both mode paths answer the original a1
+        self.assertEqual((word(0x100), word(0x104)), (0xBB, 0xBB))
+        calls = [[word(0xC0 + 12 * i + 4 * j) for j in range(3)] for i in range(3)]
+        self.assertEqual(calls, [[2, 0x54, 0], [1, 0x54, 0], [3, 0xAA, 0xBB]])
+        # poll answers: first nonzero as-is, then 1, then the callback's 0x222-kept...
+        self.assertEqual((word(0x108), word(0x10C)), (9, 1))
+        # the third poll moved the pair out, cleared the state, dispatched
+        self.assertEqual((word(0x160), word(0x164), word(0x168)), (0, 0, 1))
+        self.assertEqual((word(0x1B0), word(0x1B4)), (0x111, 0x222))
+        self.assertEqual(got(0xA0), [0x111, 0x222, 0xE4, 1])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""
