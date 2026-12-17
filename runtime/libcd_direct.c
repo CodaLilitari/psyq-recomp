@@ -225,7 +225,8 @@ void psx_libcd_direct_event(psx_cpu *c, uint64_t when) {
         file_read_dst += 2048u;
         file_read_rem--;
         if (file_read_rem > 0 || reading) {
-            next_sector_at = when + sector_cycles();
+            next_sector_at += sector_cycles();
+            if (next_sector_at <= when) next_sector_at = when + sector_cycles();
             psx_schedule(PSX_EVENT_LIBCD, next_sector_at);
         } else {
             next_sector_at = UINT64_MAX;
@@ -240,7 +241,8 @@ void psx_libcd_direct_event(psx_cpu *c, uint64_t when) {
     }
     step_sector(c, c->pc, 1);
     if (reading) {
-        next_sector_at = when + sector_cycles();
+        next_sector_at += sector_cycles();
+        if (next_sector_at <= when) next_sector_at = when + sector_cycles();
         psx_schedule(PSX_EVENT_LIBCD, next_sector_at);
     } else {
         next_sector_at = UINT64_MAX;
@@ -585,6 +587,8 @@ void psx_libcd_direct_read_file(psx_cpu *c, uint32_t pc) {
     }
     uint32_t to_read = nbyte ? nbyte : e.size;
     uint32_t nsec = (to_read + 2047u) / 2048u;
+    /* PSY-Q CdReadFile enables whole-sector mode (bit 5) to check sector headers and leaves it set. */
+    cd_mode |= 0x20u;
     reading = 0;
     stream_active = 0;
     sector_ready = 0;
