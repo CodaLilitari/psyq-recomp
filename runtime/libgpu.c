@@ -1504,8 +1504,8 @@ disp_check:
     int32_t dx = psx_lh(c, env + 8u, pc);
     uint32_t cent = psx_lbu(c, base + 250u + cls, pc);
     uint32_t idx = (psx_lbu(c, env + 18u, pc) * 5u + cls) * 4u;
-    uint32_t lo16 = psx_lhu(c, base + 226u + idx, pc);
-    uint32_t hi16 = psx_lhu(c, base + 228u + idx, pc);
+    uint32_t lo16 = psx_lhu(c, base + 210u + idx, pc);
+    uint32_t hi16 = psx_lhu(c, base + 212u + idx, pc);
     int32_t dw = psx_lh(c, env + 12u, pc);
     int32_t left = (int32_t)(lo16 + (uint32_t)(dx * (int32_t)cent));
     int32_t spread = (int32_t)(hi16 - lo16);

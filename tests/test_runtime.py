@@ -3410,8 +3410,8 @@ class Runtime(unittest.TestCase):
         a.li(T1, a.labels["workerstub"]); a.sw(T1, 0x2A0 + 16, S0)
         a.sb(ZERO, 0x282, S0)
         a.li(T1, 8); a.sb(T1, 0x37D, S0)                     # centring byte, class 1
-        a.li(T1, 600); a.sh(T1, 0x368, S0)
-        a.li(T1, 3200); a.sh(T1, 0x36A, S0)
+        a.li(T1, 600); a.sh(T1, 0x358, S0)
+        a.li(T1, 3200); a.sh(T1, 0x35A, S0)
         e = 0x400
         for off, v in ((0, 10), (2, 20), (4, 320), (6, 240), (8, 0), (10, 0),
                        (12, 320), (14, 240)):
