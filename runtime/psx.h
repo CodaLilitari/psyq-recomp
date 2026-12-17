@@ -806,6 +806,25 @@ typedef struct psx_libgpu_prim28_layout {
  * byte at +23 from the getter's answer, the rest zeroed; answers a0. */
 void psx_libgpu_set_prim28(psx_cpu *c, uint32_t pc, const psx_libgpu_prim28_layout *layout);
 
+/* The addresses the one-rect dispatch needs: the debug level byte, the
+ * word holding the print routine, its name string, and the word holding
+ * the queue-table pointer. */
+typedef struct psx_libgpu_dispatch_layout {
+    uint32_t debug_base;
+    uint32_t print_word;
+    uint32_t str_name;
+    uint32_t table_word;
+} psx_libgpu_dispatch_layout;
+
+/* The one-rect dispatch: an optional debug print at level 2 and up,
+ * then the queue table's +60 worker with the arguments as given. */
+void psx_libgpu_dispatch60(psx_cpu *c, uint32_t pc, const psx_libgpu_dispatch_layout *layout);
+
+/* The fill dispatch: guard the rect at a0 (the queue layout's guard and
+ * name), then the table's +8 worker with its +12 word, command 8 and
+ * the packed colour bytes (a3, a2, a1 high to low). */
+void psx_libgpu_fill_rect(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout *layout);
+
 /* libgpu's CLUT identifier for the position (a0, a1): y high, x in
  * 16-word steps low, as a halfword. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc);

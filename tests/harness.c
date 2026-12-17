@@ -365,6 +365,18 @@ void harness_gpu_set_prim28(psx_cpu *c) {
     l.flag_getter = psx_lw(c, 0x80100264u, 0);
     psx_libgpu_set_prim28(c, 0, &l);
 }
+void harness_gpu_dispatch60(psx_cpu *c) {
+    static const psx_libgpu_dispatch_layout l = {0x80100280u, 0x80100290u,
+                                                 0x801002D0u, 0x80100240u};
+    psx_libgpu_dispatch60(c, 0, &l);
+}
+void harness_gpu_fill_rect(psx_cpu *c) {
+    psx_libgpu_queue_layout l;
+    l.guard = psx_lw(c, 0x80100248u, 0);
+    l.load_name = 0x801002D4u;
+    l.table_word = 0x80100240u;
+    psx_libgpu_fill_rect(c, 0, &l);
+}
 void harness_gpu_load_image(psx_cpu *c) {
     psx_libgpu_queue_layout l;
     l.guard = psx_lw(c, 0x80100248u, 0);

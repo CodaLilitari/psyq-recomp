@@ -313,6 +313,69 @@ void psx_libgpu_set_prim28(psx_cpu *c, uint32_t pc, const psx_libgpu_prim28_layo
     c->r[29] += 40u;
 }
 
+/* The one-rect dispatch: at debug level 2 and up it prints the layout's
+ * name with the argument at a0 through the layout's print pointer, then
+ * calls the worker at +60 of the queue table the layout's word points
+ * to, with the arguments as given. The worker's answer is the answer. */
+void psx_libgpu_dispatch60(psx_cpu *c, uint32_t pc, const psx_libgpu_dispatch_layout *l) {
+    uint32_t arg = c->r[4];
+    c->cycles += 14;
+    c->r[29] -= 24u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[31], pc);
+    if (psx_lbu(c, l->debug_base, pc) >= 2) {
+        c->cycles += 11;
+        c->r[5] = arg;
+        c->r[4] = l->str_name;
+        psx_call(c, psx_lw(c, l->print_word, pc), pc);
+    }
+    c->cycles += 15;
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    uint32_t worker = psx_lw(c, table + 60u, pc);
+    c->r[4] = arg;
+    psx_call(c, worker, pc);
+    c->cycles += 12;
+    c->r[31] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}
+
+/* The fill dispatch: guard the rect at a0 under the layout's name, pack
+ * the colour bytes a3, a2, a1 high to low, and call the queue table's +8
+ * worker with its +12 word, the rect, command 8 and the packed colour.
+ * The worker's answer is the answer. */
+void psx_libgpu_fill_rect(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout *l) {
+    uint32_t rect = c->r[4];
+    uint32_t colour = ((c->r[7] & 0xFFu) << 16) | ((c->r[6] & 0xFFu) << 8) | (c->r[5] & 0xFFu);
+    c->cycles += 19;
+    c->r[29] -= 40u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 28u, c->r[19], pc);
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 32u, c->r[31], pc);
+    c->r[4] = l->load_name;
+    c->r[5] = rect;
+    psx_call(c, l->guard, pc);
+    c->cycles += 27;
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    c->r[4] = psx_lw(c, table + 12u, pc);
+    uint32_t worker = psx_lw(c, table + 8u, pc);
+    c->r[5] = rect;
+    c->r[6] = 8;
+    c->r[7] = colour;
+    psx_call(c, worker, pc);
+    c->cycles += 27;
+    c->r[31] = psx_lw(c, sp + 32u, pc);
+    c->r[19] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 40u;
+}
+
 /* The CLUT identifier for the position (a0, a1): the y in the high bits,
  * the x in 16-word steps in the low six. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc) {

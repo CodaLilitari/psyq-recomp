@@ -2683,6 +2683,67 @@ class Runtime(unittest.TestCase):
         self.assertEqual(tuple(ram[0x104 + 22 + i] for i in range(6)), (1, 0, 0, 0, 0, 0))
         self.assertEqual(ram[0x124 + 23], 1)
 
+    def test_native_libgpu_dispatches(self):
+        """The two queue dispatches over recording stubs: the one-rect
+        dispatch prints only at debug level 2 and always calls the
+        table's +60 worker with its arguments; the fill dispatch guards
+        the rect under its name and calls the +8 worker with the +12
+        word, command 8 and the packed low bytes of (a3, a2, a1)."""
+        a = Asm(BASE)
+        a.label("printstub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9); a.sw(A1, 0x04, T9)
+        a.lw(T2, 0x1C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x1C, T9)
+        a.jr(RA); a.nop()
+        a.label("workerstub")
+        a.li(T9, DATA)
+        a.sw(A0, 0x08, T9); a.sw(A1, 0x0C, T9); a.sw(A2, 0x10, T9); a.sw(A3, 0x14, T9)
+        a.addiu(V0, ZERO, 7); a.jr(RA); a.nop()
+        a.label("guardstub")
+        a.li(T9, DATA); a.sw(A0, 0x20, T9); a.sw(A1, 0x24, T9); a.jr(RA); a.nop()
+        a.label("disp60"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("fill"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, DATA + 0x280); a.sw(T1, 0x240, S0)           # queue table pointer
+        a.li(T1, a.labels["printstub"]); a.sw(T1, 0x290, S0)
+        a.li(T1, a.labels["guardstub"]); a.sw(T1, 0x248, S0)
+        a.li(T1, a.labels["workerstub"]); a.sw(T1, 0x288, S0)  # table +8
+        a.li(T1, 0xABCD); a.sw(T1, 0x28C, S0)                  # table +12
+        a.li(T1, a.labels["workerstub"]); a.sw(T1, 0x2BC, S0)  # table +60
+        a.sb(ZERO, 0x280, S0)                                  # debug level (table's spare first byte)
+        a.li(A0, DATA + 0x300); a.li(A1, DATA + 0x320)
+        a.jal("disp60"); a.nop(); a.sw(V0, 0x100, S0)
+        a.lw(T1, 0x1C, S0); a.nop(); a.sw(T1, 0x104, S0)
+        for i in range(4):
+            a.lw(T1, 0x08 + 4 * i, S0); a.nop(); a.sw(T1, 0x108 + 4 * i, S0)
+        a.li(T1, 2); a.sb(T1, 0x280, S0)
+        a.li(A0, DATA + 0x300); a.li(A1, DATA + 0x320)
+        a.jal("disp60"); a.nop(); a.sw(V0, 0x118, S0)
+        a.lw(T1, 0x1C, S0); a.nop(); a.sw(T1, 0x11C, S0)
+        a.lw(T1, 0x00, S0); a.nop(); a.sw(T1, 0x120, S0)
+        a.lw(T1, 0x04, S0); a.nop(); a.sw(T1, 0x124, S0)
+        a.sb(ZERO, 0x280, S0)                                  # restore table first byte
+        a.li(A0, DATA + 0x300)
+        a.li(A1, 0x112); a.li(A2, 0x234); a.li(A3, 0x378)
+        a.jal("fill"); a.nop(); a.sw(V0, 0x128, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpudispatch",
+            overrides={"disp60": "harness_gpu_dispatch60",
+                       "fill": "harness_gpu_fill_rect"},
+            roots=["printstub", "workerstub", "guardstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x100), uword(0x104)), (7, 0))
+        self.assertEqual((uword(0x108), uword(0x10C)), (DATA + 0x300, DATA + 0x320))
+        self.assertEqual((uword(0x118), uword(0x11C)), (7, 1))
+        self.assertEqual((uword(0x120), uword(0x124)), (DATA + 0x2D0, DATA + 0x300))
+        self.assertEqual(uword(0x128), 7)
+        self.assertEqual((uword(0x20), uword(0x24)), (DATA + 0x2D4, DATA + 0x300))
+        self.assertEqual((uword(0x08), uword(0x0C), uword(0x10), uword(0x14)),
+                         (0xABCD, DATA + 0x300, 8, (0x78 << 16) | (0x34 << 8) | 0x12))
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0
