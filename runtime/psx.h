@@ -783,6 +783,18 @@ void psx_libgpu_load_clut_16(psx_cpu *c, uint32_t pc, const psx_libgpu_load_layo
  * texture-page identifier as a halfword. */
 void psx_libgpu_load_texture(psx_cpu *c, uint32_t pc, const psx_libgpu_load_layout *layout);
 
+/* The 20-byte structure setter: a1, a2, a3 and the stack word into the
+ * first four halfwords at a0, the rest zeroed; answers a0. */
+void psx_libgpu_set_prim20(psx_cpu *c, uint32_t pc);
+
+/* The address of the flag word the getter answers, in the game's copy. */
+typedef struct psx_libgpu_flag_layout {
+    uint32_t flag_word;
+} psx_libgpu_flag_layout;
+
+/* The flag-word getter: answers the layout's word. */
+void psx_libgpu_get_flag_word(psx_cpu *c, uint32_t pc, const psx_libgpu_flag_layout *layout);
+
 /* libgpu's CLUT identifier for the position (a0, a1): y high, x in
  * 16-word steps low, as a halfword. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc);

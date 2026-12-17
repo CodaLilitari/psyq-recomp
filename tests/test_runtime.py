@@ -2617,6 +2617,34 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x160), rect(0x160)), (tpage(1), (5, 7, 50, 9)))
         self.assertEqual(rect(0x178), (5, 7, -25, 9))
 
+    def test_native_libgpu_small_entries(self):
+        """The 20-byte structure setter places its four halfwords, zeroes
+        the rest of the structure (over seeded garbage) and answers the
+        structure; the flag-word getter answers the layout's word."""
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(SP, SP, -48); a.sw(RA, 44, SP)
+        a.li(S0, DATA)
+        for i in range(5):
+            a.li(T1, 0xDEADBEEF); a.sw(T1, 0x80 + 4 * i, S0)
+        a.li(T1, 0x12345678); a.sw(T1, 0x260, S0)
+        a.li(T1, 44); a.sw(T1, 16, SP)
+        a.li(A0, DATA + 0x80); a.li(A1, 0x11111); a.li(A2, -2 % (1 << 32)); a.li(A3, 33)
+        a.jal("prim20"); a.nop(); a.sw(V0, 0x00, S0)
+        a.jal("flagword"); a.nop(); a.sw(V0, 0x04, S0)
+        a.lw(RA, 44, SP); a.jr(RA); a.addiu(SP, SP, 48)
+        a.label("prim20"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("flagword"); a.jr(RA); a.nop()
+        stop, _, ram = self.run_program(
+            a, "main", "gpusmall", overrides={"prim20": "harness_gpu_set_prim20",
+                                              "flagword": "harness_gpu_get_flag_word"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        hword = lambda o: int.from_bytes(ram[o:o + 2], "little", signed=True)  # noqa: E731
+        self.assertEqual((uword(0x00), uword(0x04)), (DATA + 0x80, 0x12345678))
+        self.assertEqual(tuple(hword(0x80 + 2 * i) for i in range(10)),
+                         (0x1111, -2, 33, 44, 0, 0, 0, 0, 0, 0))
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

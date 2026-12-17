@@ -229,6 +229,33 @@ void psx_libgpu_load_texture(psx_cpu *c, uint32_t pc, const psx_libgpu_load_layo
     c->r[29] += 48u;
 }
 
+/* The 20-byte structure setter: a1, a2, a3 and the stack word become the
+ * halfwords at +0, +2, +4 and +6 of the structure at a0, the halfwords
+ * at +8..+14 and the bytes at +16..+19 are zeroed, and a0 is answered. */
+void psx_libgpu_set_prim20(psx_cpu *c, uint32_t pc) {
+    uint32_t dst = c->r[4];
+    c->cycles += 31;
+    psx_sh(c, dst, c->r[5], pc);
+    psx_sh(c, dst + 2u, c->r[6], pc);
+    psx_sh(c, dst + 4u, c->r[7], pc);
+    psx_sh(c, dst + 6u, psx_lw(c, c->r[29] + 16u, pc), pc);
+    psx_sh(c, dst + 8u, 0, pc);
+    psx_sh(c, dst + 10u, 0, pc);
+    psx_sh(c, dst + 12u, 0, pc);
+    psx_sh(c, dst + 14u, 0, pc);
+    psx_sb(c, dst + 16u, 0, pc);
+    psx_sb(c, dst + 17u, 0, pc);
+    psx_sb(c, dst + 18u, 0, pc);
+    psx_sb(c, dst + 19u, 0, pc);
+    c->r[2] = dst;
+}
+
+/* The flag-word getter: answers the word at the layout's address. */
+void psx_libgpu_get_flag_word(psx_cpu *c, uint32_t pc, const psx_libgpu_flag_layout *l) {
+    c->cycles += 8;
+    c->r[2] = psx_lw(c, l->flag_word, pc);
+}
+
 /* The CLUT identifier for the position (a0, a1): the y in the high bits,
  * the x in 16-word steps in the low six. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc) {
