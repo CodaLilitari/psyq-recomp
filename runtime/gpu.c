@@ -28,20 +28,22 @@ static uint16_t vram[VRAM_W * VRAM_H];
 
 static uint16_t *vram_at(uint32_t x, uint32_t y) { return &vram[(y & (VRAM_H - 1)) * VRAM_W + (x & (VRAM_W - 1))]; }
 
+const psx_gpu_hw_sink *psx_gpu_hw;
+
 /* One of the two halfword streams (in or out): left counts halfwords, the position walks rows. */
 typedef struct xfer {
     uint32_t x, y;        /* where the next halfword goes */
-    uint32_t x0, w;       /* each row restarts at x0 after w halfwords */
+    uint32_t x0, y0, w, h;/* rect origin and dimensions (for HW upload flush) */
     uint64_t left;
 } xfer;
 static xfer xfer_in, xfer_out;
 
 static void xfer_begin(xfer *t, uint32_t coord, uint32_t size) {
     t->x = t->x0 = coord & 0x3FF;
-    t->y = (coord >> 16) & 0x1FF;
+    t->y = t->y0 = (coord >> 16) & 0x1FF;
     t->w = (((size & 0xFFFF) - 1) & 0x3FF) + 1;
-    uint32_t h = ((((size >> 16) & 0xFFFF) - 1) & 0x1FF) + 1;
-    t->left = (uint64_t)t->w * h;
+    t->h = ((((size >> 16) & 0xFFFF) - 1) & 0x1FF) + 1;
+    t->left = (uint64_t)t->w * t->h;
 }
 
 static void xfer_next(xfer *t) {
@@ -78,6 +80,7 @@ void psx_gpu_reset(void) {
     memset(&xfer_out, 0, sizeof xfer_out);
     memset(vram, 0, sizeof vram);
     memset(counts, 0, sizeof counts);
+    if (psx_gpu_hw && psx_gpu_hw->on_reset) psx_gpu_hw->on_reset();
     psx_schedule(PSX_EVENT_VBLANK, (uint64_t)PSX_VBLANK_FIRST_LINE * PSX_CYCLES_PER_LINE);
 }
 
@@ -130,11 +133,14 @@ static unsigned command_length(uint32_t word) {
 /* The quick fill (GP0(02h)): its own masking (X in steps of 16, sizes rounded up), no mask bit. */
 static void fill_rect(void) {
     uint32_t rgb = command[0] & 0xFFFFFFu;
+    uint8_t r = (uint8_t)(rgb & 0xFFu), g = (uint8_t)((rgb >> 8) & 0xFFu), b = (uint8_t)((rgb >> 16) & 0xFFu);
     uint16_t pixel = (uint16_t)(((rgb >> 3) & 0x1F) | (((rgb >> 8) >> 3 & 0x1F) << 5) | (((rgb >> 16) >> 3 & 0x1F) << 10));
     uint32_t x = command[1] & 0x3F0, y = (command[1] >> 16) & 0x1FF;
     uint32_t w = ((command[2] & 0x3FF) + 0xF) & ~0xFu, h = (command[2] >> 16) & 0x1FF;
+    if (!w || !h) return;
     for (uint32_t row = 0; row < h; row++)
         for (uint32_t col = 0; col < w; col++) *vram_at(x + col, y + row) = pixel;
+    if (psx_gpu_hw && psx_gpu_hw->on_vram_fill) psx_gpu_hw->on_vram_fill(x, y, w, h, r, g, b, pixel);
 }
 
 /* VRAM to VRAM, halfword by halfword in order, under the mask rules. */
@@ -146,6 +152,8 @@ static void copy_vram(void) {
     for (uint32_t row = 0; row < h; row++)
         for (uint32_t col = 0; col < w; col++)
             put_halfword(dx + col, dy + row, *vram_at(sx + col, sy + row));
+    if (psx_gpu_hw && psx_gpu_hw->on_vram_copy)
+        psx_gpu_hw->on_vram_copy(sx, sy, dx, dy, w, h, (uint8_t)mask_set(), (uint8_t)mask_check(), vram);
 }
 
 /* ---- the renderer (psx-spx, "GPU Render Polygon/Line/Rectangle Commands" and "GPU Rendering
@@ -320,8 +328,79 @@ static void draw_triangle(vtx a, vtx b, vtx c, int textured, int raw, int abe, i
     }
 }
 
+static void hw_fill_state(psx_gpu_hw_draw_state *st, int textured, int raw, int abe, int dither,
+                          int is_rect, uint32_t tpage, uint32_t clut) {
+    st->clip_x1 = (int16_t)draw_x1();
+    st->clip_y1 = (int16_t)draw_y1();
+    st->clip_x2 = (int16_t)draw_x2();
+    st->clip_y2 = (int16_t)draw_y2();
+    st->tpage = tpage;
+    st->clut = clut;
+    st->texwin = draw_env[2];
+    st->textured = (uint8_t)textured;
+    st->raw = (uint8_t)raw;
+    st->abe = (uint8_t)abe;
+    st->dither = (uint8_t)dither;
+    st->mask_set = (uint8_t)mask_set();
+    st->mask_check = (uint8_t)mask_check();
+    st->is_rect = (uint8_t)is_rect;
+}
+
+static psx_gpu_hw_vtx hw_make_vtx(float x, float y, float u, float v, col c) {
+    psx_gpu_hw_vtx out;
+    out.x = x; out.y = y; out.u = u; out.v = v;
+    out.r = (uint8_t)clamp255(c.r);
+    out.g = (uint8_t)clamp255(c.g);
+    out.b = (uint8_t)clamp255(c.b);
+    out.a = 255u;
+    return out;
+}
+
+static void hw_emit_segment(vtx a, vtx b, int abe) {
+    psx_gpu_hw_draw_state st;
+    hw_fill_state(&st, 0, 0, abe, (draw_env[1] >> 9) & 1, 0, draw_env[1], 0);
+    if (st.clip_x2 < st.clip_x1 || st.clip_y2 < st.clip_y1) return;
+    int dx = b.x - a.x, dy = b.y - a.y;
+    int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    psx_gpu_hw_vtx q[4];
+    if (adx == 0 && ady == 0) {
+        q[0] = hw_make_vtx((float)a.x, (float)a.y, 0.0f, 0.0f, a.c);
+        q[1] = hw_make_vtx((float)(a.x + 1), (float)a.y, 0.0f, 0.0f, a.c);
+        q[2] = hw_make_vtx((float)a.x, (float)(a.y + 1), 0.0f, 0.0f, a.c);
+        q[3] = hw_make_vtx((float)(a.x + 1), (float)(a.y + 1), 0.0f, 0.0f, a.c);
+    } else if (adx >= ady) {
+        vtx p0 = a.x <= b.x ? a : b;
+        vtx p1 = a.x <= b.x ? b : a;
+        float m = (float)(p1.y - p0.y) / (float)(p1.x - p0.x);
+        float y0 = (float)p0.y + 0.5f - 0.5f * m;
+        float y1 = (float)p1.y + 0.5f + 0.5f * m;
+        q[0] = hw_make_vtx((float)p0.x, y0 - 0.5f, 0.0f, 0.0f, p0.c);
+        q[1] = hw_make_vtx((float)(p1.x + 1), y1 - 0.5f, 0.0f, 0.0f, p1.c);
+        q[2] = hw_make_vtx((float)p0.x, y0 + 0.5f, 0.0f, 0.0f, p0.c);
+        q[3] = hw_make_vtx((float)(p1.x + 1), y1 + 0.5f, 0.0f, 0.0f, p1.c);
+    } else {
+        vtx p0 = a.y <= b.y ? a : b;
+        vtx p1 = a.y <= b.y ? b : a;
+        float m = (float)(p1.x - p0.x) / (float)(p1.y - p0.y);
+        float x0 = (float)p0.x + 0.5f - 0.5f * m;
+        float x1 = (float)p1.x + 0.5f + 0.5f * m;
+        q[0] = hw_make_vtx(x0 - 0.5f, (float)p0.y, 0.0f, 0.0f, p0.c);
+        q[1] = hw_make_vtx(x0 + 0.5f, (float)p0.y, 0.0f, 0.0f, p0.c);
+        q[2] = hw_make_vtx(x1 - 0.5f, (float)(p1.y + 1), 0.0f, 0.0f, p1.c);
+        q[3] = hw_make_vtx(x1 + 0.5f, (float)(p1.y + 1), 0.0f, 0.0f, p1.c);
+    }
+    psx_gpu_hw_vtx t0[3] = {q[0], q[1], q[2]};
+    psx_gpu_hw_vtx t1[3] = {q[1], q[2], q[3]};
+    psx_gpu_hw->on_tri(t0, &st);
+    psx_gpu_hw->on_tri(t1, &st);
+}
+
 static void draw_segment(vtx a, vtx b, int abe) {
     if (too_big((vtx[]){a, b}, 2)) return;
+    if (psx_gpu_hw && psx_gpu_hw->on_tri) {
+        hw_emit_segment(a, b, abe);
+        return;
+    }
     int dx = b.x - a.x, dy = b.y - a.y;
     int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
     int steps = adx > ady ? adx : ady;
@@ -375,6 +454,22 @@ static void draw_polygon(void) {
         }
     }
     if (too_big(vs, n)) return;
+    if (psx_gpu_hw && psx_gpu_hw->on_tri) {
+        int dither = ((draw_env[1] >> 9) & 1) && (gouraud || (textured && !raw));
+        psx_gpu_hw_draw_state st;
+        hw_fill_state(&st, textured, raw, abe, dither, 0, tpage, clut);
+        if (st.clip_x2 < st.clip_x1 || st.clip_y2 < st.clip_y1) return;
+        psx_gpu_hw_vtx hv[4];
+        for (int i = 0; i < n; i++)
+            hv[i] = hw_make_vtx((float)vs[i].x, (float)vs[i].y, (float)vs[i].u, (float)vs[i].v, vs[i].c);
+        psx_gpu_hw_vtx t0[3] = {hv[0], hv[1], hv[2]};
+        psx_gpu_hw->on_tri(t0, &st);
+        if (quad) {
+            psx_gpu_hw_vtx t1[3] = {hv[1], hv[2], hv[3]};
+            psx_gpu_hw->on_tri(t1, &st);
+        }
+        return;
+    }
     draw_triangle(vs[0], vs[1], vs[2], textured, raw, abe, gouraud, tpage, clut);
     if (quad) draw_triangle(vs[1], vs[2], vs[3], textured, raw, abe, gouraud, tpage, clut);
 }
@@ -423,6 +518,27 @@ static void draw_rect_command(void) {
         w = h = siz == 1 ? 1 : siz == 2 ? 8 : 16;
     }
     int ustep = (draw_env[1] >> 12) & 1 ? -1 : 1, vstep = (draw_env[1] >> 13) & 1 ? -1 : 1;
+    if (psx_gpu_hw && psx_gpu_hw->on_tri) {
+        psx_gpu_hw_draw_state st;
+        hw_fill_state(&st, textured, raw, abe, 0, 1, draw_env[1], clut);
+        if (st.clip_x2 < st.clip_x1 || st.clip_y2 < st.clip_y1) return;
+        float fu0 = ustep > 0 ? (float)u0 : (float)u0 + 1.0f;
+        float fu1 = fu0 + (float)(ustep * w);
+        float fv0 = vstep > 0 ? (float)v0 : (float)v0 + 1.0f;
+        float fv1 = fv0 + (float)(vstep * h);
+        float x0 = (float)at.x, y0 = (float)at.y, x1 = (float)(at.x + w), y1 = (float)(at.y + h);
+        psx_gpu_hw_vtx q[4] = {
+            hw_make_vtx(x0, y0, fu0, fv0, base),
+            hw_make_vtx(x1, y0, fu1, fv0, base),
+            hw_make_vtx(x0, y1, fu0, fv1, base),
+            hw_make_vtx(x1, y1, fu1, fv1, base),
+        };
+        psx_gpu_hw_vtx t0[3] = {q[0], q[1], q[2]};
+        psx_gpu_hw_vtx t1[3] = {q[1], q[2], q[3]};
+        psx_gpu_hw->on_tri(t0, &st);
+        psx_gpu_hw->on_tri(t1, &st);
+        return;
+    }
     int abr = (draw_env[1] >> 5) & 3;
     for (int row = 0; row < h; row++) {
         for (int column = 0; column < w; column++) {
@@ -472,6 +588,8 @@ void psx_gpu_gp0(uint32_t word) {
             xfer_next(&xfer_in);
             xfer_in.left--;
         }
+        if (xfer_in.left == 0 && psx_gpu_hw && psx_gpu_hw->on_vram_upload)
+            psx_gpu_hw->on_vram_upload(xfer_in.x0, xfer_in.y0, xfer_in.w, xfer_in.h, vram);
         return;
     }
     if (polyline) {
@@ -595,6 +713,17 @@ static void display_pixel(uint32_t dx, uint32_t dy, uint32_t x, uint32_t y, uint
         rgb[1] = (uint8_t)(((p >> 5 & 0x1F) << 3) | ((p >> 5 & 0x1F) >> 2));
         rgb[2] = (uint8_t)(((p >> 10 & 0x1F) << 3) | ((p >> 10 & 0x1F) >> 2));
     }
+}
+
+void psx_gpu_get_display_info(psx_gpu_hw_display_info *out) {
+    uint32_t dx, dy, w, h;
+    display_rect(&dx, &dy, &w, &h);
+    out->x = dx;
+    out->y = dy;
+    out->w = w;
+    out->h = h;
+    out->rgb24 = (uint8_t)((stat_bits >> 21) & 1u);
+    out->disabled = (uint8_t)((stat_bits >> 23) & 1u);
 }
 
 void psx_gpu_read_display(uint32_t *rgba, uint32_t *width, uint32_t *height) {

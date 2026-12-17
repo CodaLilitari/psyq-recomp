@@ -9368,6 +9368,78 @@ class Runtime(unittest.TestCase):
         samples = [int.from_bytes(pcm[i:i + 2], "little", signed=True) for i in range(0, len(pcm), 2)]
         self.assertGreater(max(abs(s) for s in samples), 2000)
 
+    def test_gpu_hw_sink_records_uploads_fills_and_primitives(self):
+        """psx_gpu_hw_sink receives reset, upload, fill, copy, and triangle/quad/line/rect callbacks with gpu disabled."""
+        a = Asm(BASE)
+        for s in ("g_reset", "g_putdraw", "g_load", "g_move", "g_clear", "g_drawprim", "hw_stats"):
+            a.label(s); a.jr(RA); a.nop()
+
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        # ResetGraph(0)
+        a.li(A0, 0); a.jal("g_reset"); a.nop()
+        # DRAWENV at DATA+0x00: clip (0,0)-(320,240), tpage=0x0025 (abr=1), isbg=1
+        a.sw(ZERO, 0x00, S0)
+        a.li(T0, (240 << 16) | 320); a.sw(T0, 0x04, S0)
+        a.sw(ZERO, 0x08, S0); a.sw(ZERO, 0x0C, S0); a.sw(ZERO, 0x10, S0)
+        a.li(T0, 0x0025); a.sh(T0, 0x14, S0)
+        a.li(T0, 1); a.sb(T0, 0x18, S0)
+        a.addu(A0, S0, ZERO); a.jal("g_putdraw"); a.nop()
+        # LoadImage 4x2 at (64,0) from DATA+0x60 + MoveImage to (128,0) + ClearImage
+        a.li(T0, 64); a.sw(T0, 0x20, S0)
+        a.li(T0, (2 << 16) | 4); a.sw(T0, 0x24, S0)
+        a.addiu(A0, S0, 0x20); a.addiu(A1, S0, 0x60); a.jal("g_load"); a.nop()
+        a.addiu(A0, S0, 0x20); a.li(A1, 128); a.li(A2, 0); a.jal("g_move"); a.nop()
+        a.addiu(A0, S0, 0x20); a.li(A1, 10); a.li(A2, 20); a.li(A3, 30); a.jal("g_clear"); a.nop()
+        # Quad (2 tris) + Line (2 tris) + Rect (2 tris) via DrawPrim = 6 triangles total
+        a.li(T0, 0x05000000); a.sw(T0, 0x80, S0)              # 5-word flat quad (0x28)
+        a.li(T0, 0x28FFFFFF); a.sw(T0, 0x84, S0)
+        a.li(T0, (10 << 16) | 10); a.sw(T0, 0x88, S0)
+        a.li(T0, (10 << 16) | 50); a.sw(T0, 0x8C, S0)
+        a.li(T0, (50 << 16) | 10); a.sw(T0, 0x90, S0)
+        a.li(T0, (50 << 16) | 50); a.sw(T0, 0x94, S0)
+        a.addiu(A0, S0, 0x80); a.jal("g_drawprim"); a.nop()
+        a.li(T0, 0x03000000); a.sw(T0, 0xA0, S0)              # 3-word line (0x40)
+        a.li(T0, 0x4000FF00); a.sw(T0, 0xA4, S0)
+        a.li(T0, (5 << 16) | 5); a.sw(T0, 0xA8, S0)
+        a.li(T0, (15 << 16) | 25); a.sw(T0, 0xAC, S0)
+        a.addiu(A0, S0, 0xA0); a.jal("g_drawprim"); a.nop()
+        a.li(T0, 0x04000000); a.sw(T0, 0xB0, S0)              # 4-word textured semi-transparent rect (0x66)
+        a.li(T0, 0x66808080); a.sw(T0, 0xB4, S0)
+        a.li(T0, (20 << 16) | 30); a.sw(T0, 0xB8, S0)
+        a.li(T0, 0x00000000); a.sw(T0, 0xBC, S0)
+        a.li(T0, (12 << 16) | 16); a.sw(T0, 0xC0, S0)
+        a.addiu(A0, S0, 0xB0); a.jal("g_drawprim"); a.nop()
+        # Read back recorded sink stats to DATA+0x100
+        a.addiu(A0, S0, 0x100); a.jal("hw_stats"); a.nop()
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+
+        overrides = {
+            "g_reset": "harness_gpu_direct_reset_graph",
+            "g_putdraw": "harness_gpu_direct_put_draw_env",
+            "g_load": "harness_gpu_direct_load_image",
+            "g_move": "harness_gpu_direct_move_image",
+            "g_clear": "harness_gpu_direct_clear_image",
+            "g_drawprim": "harness_gpu_direct_draw_prim",
+            "hw_stats": "harness_gpu_hw_stats",
+        }
+        stop, _, ram = self.run_program(
+            a, "main", "gpu-hw-sink", overrides=overrides,
+            env={"HARNESS_DISABLE_DEVICE": "gpu", "HARNESS_GPU_HW_PROBE": "1"},
+        )
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0x100), 1)                      # on_reset
+        self.assertEqual(word(0x104), 1)                      # on_vram_upload
+        self.assertEqual(word(0x108), 2)                      # on_vram_fill (PutDrawEnv isbg + ClearImage)
+        self.assertEqual(word(0x10C), 1)                      # on_vram_copy
+        self.assertEqual(word(0x110), 6)                      # on_tri: 2 (quad) + 2 (line) + 2 (rect)
+        self.assertEqual(word(0x114), (239 << 16) | 319)      # clip_x2=319, clip_y2=239
+        self.assertEqual(word(0x118) & 0xFF, 0x25)            # tpage preserved
+        self.assertEqual(word(0x11C), 0x7)                    # textured=1 | abe=1 | is_rect=1
+        self.assertEqual(word(0x120), (32 << 16) | 46)        # rect bottom-right vertex (30+16, 20+12)
+
 
 if __name__ == "__main__":
     unittest.main()

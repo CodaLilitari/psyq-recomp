@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "devices.h"
+#include "gpu_hw.h"
 
 extern const psx_function recomp_functions[];
 extern const unsigned recomp_function_count;
@@ -110,6 +111,7 @@ static SDL_AtomicInt in_buttons;                 /* PSX_PAD_* bits, written by t
 static SDL_AtomicInt in_sticks;                  /* RX | RY<<8 | LX<<16 | LY<<24 */
 static SDL_AtomicInt guest_done;
 static SDL_AudioStream *audio;
+static psx_gpu_hw_ctx *gpu_hw;
 static psx_cpu guest_cpu;
 static psx_stop_kind guest_stop = PSX_STOP_NONE;
 static int scripted, muted, unthrottled;
@@ -132,14 +134,18 @@ static void on_frame(uint64_t frame) {
         int sticks = SDL_GetAtomicInt(&in_sticks);
         for (int i = 0; i < 4; i++) psx_pad_sticks[i] = (uint8_t)(sticks >> (8 * i));
     }
-    uint32_t w, h;
-    psx_gpu_read_display(scratch, &w, &h);
-    SDL_LockMutex(lock);
-    memcpy(framebuf, scratch, (size_t)w * h * 4);
-    fb_w = w;
-    fb_h = h;
-    fb_new = 1;
-    SDL_UnlockMutex(lock);
+    if (gpu_hw) {
+        psx_gpu_hw_submit_frame(gpu_hw);
+    } else {
+        uint32_t w, h;
+        psx_gpu_read_display(scratch, &w, &h);
+        SDL_LockMutex(lock);
+        memcpy(framebuf, scratch, (size_t)w * h * 4);
+        fb_w = w;
+        fb_h = h;
+        fb_new = 1;
+        SDL_UnlockMutex(lock);
+    }
 
     if (unthrottled) return;                    /* verification runs: as fast as the host goes */
     const uint64_t frame_ns = (uint64_t)PSX_CYCLES_PER_FRAME * 1000000000ull / 33868800u;
@@ -268,17 +274,37 @@ static void poll_pad(void) {
     SDL_SetAtomicInt(&in_sticks, sticks);
 }
 
+static void update_gpu_title(SDL_Window *window) {
+    if (!window || !gpu_hw) return;
+    static const char *const aspects[] = {"4:3", "16:9", "native"};
+    char title[160];
+    snprintf(title, sizeof title, "psyq-recomp play [%s %dx %s %s %s]",
+             psx_gpu_hw_driver_name(gpu_hw),
+             psx_gpu_hw_res_scale(gpu_hw),
+             aspects[psx_gpu_hw_aspect_mode(gpu_hw)],
+             psx_gpu_hw_filter(gpu_hw) ? "linear" : "nearest",
+             psx_gpu_hw_dither(gpu_hw) ? "15-bit" : "24-bit");
+    SDL_SetWindowTitle(window, title);
+}
+
 static int usage(void) {
     fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] "
                     "[--report FILE] [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] "
                     "[--budget CYCLES] [--scale N] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd] "
-                    "[--disable-device NAMES] [--instant-cd]\n");
+                    "[--disable-device NAMES] [--instant-cd] [--renderer auto|gpu|cpu] [--res-scale N] "
+                    "[--aspect 4:3|16:9|native] [--texture-filter nearest|linear] [--dither|--true-color] "
+                    "[--gpu-driver NAME]\n");
     return 2;
 }
 
 int main(int argc, char **argv) {
-    const char *report = NULL, *frame = NULL;
+    const char *report = NULL, *frame = NULL, *gpu_driver = NULL;
     int scale = 3;
+    int req_renderer = 0;            /* 0 = auto, 1 = gpu, 2 = cpu */
+    int res_scale = 0;               /* 0 = default (4 in gpu mode, 1 in cpu mode) */
+    int filter_linear = 0;
+    int dither_opt = -1;             /* -1 = auto (on at 1x, off at HD), 0 = off, 1 = on */
+    psx_gpu_hw_aspect aspect = PSX_ASPECT_4_3;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace") && i + 1 < argc) arg_trace = argv[++i];
         else if (!strcmp(argv[i], "--report") && i + 1 < argc) report = argv[++i];
@@ -303,6 +329,37 @@ int main(int argc, char **argv) {
             psx_device_disable(mask);
         }
         else if (!strcmp(argv[i], "--instant-cd")) psx_libcd_direct_set_instant(1);
+        else if (!strcmp(argv[i], "--renderer") && i + 1 < argc) {
+            const char *r = argv[++i];
+            if (!strcmp(r, "auto")) req_renderer = 0;
+            else if (!strcmp(r, "gpu")) req_renderer = 1;
+            else if (!strcmp(r, "cpu")) req_renderer = 2;
+            else return usage();
+        }
+        else if (!strcmp(argv[i], "--res-scale") && i + 1 < argc) {
+            res_scale = (int)number(argv[++i]);
+            if (res_scale < 1 || res_scale > 8) return usage();
+            if (req_renderer == 0 && res_scale > 1) req_renderer = 1;
+        }
+        else if (!strcmp(argv[i], "--aspect") && i + 1 < argc) {
+            const char *a = argv[++i];
+            if (!strcmp(a, "4:3")) aspect = PSX_ASPECT_4_3;
+            else if (!strcmp(a, "16:9")) aspect = PSX_ASPECT_16_9;
+            else if (!strcmp(a, "native")) aspect = PSX_ASPECT_NATIVE;
+            else return usage();
+        }
+        else if (!strcmp(argv[i], "--texture-filter") && i + 1 < argc) {
+            const char *tf = argv[++i];
+            if (!strcmp(tf, "nearest")) filter_linear = 0;
+            else if (!strcmp(tf, "linear")) filter_linear = 1;
+            else return usage();
+        }
+        else if (!strcmp(argv[i], "--dither")) dither_opt = 1;
+        else if (!strcmp(argv[i], "--true-color")) dither_opt = 0;
+        else if (!strcmp(argv[i], "--gpu-driver") && i + 1 < argc) {
+            gpu_driver = argv[++i];
+            if (req_renderer == 0) req_renderer = 1;
+        }
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
         else arg_exe = argv[i];
@@ -318,11 +375,48 @@ int main(int argc, char **argv) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
-    SDL_Window *window = SDL_CreateWindow("psyq-recomp play", 320 * scale, 240 * scale, SDL_WINDOW_RESIZABLE);
-    SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
-    if (!window || !renderer) {
+    const char *vdrv = SDL_GetCurrentVideoDriver();
+    int is_dummy_video = vdrv && (!strcmp(vdrv, "dummy") || !strcmp(vdrv, "offscreen"));
+    int try_gpu = (req_renderer == 1) || (req_renderer == 0 && !is_dummy_video);
+
+    int win_w = (aspect == PSX_ASPECT_16_9 ? 426 : 320) * scale;
+    int win_h = 240 * scale;
+    SDL_Window *window = SDL_CreateWindow("psyq-recomp play", win_w, win_h, SDL_WINDOW_RESIZABLE);
+    if (!window) {
         fprintf(stderr, "SDL window: %s\n", SDL_GetError());
         return 1;
+    }
+
+    SDL_Renderer *renderer = NULL;
+    if (try_gpu) {
+        psx_gpu_hw_config cfg;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.res_scale = res_scale ? res_scale : 4;
+        cfg.filter_linear = filter_linear;
+        cfg.dither = (dither_opt >= 0) ? dither_opt : (cfg.res_scale == 1 ? 1 : 0);
+        cfg.aspect = aspect;
+        cfg.driver = gpu_driver;
+        cfg.unthrottled = unthrottled;
+        gpu_hw = psx_gpu_hw_create(is_dummy_video ? NULL : window, &cfg);
+        if (!gpu_hw && req_renderer == 1) {
+            fprintf(stderr, "SDL GPU backend failed: %s\n", SDL_GetError());
+            SDL_DestroyWindow(window);
+            SDL_Quit();
+            return 1;
+        }
+        if (gpu_hw) {
+            psx_gpu_hw_attach(gpu_hw);
+            update_gpu_title(window);
+        }
+    }
+    if (!gpu_hw) {
+        renderer = SDL_CreateRenderer(window, NULL);
+        if (!renderer) {
+            fprintf(stderr, "SDL renderer: %s\n", SDL_GetError());
+            SDL_DestroyWindow(window);
+            SDL_Quit();
+            return 1;
+        }
     }
     if (!muted) {
         SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 44100};
@@ -334,11 +428,13 @@ int main(int argc, char **argv) {
     SDL_Thread *guest = SDL_CreateThread(guest_thread, "guest", NULL);
     if (!guest) {
         fprintf(stderr, "SDL_CreateThread: %s\n", SDL_GetError());
+        if (gpu_hw) psx_gpu_hw_destroy(gpu_hw);
         return 1;
     }
 
     SDL_Texture *texture = NULL;
     uint32_t tex_w = 0, tex_h = 0;
+    uint64_t last_present_ns = 0;
     int running = 1, announced = 0;
     while (running) {
         SDL_Event event;
@@ -347,6 +443,21 @@ int main(int argc, char **argv) {
             else if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE) running = 0;
             else if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F11)
                 SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+            else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) {
+                int s = psx_gpu_hw_res_scale(gpu_hw);
+                psx_gpu_hw_set_res_scale(gpu_hw, s < 2 ? 2 : s < 4 ? 4 : s < 6 ? 6 : 1);
+                update_gpu_title(window);
+            } else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F2) {
+                psx_gpu_hw_set_filter(gpu_hw, !psx_gpu_hw_filter(gpu_hw));
+                update_gpu_title(window);
+            } else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F3) {
+                psx_gpu_hw_aspect a = psx_gpu_hw_aspect_mode(gpu_hw);
+                psx_gpu_hw_set_aspect(gpu_hw, (psx_gpu_hw_aspect)((a + 1) % 3));
+                update_gpu_title(window);
+            } else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F4) {
+                psx_gpu_hw_set_dither(gpu_hw, !psx_gpu_hw_dither(gpu_hw));
+                update_gpu_title(window);
+            }
             else if (event.type == SDL_EVENT_GAMEPAD_ADDED && !gamepad)
                 gamepad = SDL_OpenGamepad(event.gdevice.which);
             else if (event.type == SDL_EVENT_GAMEPAD_REMOVED && gamepad &&
@@ -357,32 +468,45 @@ int main(int argc, char **argv) {
         }
         if (!scripted) poll_pad();
 
-        int fresh = 0;
-        SDL_LockMutex(lock);
-        if (fb_new) {
-            if (fb_w != tex_w || fb_h != tex_h) {
-                if (texture) SDL_DestroyTexture(texture);
-                texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
-                                            (int)fb_w, (int)fb_h);
-                if (texture) SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
-                tex_w = fb_w;
-                tex_h = fb_h;
-                SDL_SetRenderLogicalPresentation(renderer, (int)fb_w, (int)fb_h,
-                                                 SDL_LOGICAL_PRESENTATION_LETTERBOX);
+        int active = 0;
+        if (gpu_hw) {
+            int present_now = 1;
+            if (unthrottled) {
+                uint64_t now = SDL_GetTicksNS();
+                present_now = (now - last_present_ns >= 16666667ull);
+                if (present_now) last_present_ns = now;
             }
-            if (texture) SDL_UpdateTexture(texture, NULL, framebuf, (int)(fb_w * 4));
-            fb_new = 0;
-            fresh = 1;
-        }
-        SDL_UnlockMutex(lock);
-        if (fresh && texture) {
-            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-            SDL_RenderClear(renderer);
-            SDL_RenderTexture(renderer, texture, NULL, NULL);
-            SDL_RenderPresent(renderer);
+            active = psx_gpu_hw_step(gpu_hw, present_now);
+        } else {
+            int fresh = 0;
+            SDL_LockMutex(lock);
+            if (fb_new) {
+                if (fb_w != tex_w || fb_h != tex_h) {
+                    if (texture) SDL_DestroyTexture(texture);
+                    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
+                                                (int)fb_w, (int)fb_h);
+                    if (texture) SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
+                    tex_w = fb_w;
+                    tex_h = fb_h;
+                    SDL_SetRenderLogicalPresentation(renderer, (int)fb_w, (int)fb_h,
+                                                     SDL_LOGICAL_PRESENTATION_LETTERBOX);
+                }
+                if (texture) SDL_UpdateTexture(texture, NULL, framebuf, (int)(fb_w * 4));
+                fb_new = 0;
+                fresh = 1;
+            }
+            SDL_UnlockMutex(lock);
+            if (fresh && texture) {
+                SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+                SDL_RenderClear(renderer);
+                SDL_RenderTexture(renderer, texture, NULL, NULL);
+                SDL_RenderPresent(renderer);
+                active = 1;
+            }
         }
 
         if (SDL_GetAtomicInt(&guest_done)) {
+            if (gpu_hw) while (psx_gpu_hw_step(gpu_hw, 0)) {}
             if (psx_frame_budget) break;                    /* bounded run: fall through to the outputs */
             if (!announced) {
                 announced = 1;
@@ -394,15 +518,17 @@ int main(int argc, char **argv) {
                         psx_last_run.stop_pc, psx_last_run.message);
             }
         }
-        SDL_Delay(2);
+        if (!active) SDL_Delay(gpu_hw ? 1 : 2);
     }
 
+    if (gpu_hw) psx_gpu_hw_shutdown(gpu_hw);
     if (SDL_GetAtomicInt(&guest_done)) SDL_WaitThread(guest, NULL);
     /* else the guest is still running and the process is ending anyway (the window was closed). */
     if (SDL_GetAtomicInt(&guest_done) && frame) {
         FILE *ppm = fopen(frame, "wb");
         if (!ppm) { perror(frame); return 1; }
-        psx_gpu_write_frame(ppm);
+        if (gpu_hw) psx_gpu_hw_write_ppm(gpu_hw, ppm);
+        else psx_gpu_write_frame(ppm);
         fclose(ppm);
     }
     if (SDL_GetAtomicInt(&guest_done) && report) {
@@ -414,6 +540,12 @@ int main(int argc, char **argv) {
         if (psx_last_run.chain[0]) fprintf(out, "  called from: %s\n", psx_last_run.chain);
         fprintf(out, "virtual time: %llu cycles, %llu frames\n", (unsigned long long)c->cycles,
                 (unsigned long long)psx_frames);
+        if (gpu_hw) {
+            fprintf(out, "renderer: SDL3 GPU (%s, %dx internal scale, %s, %s)\n",
+                    psx_gpu_hw_driver_name(gpu_hw), psx_gpu_hw_res_scale(gpu_hw),
+                    psx_gpu_hw_filter(gpu_hw) ? "linear" : "nearest",
+                    psx_gpu_hw_dither(gpu_hw) ? "15-bit dither" : "24-bit true color");
+        }
         psx_bios_report(out);
         psx_gpu_report(out);
         psx_cdrom_report(out);
@@ -424,6 +556,10 @@ int main(int argc, char **argv) {
         psx_libpad_report(out);
         psx_memory_report(out);
         if (out != stdout) fclose(out);
+    }
+    if (gpu_hw) {
+        psx_gpu_hw_destroy(gpu_hw);
+        gpu_hw = NULL;
     }
     if (psx_trace) fclose(psx_trace);
     return (int)guest_stop;

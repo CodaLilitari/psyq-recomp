@@ -1835,6 +1835,45 @@ void harness_spu_keys_status(psx_cpu *c) { psx_libspu_get_all_keys_status(c, 0);
 void harness_spu_voice_attr(psx_cpu *c) { psx_libspu_set_voice_attr(c, 0); }
 void harness_spu_common_attr(psx_cpu *c) { psx_libspu_set_common_attr(c, 0); }
 
+/* ---- psx_gpu_hw_sink test probe (records counts & last triangle without SDL3) ------------------- */
+static uint32_t hw_probe_counts[5]; /* reset, upload, fill, copy, tri */
+static psx_gpu_hw_draw_state hw_probe_last_st;
+static psx_gpu_hw_vtx hw_probe_last_v[3];
+static void hw_probe_reset(void) { hw_probe_counts[0]++; }
+static void hw_probe_upload(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *vram) {
+    (void)x; (void)y; (void)w; (void)h; (void)vram;
+    hw_probe_counts[1]++;
+}
+static void hw_probe_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                          uint8_t r, uint8_t g, uint8_t b, uint16_t hw) {
+    (void)x; (void)y; (void)w; (void)h; (void)r; (void)g; (void)b; (void)hw;
+    hw_probe_counts[2]++;
+}
+static void hw_probe_copy(uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h,
+                          uint8_t ms, uint8_t mc, const uint16_t *vram) {
+    (void)sx; (void)sy; (void)dx; (void)dy; (void)w; (void)h; (void)ms; (void)mc; (void)vram;
+    hw_probe_counts[3]++;
+}
+static void hw_probe_tri(const psx_gpu_hw_vtx v[3], const psx_gpu_hw_draw_state *st) {
+    hw_probe_counts[4]++;
+    hw_probe_last_st = *st;
+    memcpy(hw_probe_last_v, v, sizeof hw_probe_last_v);
+}
+static const psx_gpu_hw_sink hw_probe_sink = {
+    hw_probe_reset, hw_probe_upload, hw_probe_fill, hw_probe_copy, hw_probe_tri,
+};
+void harness_gpu_direct_draw_prim(psx_cpu *c) { psx_libgpu_direct_draw_prim(c, 0); }
+void harness_gpu_hw_stats(psx_cpu *c) {
+    uint32_t dst = c->r[4];
+    for (int i = 0; i < 5; i++) psx_sw(c, dst + (uint32_t)i * 4u, hw_probe_counts[i], 0);
+    psx_sw(c, dst + 20u, (uint32_t)(uint16_t)hw_probe_last_st.clip_x2 | ((uint32_t)(uint16_t)hw_probe_last_st.clip_y2 << 16), 0);
+    psx_sw(c, dst + 24u, hw_probe_last_st.tpage, 0);
+    psx_sw(c, dst + 28u, (uint32_t)hw_probe_last_st.textured | ((uint32_t)hw_probe_last_st.abe << 1) |
+                         ((uint32_t)hw_probe_last_st.is_rect << 2), 0);
+    psx_sw(c, dst + 32u, (uint32_t)(int)hw_probe_last_v[2].x | ((uint32_t)(int)hw_probe_last_v[2].y << 16), 0);
+    c->r[2] = hw_probe_counts[4];
+}
+
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {
@@ -1874,6 +1913,7 @@ int main(int argc, char **argv) {
         if (psx_device_parse_mask(getenv("HARNESS_DISABLE_DEVICE"), &mask)) return 2;
         psx_device_disable(mask);
     }
+    if (getenv("HARNESS_GPU_HW_PROBE")) psx_gpu_hw = &hw_probe_sink;
     for (int e = 6; e < argc; e++) {
         uint32_t entry = (uint32_t)strtoul(argv[e], NULL, 0);
         static psx_cpu cpu;

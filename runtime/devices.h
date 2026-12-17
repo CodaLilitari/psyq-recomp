@@ -93,6 +93,46 @@ void psx_gpu_report(FILE *out);
 void psx_gpu_write_frame(FILE *out);                   /* the display area, as a binary PPM */
 void psx_gpu_read_display(uint32_t *rgba, uint32_t *width, uint32_t *height);
     /* the display area as 0xFFBBGGRR pixels, row by row; rgba must hold 1024*512 pixels */
+
+/* Optional hardware renderer hook (gpu_hw.c). NULL keeps the deterministic CPU VRAM renderer. */
+typedef struct psx_gpu_hw_vtx {
+    float x, y;          /* VRAM coordinates [0..1024, 0..512] */
+    float u, v;          /* texel coordinates */
+    uint8_t r, g, b, a;  /* vertex colour (0..255); a unused */
+} psx_gpu_hw_vtx;
+
+typedef struct psx_gpu_hw_draw_state {
+    int16_t clip_x1, clip_y1, clip_x2, clip_y2;
+    uint32_t tpage;      /* GP0(E1h) or polygon tpage */
+    uint32_t clut;       /* CLUT word */
+    uint32_t texwin;     /* GP0(E2h) */
+    uint8_t textured;    /* 1 = textured */
+    uint8_t raw;         /* 1 = raw texture (no vertex colour modulation) */
+    uint8_t abe;         /* 1 = semi-transparency enabled */
+    uint8_t dither;      /* 1 = dithering enabled */
+    uint8_t mask_set;    /* GP0(E6h) bit 0 */
+    uint8_t mask_check;  /* GP0(E6h) bit 1 */
+    uint8_t is_rect;     /* 1 = rectangle/sprite */
+} psx_gpu_hw_draw_state;
+
+typedef struct psx_gpu_hw_display_info {
+    uint32_t x, y, w, h;
+    uint8_t rgb24;
+    uint8_t disabled;
+} psx_gpu_hw_display_info;
+
+typedef struct psx_gpu_hw_sink {
+    void (*on_reset)(void);
+    void (*on_vram_upload)(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *vram);
+    void (*on_vram_fill)(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                         uint8_t r, uint8_t g, uint8_t b, uint16_t hw);
+    void (*on_vram_copy)(uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h,
+                         uint8_t mask_set, uint8_t mask_check, const uint16_t *vram);
+    void (*on_tri)(const psx_gpu_hw_vtx v[3], const psx_gpu_hw_draw_state *st);
+} psx_gpu_hw_sink;
+
+extern const psx_gpu_hw_sink *psx_gpu_hw;
+void psx_gpu_get_display_info(psx_gpu_hw_display_info *out);
 uint32_t psx_dma_read(psx_cpu *c, uint32_t physical, int size);
 void psx_dma_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_dma_reset(void);
