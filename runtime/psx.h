@@ -242,6 +242,7 @@ typedef struct psx_libetc_call_layout {
     uint32_t a1_value;
     uint32_t word;
     uint32_t a2_value;
+    uint32_t word2;
 } psx_libetc_call_layout;
 
 /* The arguments go to the callee unchanged. */
@@ -258,6 +259,9 @@ void psx_libetc_call_invert_word(psx_cpu *c, uint32_t pc, const psx_libetc_call_
 /* a2 becomes layout.a2_value; afterwards v0 answers whether the
  * callee's unsigned answer was under 1. */
 void psx_libetc_call_arg2_bool(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
+/* Zero layout.word and layout.word2 first, then run the callee
+ * with the arguments unchanged. */
+void psx_libetc_call_zero_pair(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *layout);
 
 /* Table calls: the callee is the word at table + entry_off, where
  * table is itself the word at table_word. The frame matches the
@@ -273,6 +277,20 @@ typedef struct psx_libetc_table_call_layout {
 void psx_libetc_call_table(psx_cpu *c, uint32_t pc, const psx_libetc_table_call_layout *layout);
 /* The original a0 moves to a1 and layout.a0_value takes a0. */
 void psx_libetc_call_table_shifted(psx_cpu *c, uint32_t pc, const psx_libetc_table_call_layout *layout);
+
+/* The mask pair's data: a word holding the control block's
+ * address and the mask table's base; the controlled word is at
+ * block+4, the mask for index i at table+4*i. */
+typedef struct psx_libetc_mask_layout {
+    uint32_t ptr_word;
+    uint32_t table;
+} psx_libetc_mask_layout;
+
+/* Set a0's mask bits in the controlled word; answer whether
+ * a0 (to 16 bits) is under 3. */
+void psx_libetc_mask_set(psx_cpu *c, uint32_t pc, const psx_libetc_mask_layout *layout);
+/* Clear a0's mask bits in the controlled word; answer 1. */
+void psx_libetc_mask_clear(psx_cpu *c, uint32_t pc, const psx_libetc_mask_layout *layout);
 
 /* libcd's position conversions: three BCD bytes (minutes, seconds, frames at 75 a second)
  * at a0 to a sector number in v0, counting the two-second pregap; and back, from a sector
@@ -704,6 +722,19 @@ typedef struct psx_libcd_stream_reset_layout {
  * the halfword at state+4. */
 void psx_libcd_stream_reset(psx_cpu *c, uint32_t pc, const psx_libcd_stream_reset_layout *layout);
 
+/* Three state words for the argument store. */
+typedef struct psx_libcd_store3_layout {
+    uint32_t word0;
+    uint32_t word1;
+    uint32_t word2;
+} psx_libcd_store3_layout;
+
+/* Store a0, a1 and a2 into the layout's three words. */
+void psx_libcd_store_args3(psx_cpu *c, uint32_t pc, const psx_libcd_store3_layout *layout);
+
+/* Copy a2 words from a1 to a0. */
+void psx_libcd_copy_words(psx_cpu *c, uint32_t pc);
+
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {
     uint32_t state;              /* the streaming state words */
@@ -1110,6 +1141,10 @@ void psx_libgpu_prim_semi_trans(psx_cpu *c, uint32_t pc);
 
 /* A packet header: the count byte at a0+3, the code byte at a0+7. */
 void psx_libgpu_set_prim_header(psx_cpu *c, uint32_t pc, uint32_t count, uint32_t code);
+
+/* A packet header with a fixed word: as above, plus the given
+ * word stored at a0+20. */
+void psx_libgpu_set_prim_header_word(psx_cpu *c, uint32_t pc, uint32_t count, uint32_t code, uint32_t word);
 
 /* The draw-mode word (0xE1000000-based) from two flags and a2. */
 void psx_libgpu_draw_mode_word(psx_cpu *c, uint32_t pc);

@@ -206,10 +206,29 @@ void harness_etc_get_word(psx_cpu *c) {
     static const psx_libetc_word_layout layout = {0x8010007Cu};
     psx_libetc_get_word(c, 0, &layout);
 }
+void harness_etc_call_zero_pair(psx_cpu *c) {
+    psx_libetc_call_layout layout = etc_call_layout(c);
+    layout.word = 0x80100188u;
+    layout.word2 = 0x8010018Cu;
+    psx_libetc_call_zero_pair(c, 0, &layout);
+}
+void harness_etc_mask_set(psx_cpu *c) {
+    static const psx_libetc_mask_layout layout = {0x80100160u, 0x80100170u};
+    psx_libetc_mask_set(c, 0, &layout);
+}
+void harness_etc_mask_clear(psx_cpu *c) {
+    static const psx_libetc_mask_layout layout = {0x80100160u, 0x80100170u};
+    psx_libetc_mask_clear(c, 0, &layout);
+}
 
 /* ---- the libcd test's conversions (tests/test_runtime.py) ---------------------------------------- */
 void harness_pos_to_int(psx_cpu *c) { psx_libcd_pos_to_int(c, 0); }
 void harness_int_to_pos(psx_cpu *c) { psx_libcd_int_to_pos(c, 0); }
+void harness_cd_store_args3(psx_cpu *c) {
+    static const psx_libcd_store3_layout layout = {0x801001A0u, 0x801001A4u, 0x801001A8u};
+    psx_libcd_store_args3(c, 0, &layout);
+}
+void harness_cd_copy_words(psx_cpu *c) { psx_libcd_copy_words(c, 0); }
 void harness_cd_mix(psx_cpu *c) {
     /* The register-address words live in the test's RAM window at DATA+0x70.. */
     static const psx_libcd_mix_layout layout = {0x80100070u, 0x80100074u, 0x80100078u, 0x8010007Cu};
@@ -523,6 +542,7 @@ void harness_gpu_tag_swap(psx_cpu *c) { psx_libgpu_tag_swap(c, 0); }
 void harness_gpu_tag_terminate(psx_cpu *c) { psx_libgpu_tag_terminate(c, 0); }
 void harness_gpu_prim_semi_trans(psx_cpu *c) { psx_libgpu_prim_semi_trans(c, 0); }
 void harness_gpu_prim_header7(psx_cpu *c) { psx_libgpu_set_prim_header(c, 0, 7, 36); }
+void harness_gpu_prim_header_word(psx_cpu *c) { psx_libgpu_set_prim_header_word(c, 0, 5, 0x48, 0x55555555u); }
 void harness_gpu_draw_mode_word(psx_cpu *c) { psx_libgpu_draw_mode_word(c, 0); }
 void harness_gpu_offset_word(psx_cpu *c) { psx_libgpu_offset_word(c, 0); }
 static void gpu_ports(psx_libgpu_port_layout *l) {

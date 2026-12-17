@@ -581,6 +581,64 @@ class Runtime(unittest.TestCase):
         ])
         self.assertEqual((word(0x30), word(0x150), word(0x154), word(0x78)), (4, 0x1111, 0x3333, 0x2222))
 
+    def test_native_masks_stores_and_header(self):
+        """The mask set/clear pair, the zero-pair call, the
+        three-word argument store, the word copy and the filled
+        packet header. The masks work on the word at block+4 by
+        the table entry a0 names; the set answers a0 < 3, the
+        clear answers 1. The rest are checked by what lands
+        where."""
+        a = Asm(BASE)
+        a.label("callee")
+        a.li(T9, DATA); a.sw(A0, 0x34, T9); a.sw(RA, 0x3C, T9)
+        a.li(V0, 0x123); a.jr(RA); a.nop()
+        a.label("maskset"); a.jr(RA); a.nop()              # natives (tests/harness.c)
+        a.label("maskclear"); a.jr(RA); a.nop()
+        a.label("zeropair"); a.jr(RA); a.nop()
+        a.label("store3"); a.jr(RA); a.nop()
+        a.label("copywords"); a.jr(RA); a.nop()
+        a.label("hdrword"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        a.li(T1, DATA + 0x190); a.sw(T1, 0x160, S0)         # block pointer word
+        for i, m in enumerate((0x2, 0x10, 0x800, 0x1)):
+            a.li(T1, m); a.sw(T1, 0x170 + 4 * i, S0)
+        a.li(T1, 0x100); a.sw(T1, 0x194, S0)                # block+4
+        for call, idx in (("maskset", 2), ("maskset", 3), ("maskclear", 1), ("maskclear", 2)):
+            a.li(A0, idx); a.jal(call); a.nop()
+            a.sw(V0, out, S0); out += 4
+            a.lw(T1, 0x194, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(T1, a.labels["callee"]); a.sw(T1, 0x50, S0)
+        a.li(T1, 9); a.sw(T1, 0x188, S0)
+        a.li(T1, 8); a.sw(T1, 0x18C, S0)
+        a.li(A0, 55); a.jal("zeropair"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.li(A0, 11); a.li(A1, 22); a.li(A2, 33); a.jal("store3"); a.nop()
+        for i, v in enumerate((0xA1, 0xB2, 0xC3)):
+            a.li(T1, v); a.sw(T1, 0x1B0 + 4 * i, S0)
+        a.li(A0, DATA + 0x1C0); a.li(A1, DATA + 0x1B0); a.li(A2, 3)
+        a.jal("copywords"); a.nop()
+        a.li(A0, DATA + 0x1D0); a.jal("hdrword"); a.nop()
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "etcmsk",
+            overrides={"maskset": "harness_etc_mask_set",
+                       "maskclear": "harness_etc_mask_clear",
+                       "zeropair": "harness_etc_call_zero_pair",
+                       "store3": "harness_cd_store_args3",
+                       "copywords": "harness_cd_copy_words",
+                       "hdrword": "harness_gpu_prim_header_word"},
+            roots=["callee"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        pairs = [(word(0x100 + 8 * i), word(0x104 + 8 * i)) for i in range(4)]
+        self.assertEqual(pairs, [(1, 0x900), (0, 0x901), (1, 0x901), (1, 0x101)])
+        self.assertEqual((word(0x120), word(0x34), word(0x188), word(0x18C)), (0x123, 55, 0, 0))
+        self.assertEqual([word(0x1A0 + 4 * i) for i in range(3)], [11, 22, 33])
+        self.assertEqual([word(0x1C0 + 4 * i) for i in range(3)], [0xA1, 0xB2, 0xC3])
+        self.assertEqual((ram[0x1D3], ram[0x1D7], word(0x1E4)), (5, 0x48, 0x55555555))
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

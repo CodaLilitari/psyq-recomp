@@ -1422,6 +1422,24 @@ void psx_libcd_stream_reset(psx_cpu *c, uint32_t pc, const psx_libcd_stream_rese
     c->r[2] = value;
 }
 
+void psx_libcd_store_args3(psx_cpu *c, uint32_t pc, const psx_libcd_store3_layout *l) {
+    c->cycles += 10;
+    psx_sw(c, l->word0, c->r[4], pc);
+    psx_sw(c, l->word1, c->r[5], pc);
+    psx_sw(c, l->word2, c->r[6], pc);
+}
+
+void psx_libcd_copy_words(psx_cpu *c, uint32_t pc) {
+    uint32_t dest = c->r[4], source = c->r[5], words = c->r[6];
+    c->cycles += 2;
+    for (uint32_t i = 0; i < words; i++) {
+        c->cycles += 12;
+        psx_sw(c, dest + i * 4u, psx_lw(c, source + i * 4u, pc), pc);
+        if (i + 1u < words) loop_check(c, pc);
+    }
+    c->cycles += 2;
+}
+
 /* ---- the streaming data handler ---------------------------------------------------------------- */
 
 /* The handler's word copy (dest, source, words), used instead of a DMA when

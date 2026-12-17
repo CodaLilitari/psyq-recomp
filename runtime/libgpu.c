@@ -1740,6 +1740,13 @@ void psx_libgpu_set_prim_header(psx_cpu *c, uint32_t pc, uint32_t count, uint32_
     psx_sb(c, c->r[4] + 7u, code, pc);
 }
 
+void psx_libgpu_set_prim_header_word(psx_cpu *c, uint32_t pc, uint32_t count, uint32_t code, uint32_t word) {
+    c->cycles += 11;
+    psx_sb(c, c->r[4] + 3u, count, pc);
+    psx_sb(c, c->r[4] + 7u, code, pc);
+    psx_sw(c, c->r[4] + 20u, word, pc);
+}
+
 /* The draw-mode word: 0xE1000000 with bit 9 when a1 is nonzero, bit
  * 10 when a0 is, and a2's bits under the 0x9FF mask. */
 void psx_libgpu_draw_mode_word(psx_cpu *c, uint32_t pc) {

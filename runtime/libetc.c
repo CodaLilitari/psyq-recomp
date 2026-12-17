@@ -389,3 +389,33 @@ void psx_libetc_get_word(psx_cpu *c, uint32_t pc, const psx_libetc_word_layout *
     c->cycles += 8;
     c->r[2] = psx_lw(c, l->addr, pc);
 }
+
+void psx_libetc_call_zero_pair(psx_cpu *c, uint32_t pc, const psx_libetc_call_layout *l) {
+    c->cycles += 10;
+    uint32_t sp = call_frame_open(c, pc);
+    psx_sw(c, l->word, 0, pc);
+    c->r[31] = l->ret;
+    psx_sw(c, l->word2, 0, pc);
+    psx_call(c, l->callee, pc);
+    c->cycles += 8;
+    call_frame_close(c, pc, sp);
+}
+
+void psx_libetc_mask_set(psx_cpu *c, uint32_t pc, const psx_libetc_mask_layout *l) {
+    c->cycles += 25;
+    uint32_t index = c->r[4] & 0xFFFFu;
+    uint32_t block = psx_lw(c, l->ptr_word, pc);
+    uint32_t mask = psx_lw(c, l->table + (index << 2), pc);
+    uint32_t answer = (int32_t)index < 3;
+    psx_sw(c, block + 4u, psx_lw(c, block + 4u, pc) | mask, pc);
+    c->r[2] = answer;
+}
+
+void psx_libetc_mask_clear(psx_cpu *c, uint32_t pc, const psx_libetc_mask_layout *l) {
+    c->cycles += 26;
+    uint32_t index = c->r[4] & 0xFFFFu;
+    uint32_t block = psx_lw(c, l->ptr_word, pc);
+    uint32_t mask = psx_lw(c, l->table + (index << 2), pc);
+    psx_sw(c, block + 4u, psx_lw(c, block + 4u, pc) & ~mask, pc);
+    c->r[2] = 1;
+}
