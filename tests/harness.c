@@ -383,6 +383,41 @@ void harness_etc_block_start(psx_cpu *c) {
     layout.sync_ret = 0xE9u;
     psx_libetc_block_start(c, 0, &layout);
 }
+void harness_etc_once_init(psx_cpu *c) {
+    psx_libetc_once_layout layout;
+    layout.guard_word = 0x80100170u;
+    layout.enter_fn = psx_lw(c, 0x80100054u, 0);
+    layout.enter_ret = 0xE1u;
+    layout.reg_fn = psx_lw(c, 0x80100050u, 0);
+    layout.reg_arg = 0x80100130u;
+    layout.reg_ret = 0xE2u;
+    layout.open_fn = psx_lw(c, 0x80100058u, 0);
+    layout.open_a0 = 0xF0000009u;
+    layout.open_a1 = 0x20u;
+    layout.open_a2 = 0x2000u;
+    layout.open_ret = 0xE3u;
+    layout.keep_word = 0x80100174u;
+    layout.use_fn = psx_lw(c, 0x80100060u, 0);
+    layout.use_ret = 0xE4u;
+    layout.exit_fn = psx_lw(c, 0x80100054u, 0);
+    layout.exit_ret = 0xE5u;
+    psx_libetc_once_init(c, 0, &layout);
+}
+void harness_etc_block_setup(psx_cpu *c) {
+    psx_libetc_bsetup_layout layout;
+    layout.block = 0x80100180u;
+    layout.enter_fn = psx_lw(c, 0x80100054u, 0);
+    layout.enter_ret = 0xE6u;
+    layout.fn_a = 0xAAAAu;
+    layout.fn_b = 0xBBBBu;
+    layout.reg_fn = psx_lw(c, 0x80100050u, 0);
+    layout.reg_ret = 0xE7u;
+    layout.reg2_fn = psx_lw(c, 0x80100058u, 0);
+    layout.reg2_ret = 0xE8u;
+    layout.exit_fn = psx_lw(c, 0x80100054u, 0);
+    layout.exit_ret = 0xE9u;
+    psx_libetc_block_setup(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

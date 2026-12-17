@@ -1167,6 +1167,48 @@ class Runtime(unittest.TestCase):
         # A: clear once + install A once; D: first once
         self.assertEqual((got(0x80)[3], got(0xB0)[3]), (2, 1))
 
+    def test_native_once_and_setup(self):
+        """The one-shot init and the block set-up. The init runs
+        once behind its guard word and answers the guard's value
+        after; the open callee's answer is kept and handed on.
+        The set-up plants two addresses and registers the block
+        twice."""
+        a = Asm(BASE)
+        self._record_stub(a, "sA", 0x80, 0x78)
+        self._record_stub(a, "sB", 0x90, 0x7C)
+        self._record_stub(a, "sC", 0xA0, 0x64)
+        self._record_stub(a, "sD", 0xB0, 0x68)
+        a.label("once"); a.jr(RA); a.nop()                  # natives (tests/harness.c)
+        a.label("setup"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        a.li(T1, a.labels["sA"]); a.sw(T1, 0x50, S0)        # reg
+        a.li(T1, a.labels["sB"]); a.sw(T1, 0x54, S0)        # enter / exit
+        a.li(T1, a.labels["sC"]); a.sw(T1, 0x58, S0)        # open / reg2
+        a.li(T1, a.labels["sD"]); a.sw(T1, 0x60, S0)        # use
+        a.li(T1, 0x4242); a.sw(T1, 0x64, S0)                # the open's answer
+        a.jal("once"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.jal("once"); a.nop(); a.sw(V0, out, S0); out += 4          # guarded now
+        a.jal("setup"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "onceblk",
+            overrides={"once": "harness_etc_once_init", "setup": "harness_etc_block_setup"},
+            roots=["sA", "sB", "sC", "sD"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        got = lambda base: [word(base + 4 * i) for i in range(4)]  # noqa: E731
+        # once: first answers the exit stub's 0, second the guard's 1
+        self.assertEqual((word(0x100), word(0x104), word(0x108)), (0, 1, 1))
+        self.assertEqual((word(0x170), word(0x174)), (1, 0x4242))
+        # A: reg once (0x80100130) + setup reg (1, block); D: use once with the kept answer
+        self.assertEqual(got(0x80), [1, DATA + 0x180, 0xE7, 2])
+        self.assertEqual(got(0xB0), [0x4242, 0x20, 0xE4, 1])
+        # the planted block
+        self.assertEqual([word(0x180 + 4 * i) for i in range(4)], [0, 0xAAAA, 0xBBBB, 0])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

@@ -399,6 +399,33 @@ typedef struct psx_libetc_blockstart_layout {
  * 24-byte frame (ra at +20, s0 at +16). */
 void psx_libetc_block_start(psx_cpu *c, uint32_t pc, const psx_libetc_blockstart_layout *layout);
 
+/* A one-shot init's parts: a guard word, then enter, a
+ * registration on a fixed argument, an open on three fixed
+ * arguments whose answer is kept and handed to use, then exit. */
+typedef struct psx_libetc_once_layout {
+    uint32_t guard_word, enter_fn, enter_ret;
+    uint32_t reg_fn, reg_arg, reg_ret;
+    uint32_t open_fn, open_a0, open_a1, open_a2, open_ret;
+    uint32_t keep_word, use_fn, use_ret, exit_fn, exit_ret;
+} psx_libetc_once_layout;
+
+/* When the guard word is already set, return at once (the
+ * answer is whatever it holds). Otherwise set it to 1 and run
+ * the sequence. */
+void psx_libetc_once_init(psx_cpu *c, uint32_t pc, const psx_libetc_once_layout *layout);
+
+/* A block set-up's parts: enter, two function addresses to
+ * plant in the block, two registrations of it, then exit. */
+typedef struct psx_libetc_bsetup_layout {
+    uint32_t block, enter_fn, enter_ret, fn_a, fn_b;
+    uint32_t reg_fn, reg_ret, reg2_fn, reg2_ret, exit_fn, exit_ret;
+} psx_libetc_bsetup_layout;
+
+/* Run enter; plant fn_a at block+4 and fn_b at block+8, clear
+ * block+0 and block+12, register (1, block) twice, run exit;
+ * answer 1. */
+void psx_libetc_block_setup(psx_cpu *c, uint32_t pc, const psx_libetc_bsetup_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
