@@ -2512,3 +2512,89 @@ out:
     c->r[16] = psx_lw(c, sp + 16u, pc);
     c->r[29] += 40u;
 }
+
+/* The queue drain: see the declaration. As in the submission, the
+ * mode entry wraps the run (0 in, saved value out). */
+void psx_libgpu_queue_drain(psx_cpu *c, uint32_t pc, const psx_libgpu_drain_layout *l) {
+    c->cycles += 22;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    if (psx_lw(c, psx_lw(c, l->ports_base + 16u, pc), pc) & 0x01000000u) {
+        c->r[2] = 1;
+        goto out;
+    }
+    c->cycles += 2;
+    c->r[4] = 0;
+    psx_call(c, l->set_mode, pc);
+    c->cycles += 16;
+    psx_sw(c, l->ring_base + 12u, c->r[2], pc);
+    if (psx_lw(c, l->ring_base, pc) != psx_lw(c, l->ring_base + 4u, pc)) {
+        c->cycles += 16;
+        if (!(psx_lw(c, psx_lw(c, l->ports_base + 16u, pc), pc) & 0x01000000u)) {
+            c->cycles += 2;
+            for (;;) {
+                c->cycles += 16;
+                if (((psx_lw(c, l->ring_base + 4u, pc) + 1u) & 0x3Fu) == psx_lw(c, l->ring_base, pc)) {
+                    c->cycles += 9;
+                    if (psx_lw(c, l->flag_word + 4u, pc) == 0) {
+                        c->cycles += 2;
+                        c->r[4] = 2;
+                        c->r[5] = 0;
+                        psx_call(c, l->sync, pc);
+                    }
+                }
+                c->cycles += 16;
+                uint32_t status = psx_lw(c, l->ports_base + 4u, pc);
+                if (!(psx_lw(c, status, pc) & 0x04000000u)) {
+                    for (;;) {
+                        c->cycles += 9;
+                        if (psx_lw(c, status, pc) & 0x04000000u) break;
+                        PSX_LOOP(c, pc + 0xE0u);
+                    }
+                }
+                c->cycles += 52;
+                uint32_t slot = l->queue_base + psx_lw(c, l->ring_base + 4u, pc) * 96u;
+                c->r[4] = psx_lw(c, slot + 4u, pc);
+                c->r[5] = psx_lw(c, slot + 8u, pc);
+                psx_call(c, psx_lw(c, slot, pc), pc);
+                c->cycles += 27;
+                psx_sw(c, l->ring_base + 4u, (psx_lw(c, l->ring_base + 4u, pc) + 1u) & 0x3Fu, pc);
+                if (psx_lw(c, l->ring_base, pc) == psx_lw(c, l->ring_base + 4u, pc)) break;
+                c->cycles += 16;
+                if (psx_lw(c, psx_lw(c, l->ports_base + 16u, pc), pc) & 0x01000000u) break;
+                PSX_LOOP(c, pc + 0x1A8u);
+            }
+        }
+    }
+    c->cycles += 8;
+    c->r[4] = psx_lw(c, l->ring_base + 12u, pc);
+    psx_call(c, l->set_mode, pc);
+    c->cycles += 15;
+    if (psx_lw(c, l->ring_base, pc) == psx_lw(c, l->ring_base + 4u, pc)) {
+        c->cycles += 16;
+        if (!(psx_lw(c, psx_lw(c, l->ports_base + 16u, pc), pc) & 0x01000000u)) {
+            c->cycles += 10;
+            if (psx_lw(c, l->flag_word, pc) != 0) {
+                c->cycles += 8;
+                uint32_t done = psx_lw(c, l->flag_word + 4u, pc);
+                if (done != 0) {
+                    c->cycles += 4;
+                    psx_sw(c, l->flag_word, 0, pc);
+                    c->r[4] = done;
+                    psx_call(c, done, pc);
+                }
+            }
+        }
+    }
+    c->cycles += 15;
+    c->r[2] = (psx_lw(c, l->ring_base, pc) - psx_lw(c, l->ring_base + 4u, pc)) & 0x3Fu;
+out:
+    c->cycles += 17;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}

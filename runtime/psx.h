@@ -1030,6 +1030,28 @@ typedef struct psx_libgpu_submit_layout {
  * failed wait answers -1. */
 void psx_libgpu_queue_submit(psx_cpu *c, uint32_t pc, const psx_libgpu_submit_layout *layout);
 
+/* The queue drain's data: the completion flag word (the gate at +0,
+ * the callback pointer at +4), the ring words (its own saved mode
+ * at +12), the port pointers, the queue slots, and its entries. */
+typedef struct psx_libgpu_drain_layout {
+    uint32_t flag_word;
+    uint32_t ring_base;
+    uint32_t ports_base;
+    uint32_t queue_base;
+    uint32_t set_mode;
+    uint32_t sync;
+} psx_libgpu_drain_layout;
+
+/* The queue drain: while the DMA channel is busy it answers 1 at
+ * once. Otherwise it runs the queued callbacks in ring order (a
+ * status spin before each; entering the last slot with no
+ * completion callback pending unregisters it through the sync
+ * entry), stopping when the ring empties or the channel turns busy.
+ * When the ring ends empty and idle with the completion flag set,
+ * it clears the flag and runs the completion callback. It answers
+ * the backlog. */
+void psx_libgpu_queue_drain(psx_cpu *c, uint32_t pc, const psx_libgpu_drain_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;

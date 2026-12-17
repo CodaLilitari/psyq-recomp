@@ -2689,6 +2689,77 @@ class Runtime(unittest.TestCase):
         self.assertEqual(uword(0x118), 0)
         self.assertEqual((uword(0x170), uword(0x174)), (0x5555, 0x6666))
 
+    def test_native_libgpu_queue_drain(self):
+        """The queue drain over recording stubs, four cases: a busy
+        channel answers 1 at once; an empty ring with the completion
+        flag set clears it and runs the completion callback (with its
+        own address in a0); two queued calls run in ring order and
+        the completion follows; entering the last slot with no
+        completion callback pending unregisters through sync (2, 0)."""
+        a = Asm(BASE)
+        a.label("modestub")                                   # logs a0, answers 0x55
+        a.li(T9, DATA); a.lw(T2, 0x2C, T9); a.nop(); a.sll(T3, T2, 2); a.addu(T3, T3, T9)
+        a.sw(A0, 0x30, T3); a.addiu(T2, T2, 1); a.sw(T2, 0x2C, T9)
+        a.li(V0, 0x55); a.jr(RA); a.nop()
+        a.label("syncstub")
+        a.li(T9, DATA); a.lw(T2, 0x20, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x20, T9)
+        a.sw(A0, 0x58, T9); a.sw(A1, 0x5C, T9); a.jr(RA); a.nop()
+        a.label("donestub")
+        a.li(T9, DATA); a.lw(T2, 0x24, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x24, T9)
+        a.sw(A0, 0x48, T9); a.jr(RA); a.nop()
+        a.label("cbstub")                                     # logs argument pairs
+        a.li(T9, DATA); a.lw(T2, 0x28, T9); a.nop(); a.sll(T3, T2, 3); a.addu(T3, T3, T9)
+        a.sw(A0, 0x80, T3); a.sw(A1, 0x84, T3); a.addiu(T2, T2, 1); a.sw(T2, 0x28, T9)
+        a.jr(RA); a.nop()
+        a.label("drain"); a.jr(RA); a.nop()                   # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["modestub"]); a.sw(T1, 0x264, S0)
+        a.li(T1, a.labels["syncstub"]); a.sw(T1, 0x268, S0)
+        for i in range(5):                                    # port pointers
+            a.li(T1, DATA + 0x2C0 + 4 * i); a.sw(T1, 0x294 + 4 * i, S0)
+        a.li(T1, 0x04000000); a.sw(T1, 0x2C4, S0)             # status ready
+        cb, done = a.labels["cbstub"], a.labels["donestub"]
+        a.li(T0, DATA + 0x1000)                               # the three slots
+        for k, (arg0, arg1) in enumerate(((0x111, 0x222), (0x333, 0x444), (0x555, 0x666))):
+            a.li(T1, cb); a.sw(T1, 96 * k, T0)
+            a.li(T1, arg0); a.sw(T1, 96 * k + 4, T0)
+            a.li(T1, arg1); a.sw(T1, 96 * k + 8, T0)
+        # A: channel busy
+        a.li(T1, 0x01000000); a.sw(T1, 0x2D0, S0)
+        a.jal("drain"); a.nop(); a.sw(V0, 0x100, S0)
+        a.sw(ZERO, 0x2D0, S0)
+        # B: empty ring, completion pending
+        a.li(T1, 1); a.sw(T1, 0x288, S0)
+        a.li(T1, done); a.sw(T1, 0x28C, S0)
+        a.jal("drain"); a.nop(); a.sw(V0, 0x104, S0)
+        a.lw(T1, 0x288, S0); a.nop(); a.sw(T1, 0x110, S0)     # flag after
+        a.lw(T1, 0x27C, S0); a.nop(); a.sw(T1, 0x114, S0)     # saved mode
+        # C: two queued, then completion again
+        a.li(T1, 1); a.sw(T1, 0x288, S0)
+        a.li(T1, 2); a.sw(T1, 0x270, S0)                      # in=2, out=0
+        a.jal("drain"); a.nop(); a.sw(V0, 0x108, S0)
+        a.lw(T1, 0x274, S0); a.nop(); a.sw(T1, 0x118, S0)     # out after
+        # D: one queued, no completion -> unregister
+        a.sw(ZERO, 0x288, S0); a.sw(ZERO, 0x28C, S0)
+        a.li(T1, 3); a.sw(T1, 0x270, S0)                      # in=3, out=2
+        a.jal("drain"); a.nop(); a.sw(V0, 0x10C, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpudrain", overrides={"drain": "harness_gpu_queue_drain"},
+            roots=["modestub", "syncstub", "donestub", "cbstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x100), uword(0x104), uword(0x108), uword(0x10C)), (1, 0, 0, 0))
+        self.assertEqual((uword(0x2C), uword(0x20), uword(0x24), uword(0x28)), (6, 1, 2, 3))
+        self.assertEqual([uword(0x30 + 4 * i) for i in range(6)], [0, 0x55] * 3)
+        self.assertEqual((uword(0x58), uword(0x5C)), (2, 0))
+        self.assertEqual(uword(0x48), done)
+        self.assertEqual((uword(0x110), uword(0x114), uword(0x118)), (0, 0x55, 2))
+        self.assertEqual([(uword(0x80 + 8 * i), uword(0x84 + 8 * i)) for i in range(3)],
+                         [(0x111, 0x222), (0x333, 0x444), (0x555, 0x666)])
+
     def test_native_libgpu_rect_guard(self):
         """The rect debug guard: level 0 is silent; level 2 prints the
         info string with the name, then the rect string with x, y, w and
