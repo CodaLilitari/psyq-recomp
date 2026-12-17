@@ -246,6 +246,7 @@ static uint32_t custom_exit;
 static uint32_t clear_pad = 1, clear_rcnt[4] = {1, 1, 1, 1};
 static uint32_t rand_state = 1;
 static uint32_t pad_buffers[4];
+static int pad_started;
 static uint32_t outdated_pad_dest;
 
 /* OutdatedPadInitAndStart / OutdatedPadGetButtons (psx-spx): active-low 16-bit button state per slot. */
@@ -253,6 +254,27 @@ static uint32_t outdated_pad_word(void) {
     uint32_t p1 = (uint16_t)~psx_pad_buttons[0];
     uint32_t p2 = (uint16_t)~psx_pad_buttons[1];
     return p1 | (p2 << 16);
+}
+
+/* Fill BIOS InitPad/StartPad buffers (psx-spx, "BIOS Pad Functions") and OutdatedPad dest on VBlank. */
+static void bios_pad_refresh(void) {
+    if (outdated_pad_dest) write32(outdated_pad_dest, outdated_pad_word());
+    if (!pad_started) return;
+    if (pad_buffers[0] && pad_buffers[1] >= 4) {
+        uint16_t b = (uint16_t)~psx_pad_buttons[0];
+        uint8_t pkt[4] = {0x00u, 0x41u, (uint8_t)(b & 0xFFu), (uint8_t)(b >> 8)};
+        psx_guest_write(pad_buffers[0], pkt, 4);
+    }
+    if (pad_buffers[2] && pad_buffers[3] >= 4) {
+        if (psx_pad_buttons[1]) {
+            uint16_t b = (uint16_t)~psx_pad_buttons[1];
+            uint8_t pkt[4] = {0x00u, 0x41u, (uint8_t)(b & 0xFFu), (uint8_t)(b >> 8)};
+            psx_guest_write(pad_buffers[2], pkt, 4);
+        } else {
+            uint8_t pkt[4] = {0xFFu, 0xFFu, 0xFFu, 0xFFu};
+            psx_guest_write(pad_buffers[2], pkt, 4);
+        }
+    }
 }
 
 /* ---- memory cards (psx-spx, "BIOS Memory Card Functions", "BIOS File Functions" and the event
@@ -523,7 +545,7 @@ void psx_bios_interrupt(psx_cpu *c, uint32_t pc) {
     psx_trace_event(pc, "interrupt: %s (I_STAT %03x, I_MASK %03x)", names, psx_i_stat, psx_i_mask);
     if (setjmp(exception_jump) == 0) {
         root_counters(c, pc);
-        if ((pending & (1u << IRQ_VBLANK)) && outdated_pad_dest) write32(outdated_pad_dest, outdated_pad_word());
+        if (pending & (1u << IRQ_VBLANK)) bios_pad_refresh();
         if ((pending & (1u << IRQ_VBLANK)) && card_started) card_jobs_run(c, pc);
         for (unsigned priority = 0; priority < 4; priority++) {
             for (unsigned i = 0; i < chain_used[priority]; i++) {
@@ -734,9 +756,18 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         case 0x0D: { event *e = event_for(a0); if (e) e->status = EV_DISABLED; RET(e != NULL); break; }
         case 0x12: /* InitPad(buf1, siz1, buf2, siz2) */
             pad_buffers[0] = a0; pad_buffers[1] = a1; pad_buffers[2] = a2; pad_buffers[3] = a3;
+            pad_started = 0;
             RET(2);
             break;
-        case 0x13: case 0x14: RET(1); break;   /* StartPad, StopPad: the BIOS reads pads in its vblank handler */
+        case 0x13: /* StartPad() */
+            pad_started = 1;
+            bios_pad_refresh();
+            RET(1);
+            break;
+        case 0x14: /* StopPad() */
+            pad_started = 0;
+            RET(1);
+            break;
         case 0x15: /* OutdatedPadInitAndStart(type, button_dest, unused, unused) */
             outdated_pad_dest = a1;
             if (outdated_pad_dest) write32(outdated_pad_dest, outdated_pad_word());
@@ -924,6 +955,8 @@ void psx_bios_init(psx_cpu *c) {
     interrupts_taken = 0;
     heap_blocks = 0;
     custom_exit = 0;
+    memset(pad_buffers, 0, sizeof pad_buffers);
+    pad_started = 0;
     outdated_pad_dest = 0;
     rand_state = 1;
     card_started = 0;

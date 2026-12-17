@@ -9184,9 +9184,11 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x11C), 0x5678)
 
     def test_bios_setmem_and_outdated_pad(self):
-        """BIOS A(9Fh) SetMem, B(15h) OutdatedPadInitAndStart and B(16h) OutdatedPadGetButtons."""
+        """BIOS A(9Fh) SetMem, B(12h/13h) InitPad/StartPad, B(15h/16h) OutdatedPad."""
         a = Asm(BASE)
         a.label("setmem"); a.li(T2, 0xA0); a.jr(T2); a.li(T1, 0x9F)
+        a.label("init_pad"); a.li(T2, 0xB0); a.jr(T2); a.li(T1, 0x12)
+        a.label("start_pad"); a.li(T2, 0xB0); a.jr(T2); a.li(T1, 0x13)
         a.label("pad_init"); a.li(T2, 0xB0); a.jr(T2); a.li(T1, 0x15)
         a.label("pad_get"); a.li(T2, 0xB0); a.jr(T2); a.li(T1, 0x16)
         a.label("main")
@@ -9196,6 +9198,8 @@ class Runtime(unittest.TestCase):
         a.li(A0, 0x20000001); a.li(A1, DATA + 0x100); a.li(A2, 0); a.li(A3, 0)
         a.jal("pad_init"); a.nop(); a.sw(V0, 0x104, S0)
         a.jal("pad_get"); a.nop(); a.sw(V0, 0x108, S0)
+        a.li(A0, DATA + 0x110); a.li(A1, 34); a.li(A2, DATA + 0x140); a.li(A3, 34)
+        a.jal("init_pad"); a.nop(); a.jal("start_pad"); a.nop()
         a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
         stop, _, ram = self.run_program(a, "main", "bios-pad-setmem")
         self.assertEqual(stop, 5, self.last_stderr)
@@ -9203,6 +9207,8 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x104), 2)
         self.assertEqual(word(0x100), 0xFFFFFFFF)
         self.assertEqual(word(0x108), 0xFFFFFFFF)
+        self.assertEqual(list(ram[0x110:0x114]), [0x00, 0x41, 0xFF, 0xFF])
+        self.assertEqual(list(ram[0x140:0x144]), [0xFF, 0xFF, 0xFF, 0xFF])
 
 
 if __name__ == "__main__":
