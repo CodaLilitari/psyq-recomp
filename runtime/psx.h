@@ -353,6 +353,12 @@ void psx_libetc_format_code(psx_cpu *c, uint32_t pc, const psx_libetc_format_lay
  * itself with 0x8000 set. */
 void psx_libetc_map_code(psx_cpu *c, uint32_t pc);
 
+/* Copy a2 bytes from a1 to a0 (backwards when a0 is not below
+ * a1, so overlap is safe); the forward walk answers its end
+ * pointer, the backward one a0. A count that reads negative
+ * copies nothing. */
+void psx_libetc_move_bytes(psx_cpu *c, uint32_t pc);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
@@ -456,6 +462,11 @@ typedef struct psx_libcd_mix_layout {
  * registers — index 2, left volumes, index 3, right volumes, apply. The port addresses
  * are read from the layout words each call, as the library does. */
 void psx_libcd_mix(psx_cpu *c, uint32_t pc, const psx_libcd_mix_layout *layout);
+
+/* The volume write CdMix runs, on its own: index 2, byte 0 to
+ * port 2, byte 1 to port 3, index 3, byte 2 to port 1, byte 3
+ * to port 2, apply (0x20) to port 3; answers 0. */
+void psx_libcd_volume_write(psx_cpu *c, uint32_t pc, const psx_libcd_mix_layout *layout);
 
 /* libcd's completion waits work on state the guest interrupt handler maintains, all in
  * the guest's library data area, plus three small guest helpers they call: the vblank

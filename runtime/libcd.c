@@ -42,6 +42,19 @@ void psx_libcd_mix(psx_cpu *c, uint32_t pc, const psx_libcd_mix_layout *l) {
     c->r[2] = 1;
 }
 
+void psx_libcd_volume_write(psx_cpu *c, uint32_t pc, const psx_libcd_mix_layout *l) {
+    c->cycles += 85;
+    uint32_t at = c->r[4];
+    psx_sb(c, psx_lw(c, l->port0_word, pc), 2, pc);
+    psx_sb(c, psx_lw(c, l->port2_word, pc), psx_lbu(c, at, pc), pc);
+    psx_sb(c, psx_lw(c, l->port3_word, pc), psx_lbu(c, at + 1u, pc), pc);
+    psx_sb(c, psx_lw(c, l->port0_word, pc), 3, pc);
+    psx_sb(c, psx_lw(c, l->port1_word, pc), psx_lbu(c, at + 2u, pc), pc);
+    psx_sb(c, psx_lw(c, l->port2_word, pc), psx_lbu(c, at + 3u, pc), pc);
+    psx_sb(c, psx_lw(c, l->port3_word, pc), 0x20, pc);
+    c->r[2] = 0;
+}
+
 void psx_libcd_int_to_pos(psx_cpu *c, uint32_t pc) {
     c->cycles += 108;   /* the guest body's 65 instructions: 5 multiplies at 9, 3 stores at 2, the rest at 1 */
     int32_t total = (int32_t)c->r[4] + 150;

@@ -313,6 +313,7 @@ void harness_etc_format_code(psx_cpu *c) {
     psx_libetc_format_code(c, 0, &layout);
 }
 void harness_etc_map_code(psx_cpu *c) { psx_libetc_map_code(c, 0); }
+void harness_etc_move_bytes(psx_cpu *c) { psx_libetc_move_bytes(c, 0); }
 void harness_etc_triple_call(psx_cpu *c) {
     psx_libetc_triple_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);
@@ -431,6 +432,10 @@ void harness_cd_mix(psx_cpu *c) {
     /* The register-address words live in the test's RAM window at DATA+0x70.. */
     static const psx_libcd_mix_layout layout = {0x80100070u, 0x80100074u, 0x80100078u, 0x8010007Cu};
     psx_libcd_mix(c, 0, &layout);
+}
+void harness_cd_volume_write(psx_cpu *c) {
+    static const psx_libcd_mix_layout layout = {0x80100140u, 0x80100144u, 0x80100148u, 0x8010014Cu};
+    psx_libcd_volume_write(c, 0, &layout);
 }
 
 /* The libcd waits test's layout: state in the test's RAM window at DATA+0x100.., the

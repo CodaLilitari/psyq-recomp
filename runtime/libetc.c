@@ -777,6 +777,43 @@ void psx_libetc_copy_fields(psx_cpu *c, uint32_t pc, const psx_libetc_fields_lay
     c->r[2] = 0;
 }
 
+void psx_libetc_move_bytes(psx_cpu *c, uint32_t pc) {
+    uint32_t dest = c->r[4], src = c->r[5];
+    int32_t count = (int32_t)c->r[6];
+    uint32_t answer = dest;
+    c->cycles += 4;
+    if (dest < src) {
+        c->cycles += 2;
+        if (count > 0) {
+            for (int32_t left = count - 1;; left--) {
+                c->cycles += 12;
+                psx_sb(c, dest, psx_lbu(c, src, pc), pc);
+                src += 1u;
+                dest += 1u;
+                if (left <= 0) break;
+                PSX_LOOP(c, pc + 0x58u);
+            }
+            answer = dest;   /* the forward walk's end pointer, as in the guest */
+        }
+        c->cycles += 1;
+    } else {
+        c->cycles += 2;
+        if (count > 0) {
+            for (int32_t i = count - 1;; i--) {
+                c->cycles += 12;
+                psx_sb(c, dest + (uint32_t)i, psx_lbu(c, src + (uint32_t)i, pc), pc);
+                if (i <= 0) break;
+                PSX_LOOP(c, pc + 0x2Cu);
+            }
+            c->cycles += 2;
+        } else {
+            c->cycles += 1;
+        }
+    }
+    c->cycles += 2;
+    c->r[2] = answer;
+}
+
 void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *l) {
     c->cycles += 4;
     uint32_t sp = call_frame_open(c, pc);

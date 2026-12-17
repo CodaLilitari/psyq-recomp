@@ -1052,6 +1052,50 @@ class Runtime(unittest.TestCase):
         self.assertEqual((got(0x80)[3], got(0x90)[3], word(0x148)), (3, 2, 10))
         self.assertEqual(got(0x90)[:2], [DATA + 0x150, 0x88])   # B's dispatch call, args as left
 
+    def test_native_move_and_volume(self):
+        """The byte move and the raw volume write. The move goes
+        forward below the source (answering its end pointer) and
+        backward at or above it (answering the destination); a
+        zero count copies nothing. The volume write's port words
+        point at plain bytes here, so each port keeps its last
+        write."""
+        a = Asm(BASE)
+        a.label("move"); a.jr(RA); a.nop()                  # natives (tests/harness.c)
+        a.label("vol"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        for i, ch in enumerate(b"ABCDEFGH"):
+            a.li(T1, ch); a.sb(T1, 0x180 + i, S0)
+        # forward overlap: copy 6 from +0x182 down to +0x180
+        a.li(A0, DATA + 0x180); a.li(A1, DATA + 0x182); a.li(A2, 6)
+        a.jal("move"); a.nop(); a.sw(V0, out, S0); out += 4
+        # backward overlap: copy 4 from +0x180 up to +0x182
+        a.li(A0, DATA + 0x182); a.li(A1, DATA + 0x180); a.li(A2, 4)
+        a.jal("move"); a.nop(); a.sw(V0, out, S0); out += 4
+        # zero count
+        a.li(A0, DATA + 0x190); a.li(A1, DATA + 0x180); a.li(A2, 0)
+        a.jal("move"); a.nop(); a.sw(V0, out, S0); out += 4
+        for i in range(4):
+            a.li(T1, DATA + 0x150 + i); a.sw(T1, 0x140 + 4 * i, S0)
+        for i, v in enumerate((10, 20, 30, 40)):
+            a.li(T1, v); a.sb(T1, 0x158 + i, S0)
+        a.li(A0, DATA + 0x158); a.jal("vol"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "movevol",
+            overrides={"move": "harness_etc_move_bytes", "vol": "harness_cd_volume_write"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        # after the forward then backward copies: CDCDEFGH
+        self.assertEqual(ram[0x180:0x188], b"CDCDEFGH")
+        self.assertEqual([word(0x100 + 4 * i) for i in range(3)],
+                         [DATA + 0x186, DATA + 0x182, DATA + 0x190])
+        # ports keep their last writes: index 3, byte2, byte3, apply
+        self.assertEqual((ram[0x150], ram[0x151], ram[0x152], ram[0x153], word(0x10C)),
+                         (3, 30, 40, 0x20, 0))
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""
