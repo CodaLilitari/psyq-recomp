@@ -1474,6 +1474,68 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x80)[2:], [0xE2, 2])
         self.assertEqual(got(0x90)[2:], [0xE4, 2])
 
+    def test_native_entry_search_and_confirm(self):
+        """The 128-entry search and the state confirm. The
+        search passes entry 0's key, confirms entry 1 through
+        the match stub and answers 2; with the stub answering
+        nonzero the zero key at entry 2 ends it at -1. The
+        confirm answers 1 off either state word, passes a
+        non-1 callee answer through for a0 other than 1, stores
+        on an answer of 1, and retries once when the callee's
+        first answer is 0 (its answer cell is its own count,
+        planted at -1)."""
+        a = Asm(BASE)
+        self._record_stub(a, "match", 0x60, 0x170)
+        self._record_stub(a, "callee", 0x74, 0x80)
+        a.label("search"); a.jr(RA); a.nop()                # natives (tests/harness.c)
+        a.label("confirm"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x1B0
+        a.li(T1, a.labels["match"]); a.sw(T1, 0x50, S0)
+        a.li(T1, a.labels["callee"]); a.sw(T1, 0x54, S0)
+        a.li(T1, 0x111); a.sw(T1, 0x100, S0)                # entry keys 0, 1, 2
+        a.li(T1, 0x222); a.sw(T1, 0x12C, S0)
+        a.sw(ZERO, 0x158, S0)
+        a.sw(ZERO, 0x170, S0)                               # match answers 0
+        a.li(A0, 0x222); a.li(A1, 0x99); a.jal("search"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 1); a.sw(T1, 0x170, S0)                    # match answers 1
+        a.li(A0, 0x222); a.li(A1, 0x99); a.jal("search"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 0x77); a.sw(T1, 0x148, S0)                 # word C
+        a.li(T1, 1); a.sw(T1, 0x140, S0)                    # word A set
+        a.li(A0, 3); a.jal("confirm"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x140, S0); a.li(T1, 1); a.sw(T1, 0x144, S0)   # word B set
+        a.li(A0, 3); a.jal("confirm"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x144, S0)
+        a.li(T1, 6); a.sw(T1, 0x80, S0)                     # callee answers 7
+        a.li(A0, 3); a.jal("confirm"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x80, S0)                                # callee answers 1
+        a.li(A0, 3); a.jal("confirm"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x144, S0)
+        a.li(T1, -1); a.sw(T1, 0x80, S0)                    # 0, then 1
+        a.li(A0, 1); a.jal("confirm"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "searchconfirm",
+            overrides={"search": "harness_cd_entry_search", "confirm": "harness_etc_state_confirm"},
+            roots=["match", "callee"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x1B0 + 4 * i) for i in range(7)],
+                         [2, 0xFFFFFFFF, 1, 1, 7, 1, 1])
+        self.assertEqual(word(0x144), 1)                    # word B stored last
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60), [0x99, DATA + 0x134, 0xE1, 2])
+        self.assertEqual([got(0x74)[0]] + got(0x74)[2:], [0x77, 0xE3, 1])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

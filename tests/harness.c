@@ -503,6 +503,23 @@ void harness_etc_check_patch(psx_cpu *c) {
     layout.tail_ret_b = 0xE4u;
     psx_libetc_check_patch(c, 0, &layout);
 }
+void harness_cd_entry_search(psx_cpu *c) {
+    psx_libcd_entrysearch_layout layout;
+    layout.table = 0x80100100u;
+    layout.match_fn = psx_lw(c, 0x80100050u, 0);
+    layout.match_ret = 0xE1u;
+    psx_libcd_entry_search(c, 0, &layout);
+}
+void harness_etc_state_confirm(psx_cpu *c) {
+    psx_libetc_confirm_layout layout;
+    layout.word_a = 0x80100140u;
+    layout.word_b = 0x80100144u;
+    layout.word_c = 0x80100148u;
+    layout.callee = psx_lw(c, 0x80100054u, 0);
+    layout.ret = 0xE2u;
+    layout.retry_ret = 0xE3u;
+    psx_libetc_state_confirm(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

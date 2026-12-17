@@ -495,6 +495,18 @@ typedef struct psx_libetc_patchcheck_layout {
  * from the cell. */
 void psx_libetc_check_patch(psx_cpu *c, uint32_t pc, const psx_libetc_patchcheck_layout *layout);
 
+/* Three state words and a callee with two return addresses. */
+typedef struct psx_libetc_confirm_layout {
+    uint32_t word_a, word_b, word_c, callee, ret, retry_ret;
+} psx_libetc_confirm_layout;
+
+/* Answer 1 at once when word A or word B already reads 1.
+ * Else run the callee on the word C value: with a0 other than
+ * 1, an answer of 1 is stored to word B and any other answer
+ * passes through; with a0 at 1, retry while the callee
+ * answers 0, then store 1 to word B and answer 1. */
+void psx_libetc_state_confirm(psx_cpu *c, uint32_t pc, const psx_libetc_confirm_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
@@ -1122,6 +1134,18 @@ typedef struct psx_libcd_swap_layout {
  * 24 bits and gains bit 23, with bit a0+16 set for a nonzero
  * value and cleared for zero. */
 void psx_libcd_indexed_swap(psx_cpu *c, uint32_t pc, const psx_libcd_swap_layout *layout);
+
+/* An entry table and the match callee with its return
+ * address. */
+typedef struct psx_libcd_entrysearch_layout {
+    uint32_t table, match_fn, match_ret;
+} psx_libcd_entrysearch_layout;
+
+/* Walk up to 128 entries of 0x2c bytes whose first word is a
+ * key: a zero key or the end answers -1. On a key equal to a0,
+ * the match callee runs with (a1, entry+8); its zero answer
+ * confirms, answering the index plus one. */
+void psx_libcd_entry_search(psx_cpu *c, uint32_t pc, const psx_libcd_entrysearch_layout *layout);
 
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {
