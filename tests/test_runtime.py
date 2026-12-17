@@ -1739,6 +1739,57 @@ class Runtime(unittest.TestCase):
         self.assertEqual([got(0xB0)[0]] + got(0xB0)[2:], [0x64, 0xE5, 1])
         self.assertEqual([got(0xC4)[0]] + got(0xC4)[2:], [0xBEE5, 0xE6, 1])
 
+    def test_native_marked_claims(self):
+        """The twin marked claims. Each refusal reports its
+        own text and answers 0; a clean claim plants the mark
+        (5 for the first twin, 6 for the second), keeps the
+        arguments in the state block and answers 1."""
+        a = Asm(BASE)
+        self._record_stub(a, "busy", 0x60, 0x170)
+        self._record_stub(a, "claim", 0x74, 0x174)
+        a.label("claima"); a.jr(RA); a.nop()                # natives (tests/harness.c)
+        a.label("claimb"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x190
+        a.li(T1, a.labels["busy"]); a.sw(T1, 0x40, S0)
+        a.li(T1, a.labels["claim"]); a.sw(T1, 0x44, S0)
+        a.li(T1, -1); a.sw(T1, 0x110, S0)                   # state+0x10 negative
+        a.jal("claima"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(T1, 0x60, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.sw(ZERO, 0x110, S0); a.li(T1, 2); a.sw(T1, 0x100, S0)   # state busy
+        a.jal("claima"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(T1, 0x60, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.sw(ZERO, 0x100, S0)
+        a.li(A2, 0x40); a.jal("claima"); a.nop()            # a2 low bits
+        a.sw(V0, out, S0); out += 4
+        a.lw(T1, 0x60, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(A2, 0x80); a.li(A1, 0x01); a.jal("claima"); a.nop()   # a1 low bits
+        a.sw(V0, out, S0); out += 4
+        a.lw(T1, 0x60, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(A0, 0xAA); a.li(A1, 0x80); a.li(A2, 0x80); a.jal("claima"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x100, S0)
+        a.li(A0, 0xBB); a.jal("claimb"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "markclaim",
+            overrides={"claima": "harness_etc_marked_claim_a", "claimb": "harness_etc_marked_claim_b"},
+            roots=["busy", "claim"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x190 + 4 * i) for i in range(10)],
+                         [0, 0xA001, 0, 0xA002, 0, 0xA003, 0, 0xA004, 1, 1])
+        self.assertEqual([word(0x100 + 4 * i) for i in range(3)], [6, 0, 0])
+        self.assertEqual([word(0x114), word(0x118), word(0x11C)], [0x80, 0x80, 0xBB])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60), [0xA004, 0x01, 0xE1, 4])
+        self.assertEqual(got(0x74), [0xB006, 0x80, 0xE2, 2])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

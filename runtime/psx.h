@@ -593,6 +593,22 @@ typedef struct psx_libetc_codeclaim_layout {
  * and answer that. */
 void psx_libetc_code_claim(psx_cpu *c, uint32_t pc, const psx_libetc_codeclaim_layout *layout);
 
+/* A state block, a claim mark and name, a claim callee, a
+ * busy reporter and its four refusal texts, the calls with
+ * return addresses. */
+typedef struct psx_libetc_markclaim_layout {
+    uint32_t state, mark, name, claim_fn, claim_ret, busy_fn, busy_ret,
+        text_neg, text_busy, text_a2, text_a1;
+} psx_libetc_markclaim_layout;
+
+/* Refuse with a report (answering 0) when the state word at
+ * +0x10 reads negative, when the state word itself reads
+ * above zero, or when a2 or a1 carries low-seven bits. Else
+ * mark the state, clear its next two words, keep a1, a2 and
+ * a0 at +0x14, +0x18 and +0x1c, run the claim callee on the
+ * name and answer 1. */
+void psx_libetc_marked_claim(psx_cpu *c, uint32_t pc, const psx_libetc_markclaim_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {

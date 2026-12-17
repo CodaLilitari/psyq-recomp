@@ -609,6 +609,23 @@ void harness_etc_code_claim(psx_cpu *c) {
     layout.busy_ret = 0xE6u;
     psx_libetc_code_claim(c, 0, &layout);
 }
+static void harness_marked_claim(psx_cpu *c, uint32_t mark, uint32_t name) {
+    psx_libetc_markclaim_layout layout;
+    layout.state = 0x80100100u;
+    layout.mark = mark;
+    layout.name = name;
+    layout.claim_fn = psx_lw(c, 0x80100044u, 0);
+    layout.claim_ret = 0xE2u;
+    layout.busy_fn = psx_lw(c, 0x80100040u, 0);
+    layout.busy_ret = 0xE1u;
+    layout.text_neg = 0xA001u;
+    layout.text_busy = 0xA002u;
+    layout.text_a2 = 0xA003u;
+    layout.text_a1 = 0xA004u;
+    psx_libetc_marked_claim(c, 0, &layout);
+}
+void harness_etc_marked_claim_a(psx_cpu *c) { harness_marked_claim(c, 5u, 0xB005u); }
+void harness_etc_marked_claim_b(psx_cpu *c) { harness_marked_claim(c, 6u, 0xB006u); }
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);
