@@ -2796,6 +2796,83 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x128), uword(0x12C), uword(0x130)), (0xFEED, 0xBEEF, 2))
         self.assertEqual(uword(0x134), DATA + 0x2DC)
 
+    def test_native_libgpu_dispatch8_mode(self):
+        """The +8 dispatch guards the rect, then runs the +8 worker with
+        (the table's +28 word, the rect, 8, a1) and answers as it does.
+        The mode-byte setter answers the old byte and stays silent when
+        the value matches; on a change (compared as a full word) it
+        prints at level 2, runs the +52 worker with 1, stores the low
+        byte, and only then runs the sync entry with (2, 0)."""
+        a = Asm(BASE)
+        a.label("guardstub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9); a.sw(A1, 0x04, T9); a.jr(RA); a.nop()
+        a.label("workerstub")
+        a.li(T9, DATA); a.sw(A0, 0x08, T9); a.sw(A1, 0x0C, T9)
+        a.sw(A2, 0x10, T9); a.sw(A3, 0x14, T9)
+        a.addiu(V0, ZERO, 9); a.jr(RA); a.nop()
+        a.label("worker52")
+        a.li(T9, DATA); a.sw(A0, 0x18, T9)
+        a.lw(T2, 0x34, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x34, T9)
+        a.jr(RA); a.nop()
+        a.label("printstub")
+        a.li(T9, DATA); a.sw(A0, 0x1C, T9); a.sw(A1, 0x20, T9)
+        a.lw(T2, 0x38, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x38, T9)
+        a.jr(RA); a.nop()
+        a.label("syncstub")
+        a.li(T9, DATA); a.sw(A0, 0x24, T9); a.sw(A1, 0x28, T9)
+        a.lbu(T3, 0x281, T9); a.nop(); a.sw(T3, 0x2C, T9)
+        a.lw(T2, 0x3C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x3C, T9)
+        a.jr(RA); a.nop()
+        a.label("disp8"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("setmode"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["guardstub"]); a.sw(T1, 0x264, S0)
+        a.li(T1, a.labels["syncstub"]); a.sw(T1, 0x26C, S0)
+        a.li(T1, a.labels["printstub"]); a.sw(T1, 0x290, S0)
+        a.li(T1, DATA + 0x2A0); a.sw(T1, 0x240, S0)
+        a.li(T1, a.labels["workerstub"]); a.sw(T1, 0x2A0 + 8, S0)
+        a.li(T1, a.labels["worker52"]); a.sw(T1, 0x2A0 + 52, S0)
+        a.li(T1, 0x11223344); a.sw(T1, 0x2A0 + 28, S0)
+        a.li(A0, DATA + 0x80); a.li(A1, 0xCAFE)
+        a.jal("disp8"); a.nop(); a.sw(V0, 0x100, S0)
+        for i, src in enumerate((0x00, 0x04, 0x08, 0x0C, 0x10, 0x14)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x104 + 4 * i, S0)
+        a.li(T1, 3); a.sb(T1, 0x281, S0); a.sb(ZERO, 0x282, S0)
+        a.addiu(A0, ZERO, 3)
+        a.jal("setmode"); a.nop(); a.sw(V0, 0x11C, S0)
+        a.lw(T1, 0x34, S0); a.nop(); a.sw(T1, 0x120, S0)
+        a.lw(T1, 0x3C, S0); a.nop(); a.sw(T1, 0x124, S0)
+        a.li(T1, 2); a.sb(T1, 0x282, S0)
+        a.addiu(A0, ZERO, 5)
+        a.jal("setmode"); a.nop(); a.sw(V0, 0x128, S0)
+        for i, src in enumerate((0x18, 0x1C, 0x20, 0x24, 0x28, 0x2C, 0x34, 0x38, 0x3C)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x12C + 4 * i, S0)
+        a.lbu(T1, 0x281, S0); a.nop(); a.sw(T1, 0x150, S0)
+        a.li(A0, 0x105)
+        a.jal("setmode"); a.nop(); a.sw(V0, 0x154, S0)
+        a.lw(T1, 0x3C, S0); a.nop(); a.sw(T1, 0x158, S0)
+        a.lbu(T1, 0x281, S0); a.nop(); a.sw(T1, 0x15C, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpudisp8mode",
+            overrides={"disp8": "harness_gpu_dispatch8",
+                       "setmode": "harness_gpu_set_mode_byte"},
+            roots=["guardstub", "workerstub", "worker52", "printstub", "syncstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        rect = DATA + 0x80
+        self.assertEqual(uword(0x100), 9)
+        self.assertEqual(tuple(uword(0x104 + 4 * i) for i in range(6)),
+                         (DATA + 0x2E0, rect, 0x11223344, rect, 8, 0xCAFE))
+        self.assertEqual((uword(0x11C), uword(0x120), uword(0x124)), (3, 0, 0))
+        self.assertEqual(uword(0x128), 3)
+        self.assertEqual(tuple(uword(0x12C + 4 * i) for i in range(9)),
+                         (1, DATA + 0x2E4, 5, 2, 0, 5, 1, 1, 1))
+        self.assertEqual((uword(0x150), uword(0x154), uword(0x158), uword(0x15C)),
+                         (5, 5, 2, 5))
+
     def test_native_libgpu_display(self):
         """The byte fill and the display setter: the fill writes the byte
         count times (and nothing at count zero, answering -1 either way);

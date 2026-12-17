@@ -376,6 +376,80 @@ void psx_libgpu_fill_rect(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout
     c->r[29] += 40u;
 }
 
+/* The +8 dispatch: guard the rect at a0 under the layout's name, then
+ * call the queue table's +8 worker with the table's +28 word, the rect,
+ * 8, and a1 as given. Answers as the worker does. */
+void psx_libgpu_dispatch8(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout *l) {
+    uint32_t rect = c->r[4], extra = c->r[5];
+    c->cycles += 13;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    c->r[4] = l->load_name;
+    c->r[5] = rect;
+    psx_call(c, l->guard, pc);
+    c->cycles += 21;
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    c->r[4] = psx_lw(c, table + 28u, pc);
+    uint32_t worker = psx_lw(c, table + 8u, pc);
+    c->r[5] = rect;
+    c->r[6] = 8;
+    c->r[7] = extra;
+    psx_call(c, worker, pc);
+    c->cycles += 17;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
+/* The mode-byte setter: the layout's base byte is the mode, the next
+ * byte the debug level. At level 2 and up it prints the layout's name
+ * with a0. When a0 differs from the stored byte it runs the queue
+ * table's +52 worker with 1, stores a0's low byte, and runs the
+ * layout's sync entry with (2, 0). Answers the byte that was there
+ * when it was entered, either way. */
+void psx_libgpu_set_mode_byte(psx_cpu *c, uint32_t pc, const psx_libgpu_mode_layout *l) {
+    uint32_t value = c->r[4];
+    c->cycles += 24;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 28u, c->r[31], pc);
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    uint32_t level = psx_lbu(c, l->mode_byte + 1u, pc);
+    uint32_t before = psx_lbu(c, l->mode_byte, pc);
+    if (level >= 2) {
+        c->cycles += 11;
+        c->r[4] = l->str_name;
+        c->r[5] = value;
+        psx_call(c, psx_lw(c, l->print_word, pc), pc);
+    }
+    c->cycles += 8;
+    if (value != psx_lbu(c, l->mode_byte, pc)) {
+        c->cycles += 15;
+        uint32_t table = psx_lw(c, l->table_word, pc);
+        c->r[4] = 1;
+        psx_call(c, psx_lw(c, table + 52u, pc), pc);
+        c->cycles += 5;
+        c->r[4] = 2;
+        c->r[5] = 0;
+        psx_sb(c, l->mode_byte, value, pc);
+        psx_call(c, l->sync, pc);
+        c->cycles += 1;
+    }
+    c->cycles += 22;
+    c->r[2] = before;
+    c->r[31] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
 /* The debug-level setter: store a0's low byte at the layout's debug
  * base; when it is nonzero, report the state (the layout's string with
  * the bytes at base, base-2 and base+1) through the layout's print

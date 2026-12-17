@@ -856,6 +856,26 @@ typedef struct psx_libgpu_display_layout {
     uint32_t fill;
 } psx_libgpu_display_layout;
 
+/* The +8 dispatch: guard the rect at a0, then the table's +8 worker
+ * with (the table's +28 word, the rect, 8, a1). */
+void psx_libgpu_dispatch8(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout *layout);
+
+/* The addresses the mode-byte setter needs: the mode byte (the debug
+ * level is the byte after it), the print pointer word, its name
+ * string, the queue-table word, and the sync entry. */
+typedef struct psx_libgpu_mode_layout {
+    uint32_t mode_byte;
+    uint32_t print_word;
+    uint32_t str_name;
+    uint32_t table_word;
+    uint32_t sync;
+} psx_libgpu_mode_layout;
+
+/* The mode-byte setter: optional level-2 print; on change, the table's
+ * +52 worker with 1, the store, and the sync entry with (2, 0).
+ * Answers the byte that was there on entry. */
+void psx_libgpu_set_mode_byte(psx_cpu *c, uint32_t pc, const psx_libgpu_mode_layout *layout);
+
 /* The display setter: optional level-2 print, a 20-byte 0xFF fill when
  * switching off, then the table's +16 worker with the display command. */
 void psx_libgpu_set_display(psx_cpu *c, uint32_t pc, const psx_libgpu_display_layout *layout);
