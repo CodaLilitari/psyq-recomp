@@ -775,6 +775,32 @@ static void harness_code_state(psx_cpu *c, uint32_t counter, uint32_t wait_off,
 }
 void harness_etc_code_state_a(psx_cpu *c) { harness_code_state(c, 0x80100144u, 0x80100048u, 0xE3u, 1u); }
 void harness_etc_code_state_b(psx_cpu *c) { harness_code_state(c, 0x80100148u, 0x80100058u, 0xE7u, 0u); }
+void harness_etc_index_toggle(psx_cpu *c) {
+    psx_libetc_idxtoggle_layout layout;
+    layout.block = 0x80100100u;
+    layout.mask_ptr = 0x80100140u;
+    layout.first_fn = psx_lw(c, 0x80100040u, 0);
+    layout.first_ret = 0xE1u;
+    layout.set_fn = psx_lw(c, 0x80100044u, 0);
+    layout.set3_ret = 0xE2u;
+    layout.set0_ret = 0xE3u;
+    layout.set1_ret = 0xE4u;
+    layout.set2_ret = 0xE5u;
+    psx_libetc_index_toggle(c, 0, &layout);
+}
+void harness_etc_pending_dispatch(psx_cpu *c) {
+    psx_libetc_dispatch_layout layout;
+    layout.ctl_ptr = 0x80100100u;
+    layout.table = 0x80100110u;
+    layout.list_ptr = 0x80100130u;
+    layout.handler_ret = 0xE1u;
+    layout.report_fn = psx_lw(c, 0x80100040u, 0);
+    layout.report_ret_head = 0xE2u;
+    layout.report_ret_line = 0xE3u;
+    layout.text_head = 0xA001u;
+    layout.text_line = 0xA002u;
+    psx_libetc_pending_dispatch(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

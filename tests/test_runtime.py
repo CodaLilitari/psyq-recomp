@@ -2310,6 +2310,196 @@ class Runtime(unittest.TestCase):
         self.assertEqual([word(0xB0), word(0xB8), word(0xBC)], [DATA + 0x110, 0xE5, 3])
         self.assertEqual([word(0xC0), word(0xC8), word(0xCC)], [5, 0xE6, 2])
 
+    def test_native_index_toggle(self):
+        """The guarded indexed toggle. An unchanged value
+        and a zero guard halfword both answer the old entry
+        with no other effect; a real change rewrites the
+        entry and moves the index's bit in both mask
+        halfwords (their high halves survive, proving the
+        halfword stores), and indices 0, 4, 5 and 6 notify
+        through the stubs with their channel and off flag.
+        The set stub's a0 is snapshotted after each notify
+        case; its a1 and the first stub's a0 are pinned by
+        the closing records (their last calls carry off=1)."""
+        a = Asm(BASE)
+        self._record_stub(a, "first", 0x60, 0xC0)
+        self._record_stub(a, "setfn", 0x70, 0xC4)
+        a.label("toggle"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x160
+        arow = 0x148
+        for name, off in (("first", 0x40), ("setfn", 0x44)):
+            a.li(T1, a.labels[name]); a.sw(T1, off, S0)
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        def case(idx, val, plants, notify=False):
+            nonlocal out, arow
+            for off, v in plants:
+                plant(off, v)
+            a.li(A0, idx); a.li(A1, val); a.jal("toggle"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            for off in (0x104 + 4 * idx, 0x144, 0x130):
+                a.lw(T1, off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+            if notify:
+                a.lw(T1, 0x70, S0); a.nop(); a.sw(T1, arow, S0); arow += 4
+
+        plant(0x100, 1)                                     # the guard halfword
+        plant(0x130, 0xBB000002)                            # the block mask halfword
+        plant(0x140, DATA + 0x144)                          # the mask pointer
+        plant(0x144, 0xAA000080)                            # the mask cell
+        case(2, 0x55, [(0x10C, 0x55)])                      # unchanged
+        case(2, 0x66, [(0x100, 0)])                         # locked
+        case(2, 0x66, [(0x100, 1), (0x10C, 0)])             # set index 2
+        case(2, 0, [])                                      # clear index 2
+        case(0, 0x11, [(0x104, 0)], notify=True)            # set index 0
+        case(0, 0, [], notify=True)                         # clear index 0
+        case(4, 0x44, [(0x114, 0)], notify=True)            # set index 4
+        case(5, 0x55, [(0x118, 0)], notify=True)            # set index 5
+        case(6, 0x66, [(0x11C, 0)], notify=True)            # set index 6
+        case(6, 0, [], notify=True)                         # clear index 6
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "idxtoggle",
+            overrides={"toggle": "harness_etc_index_toggle"},
+            roots=["first", "setfn"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        cell, bm = 0xAA000000, 0xBB000000
+        self.assertEqual([word(0x160 + 4 * i) for i in range(40)],
+                         [0x55, 0x55, cell | 0x80, bm | 0x02,
+                          0x55, 0x55, cell | 0x80, bm | 0x02,
+                          0, 0x66, cell | 0x84, bm | 0x06,
+                          0x66, 0, cell | 0x80, bm | 0x02,
+                          0, 0x11, cell | 0x81, bm | 0x03,
+                          0x11, 0, cell | 0x80, bm | 0x02,
+                          0, 0x44, cell | 0x90, bm | 0x12,
+                          0, 0x55, cell | 0xB0, bm | 0x32,
+                          0, 0x66, cell | 0xF0, bm | 0x72,
+                          0x66, 0, cell | 0xB0, bm | 0x32])
+        self.assertEqual([word(0x148 + 4 * i) for i in range(6)], [3, 3, 0, 1, 2, 2])
+        self.assertEqual([word(0x100), word(0x140)], [1, DATA + 0x144])
+        self.assertEqual([word(0x104 + 4 * i) for i in (0, 2, 4, 5, 6)],
+                         [0, 0, 0x44, 0x55, 0])
+        self.assertEqual([word(0x60), word(0x68), word(0x6C)], [1, 0xE1, 2])
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x70), [2, 1, 0xE5, 6])
+
+    def test_native_pending_dispatch(self):
+        """The pending-bit dispatcher. The handler stubs
+        record their a0 and clear their own bit in the
+        control cell, as the real handlers (or the register
+        behind the pointer) must for the rescan to end.
+        Bits 1 and 3 dispatch in order, a lone bit 1
+        redispatches on the next call, and a set bit with a
+        zero table entry is acknowledged without a call
+        (a later handled bit keeps the scan finite). The
+        report stub stays uncalled throughout."""
+        a = Asm(BASE)
+
+        def handler(name, base, bit):
+            a.label(name)
+            a.li(T9, DATA)
+            a.sw(A0, base, T9)
+            a.lw(T2, base + 4, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, base + 4, T9)
+            a.lw(T2, 0x104, T9); a.nop()
+            a.li(T3, (~(1 << bit)) & 0xFFFFFFFF); a.and_(T2, T2, T3); a.sw(T2, 0x104, T9)
+            a.jr(RA); a.nop()
+
+        handler("h1", 0x60, 25)
+        handler("h3", 0x68, 27)
+        self._record_stub(a, "report", 0x70, 0xC0)
+        a.label("disp"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x180
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        a.li(T1, a.labels["report"]); a.sw(T1, 0x40, S0)
+        plant(0x100, DATA + 0x104)                          # the control pointer
+        for i in range(7):
+            plant(0x110 + 4 * i, 0)                         # the handler table
+        a.li(T1, a.labels["h1"]); a.sw(T1, 0x114, S0)
+        a.li(T1, a.labels["h3"]); a.sw(T1, 0x11C, S0)
+        for ctl in (0x00001234, 0x0A001234, 0x02001234, 0x03001234):
+            plant(0x104, ctl)
+            a.jal("disp"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            a.lw(T1, 0x104, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "dispatch",
+            overrides={"disp": "harness_etc_pending_dispatch"},
+            roots=["h1", "h3", "report"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x180 + 4 * i) for i in range(8)],
+                         [0, 0x1234, 0, 0x1234, 0, 0x1234, 0, 0x1234])
+        self.assertEqual([word(0x60), word(0x64)], [DATA + 0x104, 3])
+        self.assertEqual([word(0x68), word(0x6C)], [DATA + 0x104, 1])
+        self.assertEqual(word(0x7C), 0)                     # the report never ran
+
+    def test_native_pending_report(self):
+        """The dispatcher's report tail. A top byte of
+        exactly 0x80 and a set bit 15 each print the head
+        call (head text, control word) and seven line calls
+        (line text, index, list word) through the appending
+        report stub; a full seven-bit pending word with an
+        empty handler table is acknowledged down to its low
+        half with no report."""
+        a = Asm(BASE)
+        a.label("report")
+        a.li(T9, DATA)
+        a.lw(T2, 0x70, T9); a.nop()                         # the log cursor
+        a.sw(A0, 0, T2); a.sw(A1, 4, T2); a.sw(A2, 8, T2)
+        a.addiu(T2, T2, 12); a.sw(T2, 0x70, T9)
+        a.lw(T2, 0x74, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x74, T9)
+        a.jr(RA); a.nop()
+        a.label("disp"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x78
+
+        def plant(off, val):
+            a.li(T1, val); a.sw(T1, off, S0)
+
+        a.li(T1, a.labels["report"]); a.sw(T1, 0x40, S0)
+        plant(0x100, DATA + 0x104)                          # the control pointer
+        plant(0x130, DATA + 0x400)                          # the list pointer
+        for i in range(7):
+            plant(0x110 + 4 * i, 0)                         # the handler table
+            plant(0x400 + 16 * i, 0xA0 + i)                 # the list words
+        for ctl, cursor in ((0x80005678, DATA + 0x140), (0x00008000, DATA + 0x1A0),
+                            (0x7F005678, 0)):
+            if cursor:
+                plant(0x70, cursor)
+            plant(0x104, ctl)
+            a.jal("disp"); a.nop()
+            a.sw(V0, out, S0); out += 4
+            a.lw(T1, 0x104, S0); a.nop(); a.sw(T1, out, S0); out += 4
+            a.lw(T1, 0x74, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "pendreport",
+            overrides={"disp": "harness_etc_pending_dispatch"},
+            roots=["report"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x78 + 4 * i) for i in range(9)],
+                         [0, 0x80005678, 8, 0, 0x8000, 16, 0, 0x5678, 16])
+        lines = [w for i in range(7) for w in (0xA002, i, 0xA0 + i)]
+        self.assertEqual([word(0x140), word(0x144)], [0xA001, 0x80005678])
+        self.assertEqual([word(0x14C + 4 * i) for i in range(21)], lines)
+        self.assertEqual([word(0x1A0), word(0x1A4)], [0xA001, 0x8000])
+        self.assertEqual([word(0x1AC + 4 * i) for i in range(21)], lines)
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

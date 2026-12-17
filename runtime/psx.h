@@ -732,6 +732,55 @@ typedef struct psx_libetc_codestate_layout {
  * 1. Any other code answers 0 untouched. */
 void psx_libetc_code_state(psx_cpu *c, uint32_t pc, const psx_libetc_codestate_layout *layout);
 
+/* A guarded table block, the word holding the mask
+ * pointer, and two notify callees — the first called once
+ * for index 0, the set callee for indices 0, 4, 5 and 6,
+ * each with its own return address. */
+typedef struct psx_libetc_idxtoggle_layout {
+    uint32_t block, mask_ptr,
+        first_fn, first_ret, set_fn,
+        set3_ret, set0_ret, set1_ret, set2_ret;
+} psx_libetc_idxtoggle_layout;
+
+/* Set or clear the table entry at block+4+4*a0 to a1,
+ * answering the old entry. When a1 already equals the
+ * entry, or the halfword at block reads zero, nothing
+ * else happens. Else the halfword behind the pointer in
+ * mask_ptr is saved and cleared; the entry and the
+ * halfword at block+0x30 gain or lose bit a0 (gain for a
+ * nonzero a1, lose for zero, and the entry keeps a1 or 0
+ * to match), and the saved halfword follows the same bit
+ * change. Then, with off = (a1 == 0): index 0 calls the
+ * first callee on (off) and the set callee on (3, off);
+ * index 4 the set callee on (0, off), index 5 on (1, off)
+ * and index 6 on (2, off). The saved halfword is written
+ * back behind the pointer last. */
+void psx_libetc_index_toggle(psx_cpu *c, uint32_t pc, const psx_libetc_idxtoggle_layout *layout);
+
+/* The word holding the control pointer, the handler
+ * table, the word holding the report list pointer, the
+ * handler return address, and the report callee with its
+ * two return addresses and two texts. */
+typedef struct psx_libetc_dispatch_layout {
+    uint32_t ctl_ptr, table, list_ptr, handler_ret,
+        report_fn, report_ret_head, report_ret_line,
+        text_head, text_line;
+} psx_libetc_dispatch_layout;
+
+/* Dispatch the pending bits in the top byte of the word
+ * behind the control pointer (bits 24..30, seven
+ * sources). For each set bit in order, the control word
+ * is rewritten keeping only that bit in its top byte,
+ * then the handler pointer at table+4*bit runs when it
+ * is nonzero; the scan repeats while the reread control
+ * word still shows pending bits. At the end, when the
+ * control word's top byte reads exactly 0x80 or its bit
+ * 15 is set, the report callee runs once on the head
+ * text and the control word, then once per source on the
+ * line text, the source index and the first word of the
+ * 16-byte list entry behind list_ptr. */
+void psx_libetc_pending_dispatch(psx_cpu *c, uint32_t pc, const psx_libetc_dispatch_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
