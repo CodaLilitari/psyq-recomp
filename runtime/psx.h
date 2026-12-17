@@ -132,6 +132,33 @@ typedef struct psx_libetc_halfword_layout {
 /* The halfword getter: answer the halfword at the layout's address. */
 void psx_libetc_get_halfword(psx_cpu *c, uint32_t pc, const psx_libetc_halfword_layout *layout);
 
+/* The timer mark's data: the timer value register and the two
+ * destination words (the timer reading at the first, the argument
+ * at the second). */
+typedef struct psx_libetc_timer_mark_layout {
+    uint32_t timer;
+    uint32_t words;
+} psx_libetc_timer_mark_layout;
+
+/* Store the current timer halfword at the first word and a0 at the
+ * second. */
+void psx_libetc_store_timer_mark(psx_cpu *c, uint32_t pc, const psx_libetc_timer_mark_layout *layout);
+
+/* The state check on the struct at a0: answer 0 only when its
+ * halfword at +230 is nonzero and its byte at +70 is 255, else 1. */
+void psx_libetc_check_state(psx_cpu *c, uint32_t pc);
+
+/* The control-bit setters' data: a word holding the control
+ * register's address. */
+typedef struct psx_libetc_control_layout {
+    uint32_t ptr_word;
+} psx_libetc_control_layout;
+
+/* Mask the control word with 0xF0FFFFFF and set 0x20000000 (the
+ * first) or 0x22000000 (the second). */
+void psx_libetc_control_bits20(psx_cpu *c, uint32_t pc, const psx_libetc_control_layout *layout);
+void psx_libetc_control_bits22(psx_cpu *c, uint32_t pc, const psx_libetc_control_layout *layout);
+
 /* libcd's position conversions: three BCD bytes (minutes, seconds, frames at 75 a second)
  * at a0 to a sector number in v0, counting the two-second pregap; and back, from a sector
  * in a0 to the bytes at a1, returning a1. Pure: no device, no library state. */

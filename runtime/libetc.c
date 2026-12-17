@@ -72,3 +72,36 @@ void psx_libetc_get_halfword(psx_cpu *c, uint32_t pc, const psx_libetc_halfword_
     c->cycles += 8;
     c->r[2] = psx_lhu(c, l->addr, pc);
 }
+
+void psx_libetc_store_timer_mark(psx_cpu *c, uint32_t pc, const psx_libetc_timer_mark_layout *l) {
+    c->cycles += 14;
+    uint32_t value = psx_lhu(c, l->timer, pc);
+    psx_sw(c, l->words + 4u, c->r[4], pc);
+    psx_sw(c, l->words, value, pc);
+}
+
+void psx_libetc_check_state(psx_cpu *c, uint32_t pc) {
+    c->cycles += 8;
+    uint32_t answer = 1;
+    if (psx_lhu(c, c->r[4] + 230u, pc) != 0) {
+        c->cycles += 8;
+        if (psx_lbu(c, c->r[4] + 70u, pc) == 0xFFu) answer = 0;
+    }
+    if (answer) c->cycles += 1;
+    c->cycles += 2;
+    c->r[2] = answer;
+}
+
+static void control_bits(psx_cpu *c, uint32_t pc, const psx_libetc_control_layout *l, uint32_t bits) {
+    c->cycles += 19;
+    uint32_t at = psx_lw(c, l->ptr_word, pc);
+    psx_sw(c, at, (psx_lw(c, at, pc) & 0xF0FFFFFFu) | bits, pc);
+}
+
+void psx_libetc_control_bits20(psx_cpu *c, uint32_t pc, const psx_libetc_control_layout *l) {
+    control_bits(c, pc, l, 0x20000000u);
+}
+
+void psx_libetc_control_bits22(psx_cpu *c, uint32_t pc, const psx_libetc_control_layout *l) {
+    control_bits(c, pc, l, 0x22000000u);
+}

@@ -257,6 +257,48 @@ class Runtime(unittest.TestCase):
         self.assertEqual((word(0x100), word(0x104), word(0x108), word(0x10C)),
                          (0x1234, 0x5678, 0x5678, 0xABCD))
 
+    def test_native_libetc_small_leaves(self):
+        """Four small libetc leaves: the timer mark stores the timer
+        halfword and the argument; the state check answers 0 only for
+        a nonzero halfword at +230 with byte 255 at +70; the control
+        setters mask the word their pointer names with 0xF0FFFFFF and
+        set 0x20000000 (the first) or 0x22000000 (the second)."""
+        a = Asm(BASE)
+        a.label("mark"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("check"); a.jr(RA); a.nop()
+        a.label("bits20"); a.jr(RA); a.nop()
+        a.label("bits22"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, 0xBEEF); a.sh(T1, 0x70, S0)                # timer reading
+        a.li(A0, 0x1234)
+        a.jal("mark"); a.nop()
+        a.lw(T1, 0x74, S0); a.nop(); a.sw(T1, 0x100, S0)
+        a.lw(T1, 0x78, S0); a.nop(); a.sw(T1, 0x104, S0)
+        for i, (half, byte) in enumerate(((0, 0xFF), (5, 0xFF), (5, 0x10))):
+            a.li(T1, half); a.sh(T1, 0x80 + 230, S0)
+            a.li(T1, byte); a.sb(T1, 0x80 + 70, S0)
+            a.li(A0, DATA + 0x80)
+            a.jal("check"); a.nop(); a.sw(V0, 0x108 + 4 * i, S0)
+        a.li(T1, DATA + 0x90); a.sw(T1, 0x7C, S0)           # control pointer
+        a.li(T1, 0x0F0F0F0F); a.sw(T1, 0x90, S0)
+        a.jal("bits20"); a.nop()
+        a.lw(T1, 0x90, S0); a.nop(); a.sw(T1, 0x114, S0)
+        a.li(T1, 0x0F0F0F0F); a.sw(T1, 0x90, S0)
+        a.jal("bits22"); a.nop()
+        a.lw(T1, 0x90, S0); a.nop(); a.sw(T1, 0x118, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "etcleaves",
+            overrides={"mark": "harness_etc_timer_mark", "check": "harness_etc_check_state",
+                       "bits20": "harness_etc_control20", "bits22": "harness_etc_control22"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((word(0x100), word(0x104)), (0xBEEF, 0x1234))
+        self.assertEqual((word(0x108), word(0x10C), word(0x110)), (1, 0, 1))
+        self.assertEqual((word(0x114), word(0x118)), (0x200F0F0F, 0x220F0F0F))
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""
