@@ -1003,6 +1003,33 @@ void psx_libgpu_load_image_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_tran
  * transfer back into the buffer at a1. */
 void psx_libgpu_store_image_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_transfer_layout *layout);
 
+/* The queue submission's data: the state base (its +1 byte picks the
+ * path, +8 takes a 1, +12 is a busy word), the ring's three words
+ * (next-free and done indices, then the saved mode), the port
+ * pointers, the 64 queue slots (96 bytes each: the callback, the
+ * data pointer, the second argument, then the inline copy area),
+ * and the entries it runs. */
+typedef struct psx_libgpu_submit_layout {
+    uint32_t state_base;
+    uint32_t ring_base;
+    uint32_t ports_base;
+    uint32_t queue_base;
+    uint32_t arm;
+    uint32_t wait;
+    uint32_t drain;
+    uint32_t set_mode;
+    uint32_t sync;
+} psx_libgpu_submit_layout;
+
+/* The queue submission (callback a0, its arguments a1 and a3, a byte
+ * count a2): when the machine is idle the callback runs at once
+ * after a status spin and the answer is 0; otherwise the call is
+ * stored in the next ring slot (copying a2 bytes of a1 inline when
+ * a2 is nonzero), the drain runs, and the answer is the backlog.
+ * A full ring waits through the wait entry and the drain, and a
+ * failed wait answers -1. */
+void psx_libgpu_queue_submit(psx_cpu *c, uint32_t pc, const psx_libgpu_submit_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;

@@ -2599,6 +2599,96 @@ class Runtime(unittest.TestCase):
         self.assertEqual(uword(0x20), 1)                      # one wait (the second)
         self.assertEqual(uword(0x118), 0xFFFFFFFF)
 
+    def test_native_libgpu_queue_submit(self):
+        """The queue submission over recording stubs, four cases: idle
+        runs the callback at once (its answer discarded for 0) with
+        the mode saved and restored; busy stores the call in the next
+        ring slot, copying the data inline when the count is nonzero
+        and pointing at it when zero, then drains and answers the
+        backlog; a full ring waits (the wait stub frees a slot) and
+        drains before submitting."""
+        a = Asm(BASE)
+        a.label("armstub")
+        a.li(T9, DATA); a.lw(T2, 0x1C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x1C, T9)
+        a.jr(RA); a.nop()
+        a.label("waitstub")                                   # frees the ring
+        a.li(T9, DATA); a.lw(T2, 0x20, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x20, T9)
+        a.sw(ZERO, 0x274, T9); a.addiu(V0, ZERO, 0); a.jr(RA); a.nop()
+        a.label("drainstub")                                  # advances out by the step cell
+        a.li(T9, DATA); a.lw(T2, 0x24, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x24, T9)
+        a.lw(T2, 0x60, T9); a.lw(T3, 0x274, T9); a.nop(); a.addu(T3, T3, T2); a.sw(T3, 0x274, T9)
+        a.jr(RA); a.nop()
+        a.label("modestub")                                   # logs a0, answers 0x55
+        a.li(T9, DATA); a.lw(T2, 0x2C, T9); a.nop(); a.sll(T3, T2, 2); a.addu(T3, T3, T9)
+        a.sw(A0, 0x30, T3); a.addiu(T2, T2, 1); a.sw(T2, 0x2C, T9)
+        a.li(V0, 0x55); a.jr(RA); a.nop()
+        a.label("syncstub")
+        a.li(T9, DATA); a.sw(A0, 0x58, T9); a.sw(A1, 0x5C, T9); a.jr(RA); a.nop()
+        a.label("cbstub")
+        a.li(T9, DATA); a.lw(T2, 0x28, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x28, T9)
+        a.sw(A0, 0x50, T9); a.sw(A1, 0x54, T9); a.li(V0, 99); a.jr(RA); a.nop()
+        a.label("submit"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, name in ((0x258, "armstub"), (0x25C, "waitstub"), (0x260, "drainstub"),
+                           (0x264, "modestub"), (0x268, "syncstub")):
+            a.li(T1, a.labels[name]); a.sw(T1, slot, S0)
+        for i in range(5):                                    # port pointers
+            a.li(T1, DATA + 0x2C0 + 4 * i); a.sw(T1, 0x294 + 4 * i, S0)
+        a.li(T1, 0x04000000); a.sw(T1, 0x2C4, S0)             # status ready
+        a.li(T1, 1); a.sw(T1, 0x60, S0)                       # drain step
+        a.li(T1, 0xB0); a.sw(T1, 0x320, S0)
+        a.li(T1, 0xB1); a.sw(T1, 0x324, S0)
+        cb = a.labels["cbstub"]
+        # 1: idle -> immediate
+        a.li(A0, cb); a.li(A1, 0x1111); a.li(A2, 0); a.li(A3, 0x2222)
+        a.jal("submit"); a.nop(); a.sw(V0, 0x100, S0)
+        a.lw(T1, 0x288, S0); a.nop(); a.sw(T1, 0x104, S0)     # state +8
+        a.lw(T1, 0x278, S0); a.nop(); a.sw(T1, 0x108, S0)     # saved mode
+        a.lw(T1, 0x50, S0); a.nop(); a.sw(T1, 0x11C, S0)
+        a.lw(T1, 0x54, S0); a.nop(); a.sw(T1, 0x120, S0)
+        # 2: busy, inline copy
+        a.li(T1, 1); a.sb(T1, 0x281, S0); a.sw(T1, 0x270, S0)  # queue mode, in=1
+        a.li(A0, cb); a.li(A1, DATA + 0x320); a.li(A2, 8); a.li(A3, 0x3333)
+        a.jal("submit"); a.nop(); a.sw(V0, 0x10C, S0)
+        a.lw(T1, 0x270, S0); a.nop(); a.sw(T1, 0x110, S0)
+        a.li(T0, DATA + 0x1000 + 96)
+        for j in range(5):
+            a.lw(T1, 4 * j, T0); a.nop(); a.sw(T1, 0x140 + 4 * j, S0)
+        # 3: busy, no copy
+        a.li(A0, cb); a.li(A1, DATA + 0x330); a.li(A2, 0); a.li(A3, 0x4444)
+        a.jal("submit"); a.nop(); a.sw(V0, 0x114, S0)
+        a.li(T0, DATA + 0x1000 + 192)
+        for j in range(3):
+            a.lw(T1, 4 * j, T0); a.nop(); a.sw(T1, 0x160 + 4 * j, S0)
+        # 4: full ring -> wait frees -> immediate
+        a.sb(ZERO, 0x281, S0); a.sw(ZERO, 0x60, S0)
+        a.sw(ZERO, 0x270, S0); a.li(T1, 1); a.sw(T1, 0x274, S0)
+        a.li(A0, cb); a.li(A1, 0x5555); a.li(A2, 0); a.li(A3, 0x6666)
+        a.jal("submit"); a.nop(); a.sw(V0, 0x118, S0)
+        a.lw(T1, 0x50, S0); a.nop(); a.sw(T1, 0x170, S0)
+        a.lw(T1, 0x54, S0); a.nop(); a.sw(T1, 0x174, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpusubmit", overrides={"submit": "harness_gpu_queue_submit"},
+            roots=["armstub", "waitstub", "drainstub", "modestub", "syncstub", "cbstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x1C), uword(0x20), uword(0x24), uword(0x28), uword(0x2C)),
+                         (4, 1, 3, 2, 8))
+        self.assertEqual([uword(0x30 + 4 * i) for i in range(8)], [0, 0x55] * 4)
+        self.assertEqual((uword(0x58), uword(0x5C)), (2, a.labels["drainstub"]))
+        self.assertEqual((uword(0x100), uword(0x104), uword(0x108)), (0, 1, 0x55))
+        self.assertEqual((uword(0x11C), uword(0x120)), (0x1111, 0x2222))
+        self.assertEqual((uword(0x10C), uword(0x110)), (1, 2))
+        self.assertEqual((uword(0x140), uword(0x144), uword(0x148), uword(0x14C), uword(0x150)),
+                         (cb, DATA + 0x1000 + 96 + 12, 0x3333, 0xB0, 0xB1))
+        self.assertEqual(uword(0x114), 1)
+        self.assertEqual((uword(0x160), uword(0x164), uword(0x168)), (cb, DATA + 0x330, 0x4444))
+        self.assertEqual(uword(0x118), 0)
+        self.assertEqual((uword(0x170), uword(0x174)), (0x5555, 0x6666))
+
     def test_native_libgpu_rect_guard(self):
         """The rect debug guard: level 0 is silent; level 2 prints the
         info string with the name, then the rect string with x, y, w and

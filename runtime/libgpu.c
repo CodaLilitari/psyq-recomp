@@ -2388,3 +2388,127 @@ out:
     c->r[16] = psx_lw(c, sp + 16u, pc);
     c->r[29] += 40u;
 }
+
+/* The queue submission: see the declaration. The mode entry is run
+ * with 0 first and its answer is saved in the ring's third word and
+ * restored at the end of either path. */
+void psx_libgpu_queue_submit(psx_cpu *c, uint32_t pc, const psx_libgpu_submit_layout *l) {
+    uint32_t callback = c->r[4], arg0 = c->r[5], count = c->r[6], arg1 = c->r[7];
+    c->cycles += 16;
+    c->r[29] -= 40u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 28u, c->r[19], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    psx_sw(c, sp + 32u, c->r[31], pc);
+    psx_call(c, l->arm, pc);
+    c->cycles += 2;
+    for (;;) {
+        c->cycles += 16;
+        if (((psx_lw(c, l->ring_base, pc) + 1u) & 0x3Fu) != psx_lw(c, l->ring_base + 4u, pc)) break;
+        PSX_LOOP(c, pc + 0x64u);
+        c->cycles += 2;
+        psx_call(c, l->wait, pc);
+        c->cycles += 2;
+        if (c->r[2] != 0) {
+            c->r[2] = 0xFFFFFFFFu;
+            goto out;
+        }
+        c->cycles += 2;
+        psx_call(c, l->drain, pc);
+    }
+    c->cycles += 2;
+    c->r[4] = 0;
+    psx_call(c, l->set_mode, pc);
+    c->cycles += 14;
+    psx_sw(c, l->ring_base + 8u, c->r[2], pc);
+    psx_sw(c, l->state_base + 8u, 1, pc);
+    int queued = 0;
+    if (psx_lbu(c, l->state_base + 1u, pc) != 0) {
+        c->cycles += 15;
+        if (psx_lw(c, l->ring_base, pc) != psx_lw(c, l->ring_base + 4u, pc)) {
+            queued = 1;
+        } else {
+            c->cycles += 16;
+            if (psx_lw(c, psx_lw(c, l->ports_base + 16u, pc), pc) & 0x01000000u) {
+                queued = 1;
+            } else {
+                c->cycles += 8;
+                if (psx_lw(c, l->state_base + 12u, pc) != 0) queued = 1;
+            }
+        }
+    }
+    if (!queued) {
+        c->cycles += 7;
+        uint32_t status = psx_lw(c, l->ports_base + 4u, pc);
+        for (;;) {
+            c->cycles += 9;
+            if (psx_lw(c, status, pc) & 0x04000000u) break;
+            PSX_LOOP(c, pc + 0xF8u);
+        }
+        c->cycles += 3;
+        c->r[4] = arg0;
+        c->r[5] = arg1;
+        psx_call(c, callback, pc);
+        c->cycles += 8;
+        c->r[4] = psx_lw(c, l->ring_base + 8u, pc);
+        psx_call(c, l->set_mode, pc);
+        c->cycles += 2;
+        c->r[2] = 0;
+        goto out;
+    }
+    c->cycles += 4;
+    c->r[4] = 2;
+    c->r[5] = l->drain;
+    psx_call(c, l->sync, pc);
+    c->cycles += 2;
+    if (count != 0) {
+        c->cycles += 4;
+        uint32_t from = arg0, i = 0;
+        for (;;) {
+            c->cycles += 2;
+            int32_t words = (int32_t)count;
+            if (words < 0) {
+                c->cycles += 1;
+                words += 3;
+            }
+            c->cycles += 4;
+            if (!((int32_t)i < (words >> 2))) break;
+            c->cycles += 22;
+            uint32_t word = psx_lw(c, from, pc);
+            from += 4u;
+            uint32_t idx = psx_lw(c, l->ring_base, pc);
+            psx_sw(c, l->queue_base + 12u + idx * 96u + i * 4u, word, pc);
+            i += 1u;
+            PSX_LOOP(c, pc + 0x194u);
+        }
+        c->cycles += 26;
+        uint32_t idx = psx_lw(c, l->ring_base, pc);
+        psx_sw(c, l->queue_base + idx * 96u + 4u, l->queue_base + 12u + idx * 96u, pc);
+    } else {
+        c->cycles += 14;
+        uint32_t idx = psx_lw(c, l->ring_base, pc);
+        psx_sw(c, l->queue_base + idx * 96u + 4u, arg0, pc);
+    }
+    c->cycles += 46;
+    uint32_t idx = psx_lw(c, l->ring_base, pc);
+    psx_sw(c, l->queue_base + idx * 96u + 8u, arg1, pc);
+    idx = psx_lw(c, l->ring_base, pc);
+    psx_sw(c, l->queue_base + idx * 96u, callback, pc);
+    c->r[4] = psx_lw(c, l->ring_base + 8u, pc);
+    psx_sw(c, l->ring_base, (psx_lw(c, l->ring_base, pc) + 1u) & 0x3Fu, pc);
+    psx_call(c, l->set_mode, pc);
+    c->cycles += 2;
+    psx_call(c, l->drain, pc);
+    c->cycles += 15;
+    c->r[2] = (psx_lw(c, l->ring_base, pc) - psx_lw(c, l->ring_base + 4u, pc)) & 0x3Fu;
+out:
+    c->cycles += 27;
+    c->r[31] = psx_lw(c, sp + 32u, pc);
+    c->r[19] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 40u;
+}

@@ -455,6 +455,19 @@ void harness_gpu_store_worker(psx_cpu *c) {
     l.wait = psx_lw(c, 0x8010025Cu, 0);
     psx_libgpu_store_image_worker(c, 0, &l);
 }
+void harness_gpu_queue_submit(psx_cpu *c) {
+    psx_libgpu_submit_layout l;
+    l.state_base = 0x80100280u;
+    l.ring_base = 0x80100270u;
+    l.ports_base = 0x80100294u;
+    l.queue_base = 0x80101000u;
+    l.arm = psx_lw(c, 0x80100258u, 0);
+    l.wait = psx_lw(c, 0x8010025Cu, 0);
+    l.drain = psx_lw(c, 0x80100260u, 0);
+    l.set_mode = psx_lw(c, 0x80100264u, 0);
+    l.sync = psx_lw(c, 0x80100268u, 0);
+    psx_libgpu_queue_submit(c, 0, &l);
+}
 void harness_gpu_forward3(psx_cpu *c) {
     psx_libgpu_entry_layout l;
     l.entry = psx_lw(c, 0x80100258u, 0);
