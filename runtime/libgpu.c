@@ -1326,6 +1326,333 @@ epilogue:
     c->r[29] += 568u;
 }
 
+/* The draw-environment setter: a0 points at a 20-byte environment
+ * (clip x/y/w/h, display x/y/w/h, three flag bytes and a mode byte).
+ * At debug level 2 and up it prints the layout's name with a0. It
+ * always sends the 0x05 command (the clip origin) through the queue
+ * table's +16 worker. When the clip and the mode word differ from
+ * the cached copy at the state (106 bytes past the layout's debug
+ * base) it rebuilds the display-mode word (0x08000000 plus bits from
+ * the layout's flag getter — whose answer it stores at env+18 — the
+ * env flags, the byte after the debug base, the width class and the
+ * height), sends it through the same worker, and marks env+18 with
+ * 8. When the display rect then differs, or env+18 is not 8, it
+ * computes the display window from the centring bytes and range
+ * halfwords in the state (by width class and stored mode), clamps
+ * it to the mode's limits, and sends the 0x06 and 0x07 commands.
+ * Finally it copies the 20 environment bytes over the cached copy
+ * through the layout's copy entry and answers a0. */
+void psx_libgpu_set_draw_env(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_layout *l) {
+    uint32_t env = c->r[4];
+    uint32_t base = l->debug_base;
+    uint32_t state = base + 106u;
+    uint32_t mode = 0x08000000u;
+    c->cycles += 21;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    psx_sw(c, sp + 28u, c->r[31], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    if (psx_lbu(c, base, pc) >= 2) {
+        c->cycles += 11;
+        c->r[4] = l->str_name;
+        c->r[5] = env;
+        psx_call(c, psx_lw(c, l->print_word, pc), pc);
+    }
+    c->cycles += 29;
+    {
+        uint32_t table = psx_lw(c, l->table_word, pc);
+        c->r[4] = 0x05000000u | (psx_lhu(c, env, pc) & 0x3FFu)
+                | ((psx_lhu(c, env + 2u, pc) & 0x3FFu) << 10);
+        psx_call(c, psx_lw(c, table + 16u, pc), pc);
+    }
+    c->cycles += 13;
+    if (psx_lw(c, base + 122u, pc) == psx_lw(c, env + 16u, pc)) {
+        int same = 1;
+        for (int k = 0; k < 4; k++) {
+            c->cycles += 14;
+            if ((int16_t)psx_lhu(c, state + (uint32_t)(2 * k), pc) != psx_lh(c, env + (uint32_t)(2 * k), pc)) { same = 0; break; }
+        }
+        if (same) goto disp_check;
+    }
+    c->cycles += 2;
+    psx_call(c, l->getter, pc);
+    c->cycles += 6;
+    psx_sb(c, env + 18u, c->r[2], pc);
+    if ((c->r[2] & 0xFFu) == 1) {
+        c->cycles += 1;
+        mode |= 0x0008u;
+    }
+    c->cycles += 8;
+    if (psx_lbu(c, env + 17u, pc) != 0) {
+        c->cycles += 1;
+        mode |= 0x0010u;
+    }
+    c->cycles += 8;
+    if (psx_lbu(c, env + 16u, pc) != 0) {
+        c->cycles += 1;
+        mode |= 0x0020u;
+    }
+    c->cycles += 9;
+    if (psx_lbu(c, base + 1u, pc) != 0) {
+        c->cycles += 1;
+        mode |= 0x0080u;
+    }
+    c->cycles += 9;
+    {
+        int32_t w = psx_lh(c, env + 4u, pc);
+        if (!(w < 281)) {
+            c->cycles += 2;
+            if (w < 353) {
+                c->cycles += 2;
+                mode |= 0x0001u;
+            } else {
+                c->cycles += 2;
+                if (w < 401) {
+                    c->cycles += 2;
+                    mode |= 0x0040u;
+                } else {
+                    c->cycles += 2;
+                    if (w < 561) {
+                        c->cycles += 2;
+                        mode |= 0x0002u;
+                    } else {
+                        c->cycles += 1;
+                        mode |= 0x0003u;
+                    }
+                }
+            }
+        }
+    }
+    c->cycles += 12;
+    {
+        int32_t h = psx_lh(c, env + 6u, pc);
+        int big;
+        if (psx_lbu(c, env + 18u, pc) != 0) {
+            big = !(h < 289);
+        } else {
+            c->cycles += 1;
+            big = !(h < 257);
+        }
+        c->cycles += 2;
+        if (big) {
+            c->cycles += 1;
+            mode |= 0x0024u;
+        }
+    }
+    c->cycles += 15;
+    {
+        uint32_t table = psx_lw(c, l->table_word, pc);
+        c->r[4] = mode;
+        psx_call(c, psx_lw(c, table + 16u, pc), pc);
+    }
+    c->cycles += 3;
+    psx_sb(c, env + 18u, 8, pc);
+disp_check:
+    {
+    int same = 1;
+    c->cycles += 16;
+    if ((int16_t)psx_lhu(c, base + 114u, pc) != psx_lh(c, env + 8u, pc)) same = 0;
+    for (int k = 1; same && k < 4; k++) {
+        c->cycles += 14;
+        if ((int16_t)psx_lhu(c, base + 114u + (uint32_t)(2 * k), pc) != psx_lh(c, env + 8u + (uint32_t)(2 * k), pc)) same = 0;
+    }
+    if (same) {
+        c->cycles += 8;
+        if (psx_lbu(c, env + 18u, pc) == 8) goto store;
+    }
+    }
+    c->cycles += 2;
+    psx_call(c, l->getter, pc);
+    c->cycles += 10;
+    psx_sb(c, env + 18u, c->r[2], pc);
+    {
+    int32_t top = psx_lh(c, env + 10u, pc);
+    top += ((c->r[2] & 0xFFu) != 0) ? 19 : 0;
+    if ((c->r[2] & 0xFFu) == 0) {
+        c->cycles += 1;
+        top = psx_lh(c, env + 10u, pc) + 16;
+    }
+    c->cycles += 8;
+    int32_t dh = psx_lh(c, env + 14u, pc);
+    int32_t bottom = top + dh;
+    if (dh == 0) {
+        c->cycles += 1;
+        bottom = top + 240;
+    }
+    c->cycles += 9;
+    int32_t w = psx_lh(c, env + 4u, pc);
+    uint32_t cls;
+    if (w < 281) {
+        cls = 0;
+    } else if (w < 353) {
+        c->cycles += 3;
+        cls = 1;
+    } else if (w < 401) {
+        c->cycles += 6;
+        cls = 2;
+    } else if (w < 561) {
+        c->cycles += 9;
+        cls = 3;
+    } else {
+        c->cycles += 9;
+        cls = 4;
+    }
+    if (cls == 3) c->cycles += 1;
+    c->cycles += 55;
+    int32_t dx = psx_lh(c, env + 8u, pc);
+    uint32_t cent = psx_lbu(c, base + 250u + cls, pc);
+    uint32_t idx = (psx_lbu(c, env + 18u, pc) * 5u + cls) * 4u;
+    uint32_t lo16 = psx_lhu(c, base + 226u + idx, pc);
+    uint32_t hi16 = psx_lhu(c, base + 228u + idx, pc);
+    int32_t dw = psx_lh(c, env + 12u, pc);
+    int32_t left = (int32_t)(lo16 + (uint32_t)(dx * (int32_t)cent));
+    int32_t spread = (int32_t)(hi16 - lo16);
+    if (dw != 0) {
+        c->cycles += 11;
+        spread = (int32_t)((hi16 - lo16) * (uint32_t)dw) >> 8;
+    }
+    c->cycles += 9;
+    int32_t right = left + spread;
+    if (psx_lbu(c, env + 18u, pc) == 0) {
+        /* NTSC clamps. */
+        c->cycles += 3;
+        int32_t a1;
+        if (left < 500) {
+            a1 = 500;
+        } else {
+            c->cycles += 3;
+            if (left < 3251) {
+                c->cycles += 1;
+                a1 = left;
+            } else {
+                a1 = 3250;
+            }
+        }
+        c->cycles += 13;
+        left = a1;
+        a1 = left + (int32_t)(cent * 4u);
+        if (!(right < a1)) {
+            c->cycles += 3;
+            if (right < 3291) {
+                c->cycles += 1;
+                a1 = right;
+            } else {
+                a1 = 3290;
+            }
+            c->cycles += 1;
+        }
+        right = a1;
+        c->cycles += 2;
+        if (top < 16) {
+            c->cycles += 1;
+            a1 = 16;
+        } else {
+            c->cycles += 3;
+            if (top < 258) {
+                c->cycles += 2;
+                a1 = top;
+            } else {
+                a1 = 257;
+            }
+        }
+        top = a1;
+        c->cycles += 5;
+        if (!(bottom < top + 2)) {
+            c->cycles += 1;
+            a1 = 258;
+            c->cycles += 2;
+            if (bottom < 259) {
+                c->cycles += 1;
+                a1 = bottom;
+            }
+            bottom = a1;
+        }
+    } else {
+        /* PAL clamps. */
+        c->cycles += 2;
+        int32_t a1;
+        if (left >= 540) {
+            a1 = 540;
+            c->cycles += 3;
+            if (left < 3221) {
+                c->cycles += 1;
+                a1 = left;
+            } else {
+                a1 = 3220;
+            }
+        } else {
+            a1 = 540;
+        }
+        c->cycles += 13;
+        left = a1;
+        a1 = left + (int32_t)(cent * 4u);
+        if (!(right < a1)) {
+            c->cycles += 3;
+            if (right < 3261) {
+                c->cycles += 1;
+                a1 = right;
+            } else {
+                a1 = 3260;
+            }
+            c->cycles += 1;
+        }
+        right = a1;
+        c->cycles += 2;
+        if (top < 19) {
+            c->cycles += 1;
+            a1 = 19;
+        } else {
+            c->cycles += 3;
+            if (top < 304) {
+                c->cycles += 2;
+                a1 = top;
+            } else {
+                a1 = 303;
+            }
+        }
+        top = a1;
+        c->cycles += 5;
+        if (!(bottom < top + 2)) {
+            c->cycles += 2;
+            a1 = 305;
+            c->cycles += 2;
+            if (bottom < 306) {
+                c->cycles += 1;
+                a1 = bottom;
+            }
+            bottom = a1;
+        }
+    }
+    c->cycles += 20;
+    {
+        uint32_t table = psx_lw(c, l->table_word, pc);
+        c->r[4] = 0x06000000u | ((uint32_t)left & 0xFFFu) | (((uint32_t)right & 0xFFFu) << 12);
+        psx_call(c, psx_lw(c, table + 16u, pc), pc);
+    }
+    c->cycles += 19;
+    {
+        uint32_t table = psx_lw(c, l->table_word, pc);
+        c->r[4] = 0x07000000u | ((uint32_t)top & 0x3FFu) | (((uint32_t)bottom & 0x3FFu) << 10);
+        psx_call(c, psx_lw(c, table + 16u, pc), pc);
+    }
+    }
+store:
+    c->cycles += 5;
+    c->r[4] = state;
+    c->r[5] = env;
+    c->r[6] = 20;
+    psx_call(c, l->copy, pc);
+    c->cycles += 23;
+    c->r[2] = env;
+    c->r[31] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
 /* The debug-level setter: store a0's low byte at the layout's debug
  * base; when it is nonzero, report the state (the layout's string with
  * the bytes at base, base-2 and base+1) through the layout's print

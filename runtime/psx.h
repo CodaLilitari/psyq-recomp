@@ -903,6 +903,24 @@ typedef struct psx_libgpu_print_layout {
  * count, or -1 when the stream is missing or full. */
 void psx_libgpu_font_print(psx_cpu *c, uint32_t pc, const psx_libgpu_print_layout *layout);
 
+/* The addresses the draw-environment setter needs: the debug level
+ * byte (the cached environment is 106 bytes past it), the print
+ * pointer word and name, the queue-table word, the flag getter, and
+ * the copy entry. */
+typedef struct psx_libgpu_draw_env_layout {
+    uint32_t debug_base;
+    uint32_t print_word;
+    uint32_t str_name;
+    uint32_t table_word;
+    uint32_t getter;
+    uint32_t copy;
+} psx_libgpu_draw_env_layout;
+
+/* The draw-environment setter: the 0x05 command always; the mode
+ * word and the 0x06/0x07 window only when they differ from the
+ * cached copy; then the copy. Answers a0. */
+void psx_libgpu_set_draw_env(psx_cpu *c, uint32_t pc, const psx_libgpu_draw_env_layout *layout);
+
 /* The print-then-+8 dispatch: optional level-2 print, then the +8
  * worker with (the table's +24 word, a0, 0, 0). */
 void psx_libgpu_print_dispatch8(psx_cpu *c, uint32_t pc, const psx_libgpu_dispatch_layout *layout);

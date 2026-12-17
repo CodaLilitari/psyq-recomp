@@ -3375,6 +3375,84 @@ class Runtime(unittest.TestCase):
         self.assertEqual(uword(0x124), 5)
         self.assertEqual(bytes(ram[0x128:0x128 + 6]), b"n=123\x00")
 
+    def test_native_libgpu_set_draw_env(self):
+        """The draw-environment setter always sends the 0x05 clip
+        command; on a fresh cache it also sends the mode word and the
+        clamped 0x06/0x07 window and caches the 20 bytes; with the
+        display rect already cached but the mode byte not 8 it
+        resends only the window; once the getter answers 8 the mode
+        is resent and the window skipped; with everything cached only
+        the 0x05 goes out."""
+        a = Asm(BASE)
+        a.label("workerstub")
+        a.li(T9, DATA); a.lw(T3, 0x50, T9); a.nop()
+        a.sw(A0, 0, T3); a.addiu(T3, T3, 4); a.sw(T3, 0x50, T9)
+        a.jr(RA); a.nop()
+        a.label("getterstub")
+        a.li(T9, DATA); a.lw(V0, 0x54, T9); a.jr(RA); a.nop()
+        a.label("copystub")
+        a.li(T9, DATA); a.sw(A0, 0x58, T9); a.sw(A1, 0x5C, T9); a.sw(A2, 0x60, T9)
+        a.addiu(T0, ZERO, 0)
+        a.label("cpyloop"); a.lbu(T1, 0, A1); a.addiu(A1, A1, 1)
+        a.sb(T1, 0, A0); a.addiu(A0, A0, 1)
+        a.addiu(T0, T0, 1); a.bne(T0, A2, "cpyloop"); a.nop()
+        a.jr(RA); a.nop()
+        a.label("printstub"); a.jr(RA); a.nop()
+        a.label("drawenv"); a.jr(RA); a.nop()                # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, DATA); a.sw(T1, 0x50, S0)
+        a.li(T1, a.labels["getterstub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, a.labels["copystub"]); a.sw(T1, 0x25C, S0)
+        a.li(T1, a.labels["printstub"]); a.sw(T1, 0x290, S0)
+        a.li(T1, DATA + 0x2A0); a.sw(T1, 0x240, S0)
+        a.li(T1, a.labels["workerstub"]); a.sw(T1, 0x2A0 + 16, S0)
+        a.sb(ZERO, 0x282, S0)
+        a.li(T1, 8); a.sb(T1, 0x37D, S0)                     # centring byte, class 1
+        a.li(T1, 600); a.sh(T1, 0x368, S0)
+        a.li(T1, 3200); a.sh(T1, 0x36A, S0)
+        e = 0x400
+        for off, v in ((0, 10), (2, 20), (4, 320), (6, 240), (8, 0), (10, 0),
+                       (12, 320), (14, 240)):
+            a.li(T1, v); a.sh(T1, e + off, S0)
+        a.sw(ZERO, 0x54, S0)                                 # getter answers 0
+        a.li(A0, DATA + e)
+        a.jal("drawenv"); a.nop(); a.sw(V0, 0x100, S0)
+        a.lw(T1, 0x50, S0); a.nop(); a.sw(T1, 0x104, S0)
+        a.li(T1, DATA + e)
+        a.addiu(A0, T1, 0)
+        a.jal("drawenv"); a.nop()
+        a.lw(T1, 0x50, S0); a.nop(); a.sw(T1, 0x108, S0)
+        a.li(T1, 8); a.sw(T1, 0x54, S0); a.sb(T1, e + 18, S0)
+        a.li(A0, DATA + e)
+        a.jal("drawenv"); a.nop()
+        a.lw(T1, 0x50, S0); a.nop(); a.sw(T1, 0x10C, S0)
+        a.li(A0, DATA + e)
+        a.jal("drawenv"); a.nop()
+        a.lw(T1, 0x50, S0); a.nop(); a.sw(T1, 0x110, S0)
+        for i in range(10):
+            a.lw(T1, 4 * i, S0); a.nop(); a.sw(T1, 0x114 + 4 * i, S0)
+        for i, src in enumerate((0x58, 0x5C, 0x60)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x13C + 4 * i, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpudrawenv",
+            overrides={"drawenv": "harness_gpu_set_draw_env"},
+            roots=["workerstub", "getterstub", "copystub", "printstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        env = DATA + 0x400
+        self.assertEqual(uword(0x100), env)
+        self.assertEqual(tuple((uword(0x104 + 4 * i) - DATA) // 4 for i in range(4)),
+                         (4, 7, 9, 10))
+        self.assertEqual(tuple(uword(0x114 + 4 * i) for i in range(10)),
+                         (0x0500500A, 0x08000001, 0x06CDA258, 0x07040010,
+                          0x0500500A, 0x06CDA258, 0x07040010,
+                          0x0500500A, 0x08000001, 0x0500500A))
+        self.assertEqual(tuple(uword(0x13C + 4 * i) for i in range(3)),
+                         (DATA + 0x282 + 106, env, 20))
+
     def test_native_libgpu_display(self):
         """The byte fill and the display setter: the fill writes the byte
         count times (and nothing at count zero, answering -1 either way);
