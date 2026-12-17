@@ -889,6 +889,35 @@ typedef struct psx_libgpu_store_layout {
     uint32_t copy;
 } psx_libgpu_store_layout;
 
+/* The linked store: the state store's two-argument sibling; a0's low
+ * 24 bits are merged into the word at a1+28 and a1 is what is stored. */
+void psx_libgpu_store_linked(psx_cpu *c, uint32_t pc, const psx_libgpu_store_layout *layout);
+
+/* The addresses the graphics reset needs: the state base (the debug
+ * level is two bytes in), the print pointer word and name for the
+ * light path, the queue-table word, the byte fill, the register entry
+ * with its string and argument, the second reset entry, the install
+ * entry, the mode entry, and the two dimension tables. */
+typedef struct psx_libgpu_reset_layout {
+    uint32_t state_base;
+    uint32_t print_word;
+    uint32_t str_name;
+    uint32_t table_word;
+    uint32_t fill;
+    uint32_t reg;
+    uint32_t str_reg;
+    uint32_t reg_arg;
+    uint32_t reset2;
+    uint32_t install;
+    uint32_t getmode;
+    uint32_t wtab;
+    uint32_t htab;
+} psx_libgpu_reset_layout;
+
+/* The graphics reset: full state initialisation for modes 0, 3, 5
+ * (answering the mode byte), the +52 worker for the rest. */
+void psx_libgpu_reset_graph(psx_cpu *c, uint32_t pc, const psx_libgpu_reset_layout *layout);
+
 /* The state store: optional level-2 print, the set-up entry, the
  * tag-bit write at a0+28, the +8 worker, and the 92-byte state copy.
  * Answers a0. */

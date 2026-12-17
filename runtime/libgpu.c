@@ -643,6 +643,138 @@ void psx_libgpu_store_state(psx_cpu *c, uint32_t pc, const psx_libgpu_store_layo
     c->r[29] += 32u;
 }
 
+/* The linked store: the state store's two-argument sibling. At debug
+ * level 2 and up print the layout's name with (a0, a1); run the set-up
+ * entry with (a1+28, a1); merge a0's low 24 bits into the word at
+ * a1+28 (keeping its top byte); run the +8 worker with (its +24 word,
+ * a1+28, 64, 0); then copy a1's 92 bytes to the layout's state.
+ * Answers as the copy does. */
+void psx_libgpu_store_linked(psx_cpu *c, uint32_t pc, const psx_libgpu_store_layout *l) {
+    uint32_t link = c->r[4], at = c->r[5];
+    c->cycles += 23;
+    c->r[29] -= 40u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    psx_sw(c, sp + 28u, c->r[19], pc);
+    psx_sw(c, sp + 32u, c->r[31], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    if (psx_lbu(c, l->debug_base, pc) >= 2) {
+        c->cycles += 12;
+        c->r[4] = l->str_name;
+        c->r[5] = link;
+        c->r[6] = at;
+        psx_call(c, psx_lw(c, l->print_word, pc), pc);
+    }
+    c->cycles += 4;
+    c->r[4] = at + 28u;
+    c->r[5] = at;
+    psx_call(c, l->setup, pc);
+    c->cycles += 34;
+    psx_sw(c, at + 28u, (psx_lw(c, at + 28u, pc) & 0xFF000000u) | (link & 0x00FFFFFFu), pc);
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    c->r[4] = psx_lw(c, table + 24u, pc);
+    uint32_t worker = psx_lw(c, table + 8u, pc);
+    c->r[5] = at + 28u;
+    c->r[6] = 64;
+    c->r[7] = 0;
+    psx_call(c, worker, pc);
+    c->cycles += 4;
+    c->r[4] = l->debug_base + 14u;
+    c->r[5] = at;
+    c->r[6] = 92;
+    psx_call(c, l->copy, pc);
+    c->cycles += 27;
+    c->r[31] = psx_lw(c, sp + 32u, pc);
+    c->r[19] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 40u;
+}
+
+/* The graphics reset, keyed on a0's low three bits. Modes 0 and 3
+ * first run the layout's register entry with (its string, its
+ * argument, the state base); modes 0, 3 and 5 then initialise: zero
+ * 128 state bytes through the fill, run the second reset entry, run
+ * the install entry with the queue table's low 24 bits, ask the mode
+ * entry (with the original a0) for the mode byte, store it with a 1
+ * after it, look the two dimension halfwords up in the layout's
+ * tables by the mode, and fill the rest of the state with 0xFF (92
+ * bytes at +16, 20 at +108); they answer the mode byte. The other
+ * modes print at debug level 2 and up and run the table's +52 worker
+ * with 1, answering as it does. */
+void psx_libgpu_reset_graph(psx_cpu *c, uint32_t pc, const psx_libgpu_reset_layout *l) {
+    uint32_t arg = c->r[4];
+    uint32_t mode = arg & 7u;
+    c->cycles += 11;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    if (mode == 3 || mode == 0 || mode == 5) {
+        if (mode != 3) c->cycles += 5;
+        if (mode == 3 || mode == 0) {
+            c->cycles += 7;
+            c->r[4] = l->str_reg;
+            c->r[5] = l->reg_arg;
+            c->r[6] = l->state_base;
+            psx_call(c, l->reg, pc);
+        }
+        c->cycles += 6;
+        c->r[4] = l->state_base;
+        c->r[5] = 0;
+        c->r[6] = 128;
+        psx_call(c, l->fill, pc);
+        c->cycles += 2;
+        psx_call(c, l->reset2, pc);
+        c->cycles += 10;
+        c->r[4] = psx_lw(c, l->table_word, pc) & 0x00FFFFFFu;
+        psx_call(c, l->install, pc);
+        c->cycles += 2;
+        c->r[4] = arg;
+        psx_call(c, l->getmode, pc);
+        c->cycles += 39;
+        psx_sb(c, l->state_base, c->r[2], pc);
+        uint32_t video = psx_lbu(c, l->state_base, pc);
+        psx_sb(c, l->state_base + 1u, 1, pc);
+        uint32_t half1 = psx_lhu(c, l->wtab + video * 4u, pc);
+        video = psx_lbu(c, l->state_base, pc);
+        psx_sh(c, l->state_base + 4u, half1, pc);
+        uint32_t half2 = psx_lhu(c, l->htab + video * 4u, pc);
+        psx_sh(c, l->state_base + 6u, half2, pc);
+        c->r[4] = l->state_base + 16u;
+        c->r[5] = 0xFFFFFFFFu;
+        c->r[6] = 92;
+        psx_call(c, l->fill, pc);
+        c->cycles += 4;
+        c->r[4] = l->state_base + 108u;
+        c->r[5] = 0xFFFFFFFFu;
+        c->r[6] = 20;
+        psx_call(c, l->fill, pc);
+        c->cycles += 7;
+        c->r[2] = psx_lbu(c, l->state_base, pc);
+    } else {
+        c->cycles += 17;
+        if (psx_lbu(c, l->state_base + 2u, pc) >= 2) {
+            c->cycles += 11;
+            c->r[4] = l->str_name;
+            c->r[5] = arg;
+            psx_call(c, psx_lw(c, l->print_word, pc), pc);
+        }
+        c->cycles += 15;
+        uint32_t table = psx_lw(c, l->table_word, pc);
+        c->r[4] = 1;
+        psx_call(c, psx_lw(c, table + 52u, pc), pc);
+    }
+    c->cycles += 17;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
 /* The debug-level setter: store a0's low byte at the layout's debug
  * base; when it is nonzero, report the state (the layout's string with
  * the bytes at base, base-2 and base+1) through the layout's print

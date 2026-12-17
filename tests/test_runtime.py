@@ -3022,6 +3022,145 @@ class Runtime(unittest.TestCase):
                           64, 0, DATA + 0x282 + 14, at3, 92))
         self.assertEqual(uword(0x16C), 0x12FFFFFF)
 
+    def test_native_libgpu_store_linked(self):
+        """The linked store prints with (a0, a1), sets up (a1+28, a1),
+        merges a0's low 24 bits under the top byte already at a1+28,
+        runs the +8 worker, and copies a1's 92 bytes to the state,
+        answering as the copy does."""
+        a = Asm(BASE)
+        a.label("printstub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9); a.sw(A1, 0x04, T9); a.sw(A2, 0x08, T9)
+        a.jr(RA); a.nop()
+        a.label("setupstub")
+        a.li(T9, DATA); a.sw(A0, 0x0C, T9); a.sw(A1, 0x10, T9)
+        a.li(T2, 0xAB000000); a.sw(T2, 0, A0); a.jr(RA); a.nop()
+        a.label("workerstub")
+        a.li(T9, DATA); a.sw(A0, 0x14, T9); a.sw(A1, 0x18, T9)
+        a.sw(A2, 0x1C, T9); a.sw(A3, 0x20, T9)
+        a.addiu(V0, ZERO, 6); a.jr(RA); a.nop()
+        a.label("copystub")
+        a.li(T9, DATA); a.sw(A0, 0x24, T9); a.sw(A1, 0x28, T9); a.sw(A2, 0x2C, T9)
+        a.addiu(V0, ZERO, 77); a.jr(RA); a.nop()
+        a.label("slink"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["printstub"]); a.sw(T1, 0x290, S0)
+        a.li(T1, a.labels["setupstub"]); a.sw(T1, 0x274, S0)
+        a.li(T1, a.labels["copystub"]); a.sw(T1, 0x270, S0)
+        a.li(T1, DATA + 0x2A0); a.sw(T1, 0x240, S0)
+        a.li(T1, a.labels["workerstub"]); a.sw(T1, 0x2A0 + 8, S0)
+        a.li(T1, 0x44556677); a.sw(T1, 0x2A0 + 24, S0)
+        a.li(T1, 2); a.sb(T1, 0x282, S0)
+        a.li(A0, 0xFF123456); a.li(A1, DATA + 0x80)
+        a.jal("slink"); a.nop(); a.sw(V0, 0x100, S0)
+        for i, src in enumerate((0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18,
+                                 0x1C, 0x20, 0x24, 0x28, 0x2C)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x104 + 4 * i, S0)
+        a.lw(T1, 0x80 + 28, S0); a.nop(); a.sw(T1, 0x134, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpustorelinked",
+            overrides={"slink": "harness_gpu_store_linked"},
+            roots=["printstub", "setupstub", "workerstub", "copystub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        at = DATA + 0x80
+        self.assertEqual(uword(0x100), 77)
+        self.assertEqual(tuple(uword(0x104 + 4 * i) for i in range(12)),
+                         (DATA + 0x2EC, 0xFF123456, at, at + 28, at,
+                          0x44556677, at + 28, 64, 0, DATA + 0x282 + 14, at, 92))
+        self.assertEqual(uword(0x134), 0xAB123456)
+
+    def test_native_libgpu_reset_graph(self):
+        """The graphics reset: mode 3 registers, then initialises
+        (fill 128 zero, second reset, install with the table's low 24
+        bits, the mode byte stored with a 1 and the two table
+        halfwords, 0xFF fills at +16 and +108) and answers the mode
+        byte; mode 5 initialises without registering; mode 1 only
+        prints and runs the +52 worker with 1."""
+        a = Asm(BASE)
+        a.label("fillstub")
+        a.li(T9, DATA); a.lw(T3, 0x78, T9); a.nop()
+        a.sw(A0, 0, T3); a.sw(A1, 4, T3); a.sw(A2, 8, T3)
+        a.addiu(T3, T3, 12); a.sw(T3, 0x78, T9)
+        a.lw(T2, 0x6C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x6C, T9)
+        a.jr(RA); a.nop()
+        a.label("regstub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9); a.sw(A1, 0x04, T9); a.sw(A2, 0x08, T9)
+        a.lw(T2, 0x70, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x70, T9)
+        a.jr(RA); a.nop()
+        a.label("reset2stub")
+        a.li(T9, DATA)
+        a.lw(T2, 0x74, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x74, T9)
+        a.jr(RA); a.nop()
+        a.label("installstub")
+        a.li(T9, DATA); a.sw(A0, 0x0C, T9); a.jr(RA); a.nop()
+        a.label("getmodestub")
+        a.li(T9, DATA); a.sw(A0, 0x10, T9); a.lw(V0, 0x64, T9); a.jr(RA); a.nop()
+        a.label("printstub")
+        a.li(T9, DATA); a.sw(A0, 0x14, T9); a.sw(A1, 0x18, T9); a.jr(RA); a.nop()
+        a.label("w52")
+        a.li(T9, DATA); a.sw(A0, 0x1C, T9); a.addiu(V0, ZERO, 4); a.jr(RA); a.nop()
+        a.label("resetg"); a.jr(RA); a.nop()                 # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["fillstub"]); a.sw(T1, 0x268, S0)
+        a.li(T1, a.labels["regstub"]); a.sw(T1, 0x278, S0)
+        a.li(T1, a.labels["reset2stub"]); a.sw(T1, 0x27C, S0)
+        a.li(T1, a.labels["installstub"]); a.sw(T1, 0x250, S0)
+        a.li(T1, a.labels["getmodestub"]); a.sw(T1, 0x254, S0)
+        a.li(T1, a.labels["printstub"]); a.sw(T1, 0x290, S0)
+        a.li(T1, DATA + 0x2A0); a.sw(T1, 0x240, S0)
+        a.li(T1, a.labels["w52"]); a.sw(T1, 0x2A0 + 52, S0)
+        a.li(T1, DATA + 0x40); a.sw(T1, 0x78, S0)            # fill record pointer
+        a.li(T1, 640); a.sh(T1, 0x310 + 8, S0)
+        a.li(T1, 480); a.sh(T1, 0x330 + 8, S0)
+        a.addiu(T1, ZERO, 2); a.sw(T1, 0x64, S0)             # getmode answer
+        a.li(T1, 2); a.sb(T1, 0x282, S0)
+        a.addiu(A0, ZERO, 3)
+        a.jal("resetg"); a.nop(); a.sw(V0, 0x100, S0)
+        for i, src in enumerate((0x00, 0x04, 0x08, 0x0C, 0x10, 0x6C, 0x70, 0x74)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x104 + 4 * i, S0)
+        for i, src in enumerate((0x40, 0x44, 0x48, 0x4C, 0x50, 0x54)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x124 + 4 * i, S0)
+        a.lw(T1, 0x280, S0); a.nop(); a.sw(T1, 0x13C, S0)
+        a.lw(T1, 0x284, S0); a.nop(); a.sw(T1, 0x140, S0)
+        a.addiu(A0, ZERO, 1)
+        a.jal("resetg"); a.nop(); a.sw(V0, 0x144, S0)
+        for i, src in enumerate((0x14, 0x18, 0x1C, 0x6C, 0x70)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x148 + 4 * i, S0)
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x64, S0)
+        a.li(T1, DATA + 0x40); a.sw(T1, 0x78, S0)
+        a.li(T1, 320); a.sh(T1, 0x310 + 4, S0)
+        a.li(T1, 240); a.sh(T1, 0x330 + 4, S0)
+        a.addiu(A0, ZERO, 5)
+        a.jal("resetg"); a.nop(); a.sw(V0, 0x15C, S0)
+        a.lw(T1, 0x70, S0); a.nop(); a.sw(T1, 0x160, S0)
+        a.lw(T1, 0x284, S0); a.nop(); a.sw(T1, 0x164, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpuresetgraph",
+            overrides={"resetg": "harness_gpu_reset_graph"},
+            roots=["fillstub", "regstub", "reset2stub", "installstub",
+                   "getmodestub", "printstub", "w52"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        state = DATA + 0x280
+        self.assertEqual(uword(0x100), 2)
+        self.assertEqual(tuple(uword(0x104 + 4 * i) for i in range(8)),
+                         (DATA + 0x304, DATA + 0x248, state,
+                          (DATA + 0x2A0) & 0xFFFFFF, 3, 3, 1, 1))
+        self.assertEqual(tuple(uword(0x124 + 4 * i) for i in range(6)),
+                         (state, 0, 128, state + 16, 0xFFFFFFFF, 92))
+        self.assertEqual((uword(0x13C), uword(0x140)), (0x20102, 640 | (480 << 16)))
+        self.assertEqual(uword(0x144), 4)
+        self.assertEqual(tuple(uword(0x148 + 4 * i) for i in range(5)),
+                         (DATA + 0x300, 1, 1, 3, 1))
+        self.assertEqual((uword(0x15C), uword(0x160), uword(0x164)),
+                         (1, 1, 320 | (240 << 16)))
+
     def test_native_libgpu_display(self):
         """The byte fill and the display setter: the fill writes the byte
         count times (and nothing at count zero, answering -1 either way);

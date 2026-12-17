@@ -385,6 +385,33 @@ void harness_gpu_set_state_word(psx_cpu *c) {
     static const psx_libgpu_debug_layout l = {0x80100282u, 0x80100290u, 0x801002DCu};
     psx_libgpu_set_state_word(c, 0, &l);
 }
+void harness_gpu_store_linked(psx_cpu *c) {
+    psx_libgpu_store_layout l;
+    l.debug_base = 0x80100282u;
+    l.print_word = 0x80100290u;
+    l.str_name = 0x801002ECu;
+    l.table_word = 0x80100240u;
+    l.setup = psx_lw(c, 0x80100274u, 0);
+    l.copy = psx_lw(c, 0x80100270u, 0);
+    psx_libgpu_store_linked(c, 0, &l);
+}
+void harness_gpu_reset_graph(psx_cpu *c) {
+    psx_libgpu_reset_layout l;
+    l.state_base = 0x80100280u;
+    l.print_word = 0x80100290u;
+    l.str_name = 0x80100300u;
+    l.table_word = 0x80100240u;
+    l.fill = psx_lw(c, 0x80100268u, 0);
+    l.reg = psx_lw(c, 0x80100278u, 0);
+    l.str_reg = 0x80100304u;
+    l.reg_arg = 0x80100248u;
+    l.reset2 = psx_lw(c, 0x8010027Cu, 0);
+    l.install = psx_lw(c, 0x80100250u, 0);
+    l.getmode = psx_lw(c, 0x80100254u, 0);
+    l.wtab = 0x80100310u;
+    l.htab = 0x80100330u;
+    psx_libgpu_reset_graph(c, 0, &l);
+}
 void harness_gpu_print_dispatch8(psx_cpu *c) {
     psx_libgpu_dispatch_layout l;
     l.debug_base = 0x80100282u;
