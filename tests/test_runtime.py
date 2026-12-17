@@ -9493,6 +9493,53 @@ class Runtime(unittest.TestCase):
         self.assertEqual(stop, 7, self.last_stderr)
         self.assertIn('LoadAndExecute("cdrom:\\TOP00.EXE;1", 801ffff0, 00000000)', self.last_stderr)
 
+    def test_libcd_direct_sync_cb_and_split_get_sector(self):
+        """CdControlF delivers CdSyncCallback(CdlComplete), and sequential CdGetSector calls advance the sector cursor."""
+        # Build a 1-sector Mode 2 Form 1 disc image at LBA 0 (MSF 00:02:00) with recognizable payload 0xCAFEBABE.
+        sec = bytearray(2352)
+        sec[12:16] = bytes([0x00, 0x02, 0x00, 0x02])           # MSF 00:02:00, mode 2
+        sec[24:28] = (0xCAFEBABE).to_bytes(4, "little")        # first payload word
+        with tempfile.TemporaryDirectory() as tmp:
+            disc = Path(tmp) / "test.bin"
+            disc.write_bytes(bytes(sec) * 2)
+            a = Asm(BASE)
+            for name in ("cd_init", "cd_sync_cb", "cd_ctrl_f", "cd_ready", "cd_get_sec"):
+                a.label(name); a.jr(RA); a.nop()
+            a.label("my_sync_cb")
+            a.li(T0, DATA); a.sw(A0, 0x100, T0); a.jr(RA); a.nop()
+            a.label("main")
+            a.addiu(SP, SP, -32); a.sw(RA, 28, SP); a.li(S0, DATA)
+            a.jal("cd_init"); a.nop()
+            a.la(A0, "my_sync_cb"); a.jal("cd_sync_cb"); a.nop()
+            # CdlSetmode(0x20 = CdlModeSize1 -> 2340 B starting at raw[12])
+            a.li(T0, 0x20); a.sb(T0, 0x10, S0)
+            a.li(A0, 0x0E); a.addiu(A1, S0, 0x10); a.jal("cd_ctrl_f"); a.nop()
+            # CdlSetloc(00:02:00) + CdlReadN
+            a.li(T0, 0x00000200); a.sw(T0, 0x14, S0)
+            a.li(A0, 0x02); a.addiu(A1, S0, 0x14); a.jal("cd_ctrl_f"); a.nop()
+            a.li(A0, 0x06); a.addu(A1, ZERO, ZERO); a.jal("cd_ctrl_f"); a.nop()
+            # Wait for sector ready, then split-read: 3 words (header) -> DATA+0x110, 4 words (payload) -> DATA+0x120
+            a.addu(A0, ZERO, ZERO); a.addu(A1, ZERO, ZERO); a.jal("cd_ready"); a.nop()
+            a.addiu(A0, S0, 0x110); a.li(A1, 3); a.jal("cd_get_sec"); a.nop()
+            a.addiu(A0, S0, 0x120); a.li(A1, 4); a.jal("cd_get_sec"); a.nop()
+            a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+            overrides = {
+                "cd_init": "harness_cd_direct_init",
+                "cd_sync_cb": "harness_cd_direct_sync_cb",
+                "cd_ctrl_f": "harness_cd_direct_control_f",
+                "cd_ready": "harness_cd_direct_ready",
+                "cd_get_sec": "harness_cd_direct_get_sector",
+            }
+            stop, _, ram = self.run_program(
+                a, "main", "cd-direct-sync-split", overrides=overrides, roots=["my_sync_cb"],
+                env={"HARNESS_DISC": str(disc), "HARNESS_DISABLE_DEVICE": "cdrom"},
+            )
+            self.assertEqual(stop, 5, self.last_stderr)
+            word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+            self.assertEqual(word(0x100), 2)            # CdlComplete delivered to CdSyncCallback
+            self.assertEqual(word(0x110), 0x02000200)   # raw[12..15]: MSF 00:02:00 + mode 2
+            self.assertEqual(word(0x120), 0xCAFEBABE)   # raw[24..27]: payload advanced past 12-byte header
+
 
 if __name__ == "__main__":
     unittest.main()

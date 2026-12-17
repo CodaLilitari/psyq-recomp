@@ -64,6 +64,7 @@ static int playing;               /* 1 during Red Book CD-DA playback */
 static unsigned cdda_report_tick;
 static int xa_muted;
 static uint8_t last_sector[2352];
+static unsigned sector_pos;
 static int sector_ready;
 static uint8_t last_result[8];
 static unsigned last_result_len;
@@ -123,6 +124,7 @@ void psx_libcd_direct_reset(void) {
     cdda_report_tick = 0;
     xa_muted = 0;
     memset(last_sector, 0, sizeof last_sector);
+    sector_pos = 0;
     sector_ready = 0;
     memset(last_result, 0, sizeof last_result);
     last_result[0] = STAT_MOTOR;
@@ -189,8 +191,8 @@ static void stream_ingest_sector(const uint8_t raw[2352]) {
 
 /* Pull one sector from the disc image: XA audio goes straight to the SPU; video/data goes
  * to the STR ring or last_sector (firing data_cb when registered). */
-static void dispatch_data_cb(psx_cpu *c, uint32_t pc, uint32_t intr_code, const uint8_t st[8]) {
-    if (!data_cb) return;
+static void dispatch_cd_cb(psx_cpu *c, uint32_t pc, uint32_t cb, uint32_t intr_code, const uint8_t st[8]) {
+    if (!cb) return;
     /* Preserve full guest register context across interrupt-like callback dispatch. */
     uint32_t saved_r[32];
     uint32_t saved_hi = c->hi, saved_lo = c->lo, saved_pc = c->pc;
@@ -200,7 +202,7 @@ static void dispatch_data_cb(psx_cpu *c, uint32_t pc, uint32_t intr_code, const 
     psx_guest_write(sp + 16u, st, 8u);
     c->r[4] = intr_code;
     c->r[5] = sp + 16u;
-    psx_call(c, data_cb, pc);
+    psx_call(c, cb, pc);
     memcpy(c->r, saved_r, sizeof saved_r);
     c->hi = saved_hi;
     c->lo = saved_lo;
@@ -224,10 +226,11 @@ static void step_sector(psx_cpu *c, uint32_t pc, int fire_cb) {
         return;
     }
     memcpy(last_sector, raw, sizeof last_sector);
+    sector_pos = 0;
     sector_ready = 1;
     if (fire_cb && data_cb) {
         uint8_t st[8] = {drive_status(), 0, 0, 0, 0, 0, 0, 0};
-        dispatch_data_cb(c, pc, 1u, st);   /* CdlDataReady */
+        dispatch_cd_cb(c, pc, data_cb, 1u, st);   /* CdlDataReady */
     }
 }
 
@@ -261,14 +264,14 @@ void psx_libcd_direct_event(psx_cpu *c, uint64_t when) {
             next_sector_at = UINT64_MAX;
             psx_schedule(PSX_EVENT_LIBCD, UINT64_MAX);
             uint8_t st[8] = {drive_status(), 0, 0, 0, 0, 0, 0, 0};
-            dispatch_data_cb(c, c->pc, 4u, st);   /* CdlDataEnd */
+            dispatch_cd_cb(c, c->pc, data_cb, 4u, st);   /* CdlDataEnd */
             return;
         }
         if ((cd_mode & 0x04u) && ((cdda_report_tick++ & 15u) == 0u) && psx_disc_track_count() > 1u) {
             uint32_t abs_sec = played_lba + 150u;
             uint8_t rep[8] = {drive_status(), to_bcd(tr_before), 1u,
                               to_bcd(abs_sec / 4500u), to_bcd((abs_sec / 75u) % 60u), to_bcd(abs_sec % 75u), 0u, 0u};
-            dispatch_data_cb(c, c->pc, 1u, rep);  /* CdlDataReady report */
+            dispatch_cd_cb(c, c->pc, data_cb, 1u, rep);  /* CdlDataReady report */
         }
         if (playing) {
             next_sector_at += 33868800u / 75u;
@@ -567,6 +570,11 @@ static void run_control(psx_cpu *c, uint32_t pc, int write_result) {
         last_result_len = 1u;
     }
     if (result) psx_guest_write(result, last_result, last_result_len);
+    if (sync_cb) {
+        uint8_t st[8] = {0};
+        memcpy(st, last_result, last_result_len <= 8u ? last_result_len : 8u);
+        dispatch_cd_cb(c, pc, sync_cb, 2u, st);   /* CdlComplete */
+    }
     c->r[2] = 1u;
 }
 
@@ -602,11 +610,13 @@ void psx_libcd_direct_get_sector(psx_cpu *c, uint32_t pc) {
     (void)pc;
     uint32_t madr = c->r[4];
     uint32_t words = c->r[5];
-    unsigned off = (cd_mode & 0x20u) ? 12u : 24u;
-    unsigned avail = 2352u - off;
+    unsigned base_off = (cd_mode & 0x20u) ? 12u : 24u;
+    unsigned off = base_off + sector_pos;
+    unsigned avail = off < 2352u ? 2352u - off : 0u;
     uint32_t bytes = words * 4u;
     if (bytes > avail) bytes = avail;
     if (madr && bytes) psx_guest_write(madr, last_sector + off, bytes);
+    sector_pos += bytes;
     sector_ready = 0;
     c->r[2] = 1u;
 }
