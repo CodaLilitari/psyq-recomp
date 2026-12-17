@@ -292,6 +292,23 @@ void psx_libetc_mask_set(psx_cpu *c, uint32_t pc, const psx_libetc_mask_layout *
 /* Clear a0's mask bits in the controlled word; answer 1. */
 void psx_libetc_mask_clear(psx_cpu *c, uint32_t pc, const psx_libetc_mask_layout *layout);
 
+/* Three-call sequences: three callees and the return address
+ * each is given, in the one-call wrappers' frame. The word and
+ * a0_value fields serve one shape each. */
+typedef struct psx_libetc_call3_layout {
+    uint32_t first, second, third;
+    uint32_t ret1, ret2, ret3;
+    uint32_t word;
+    uint32_t a0_value;
+} psx_libetc_call3_layout;
+
+/* Run the three; the second takes a0 = 0; answer 1. */
+void psx_libetc_call3_zero(psx_cpu *c, uint32_t pc, const psx_libetc_call3_layout *layout);
+/* Run the three; the second takes (a0_value, word); answer 1. */
+void psx_libetc_call3_args(psx_cpu *c, uint32_t pc, const psx_libetc_call3_layout *layout);
+/* Run the three with the arguments unchanged, then zero word. */
+void psx_libetc_call3_clear(psx_cpu *c, uint32_t pc, const psx_libetc_call3_layout *layout);
+
 /* libcd's position conversions: three BCD bytes (minutes, seconds, frames at 75 a second)
  * at a0 to a sector number in v0, counting the two-second pregap; and back, from a sector
  * in a0 to the bytes at a1, returning a1. Pure: no device, no library state. */
@@ -735,6 +752,44 @@ void psx_libcd_store_args3(psx_cpu *c, uint32_t pc, const psx_libcd_store3_layou
 /* Copy a2 words from a1 to a0. */
 void psx_libcd_copy_words(psx_cpu *c, uint32_t pc);
 
+/* A word holding the ring base for the entry clear. */
+typedef struct psx_libcd_entries_layout {
+    uint32_t base_word;
+} psx_libcd_entries_layout;
+
+/* Zero the first word of a1 32-byte ring entries starting at
+ * entry a0, off the base the layout's word holds. */
+void psx_libcd_clear_entries(psx_cpu *c, uint32_t pc, const psx_libcd_entries_layout *layout);
+
+/* Two callees and their return addresses, for the init chain. */
+typedef struct psx_libcd_chain_layout {
+    uint32_t first, second;
+    uint32_t ret1, ret2;
+} psx_libcd_chain_layout;
+
+/* Run the first callee; if it answers nonzero, answer 0; else
+ * run the second and answer whether its answer was under 1. */
+void psx_libcd_init_chain(psx_cpu *c, uint32_t pc, const psx_libcd_chain_layout *layout);
+
+/* The handler install's parts: a clear of count words at an
+ * address through clear_fn, a zero through ptr_word's address,
+ * then reg_fn(index, handler); the answer is a fixed word. */
+typedef struct psx_libcd_install_layout {
+    uint32_t clear_fn, clear_addr, clear_count, ret1;
+    uint32_t ptr_word, reg_fn, index, handler, ret2, answer;
+} psx_libcd_install_layout;
+
+void psx_libcd_install_handler(psx_cpu *c, uint32_t pc, const psx_libcd_install_layout *layout);
+
+/* The light init's parts: four words to zero, a first call with
+ * the arguments unchanged, then reg_fn(index, handler). */
+typedef struct psx_libcd_light_layout {
+    uint32_t words[4];
+    uint32_t first_fn, ret1, reg_fn, index, handler, ret2;
+} psx_libcd_light_layout;
+
+void psx_libcd_init_light(psx_cpu *c, uint32_t pc, const psx_libcd_light_layout *layout);
+
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {
     uint32_t state;              /* the streaming state words */
@@ -1148,6 +1203,11 @@ void psx_libgpu_set_prim_header_word(psx_cpu *c, uint32_t pc, uint32_t count, ui
 
 /* The draw-mode word (0xE1000000-based) from two flags and a2. */
 void psx_libgpu_draw_mode_word(psx_cpu *c, uint32_t pc);
+
+/* A draw-mode packet: count byte 1 at a0+3 and the mode word at
+ * a0+4 (0xE1000000, bit 9 when a2 is nonzero, bit 10 when a1
+ * is, and a3 under the 0x9FF mask). */
+void psx_libgpu_draw_mode_prim(psx_cpu *c, uint32_t pc);
 
 /* The offset word (0xE5000000-based) from a0 and a1. */
 void psx_libgpu_offset_word(psx_cpu *c, uint32_t pc);

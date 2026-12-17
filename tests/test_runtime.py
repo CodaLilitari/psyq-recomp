@@ -639,6 +639,125 @@ class Runtime(unittest.TestCase):
         self.assertEqual([word(0x1C0 + 4 * i) for i in range(3)], [0xA1, 0xB2, 0xC3])
         self.assertEqual((ram[0x1D3], ram[0x1D7], word(0x1E4)), (5, 0x48, 0x55555555))
 
+    def _record_stub(self, a, name, base, answer_off):
+        """A stub recording (a0, a1, ra, count) at base and
+        answering the word at answer_off."""
+        a.label(name)
+        a.li(T9, DATA); a.lw(T2, base + 12, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, base + 12, T9)
+        a.sw(A0, base, T9); a.sw(A1, base + 4, T9); a.sw(RA, base + 8, T9)
+        a.lw(V0, answer_off, T9); a.jr(RA); a.nop()
+
+    def test_native_call_chains(self):
+        """The three-call sequences, the two-stage init chain and
+        the draw-mode packet. Each stub records what it was
+        called with; the chain stops at a nonzero first answer."""
+        a = Asm(BASE)
+        self._record_stub(a, "sA", 0x80, 0x5C)
+        self._record_stub(a, "sB", 0x90, 0x60)
+        self._record_stub(a, "sC", 0xA0, 0x64)
+        a.label("c3zero"); a.jr(RA); a.nop()               # natives (tests/harness.c)
+        a.label("c3args"); a.jr(RA); a.nop()
+        a.label("c3clear"); a.jr(RA); a.nop()
+        a.label("chain"); a.jr(RA); a.nop()
+        a.label("modeprim"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        for i, name in enumerate(("sA", "sB", "sC")):
+            a.li(T1, a.labels[name]); a.sw(T1, 0x50 + 4 * i, S0)
+
+        def snapshot():
+            # v0, then (a0, ra, count) per stub, with a1 kept for B
+            nonlocal out
+            a.sw(V0, out, S0); out += 4
+            for base, offs in ((0x80, (0, 8, 12)), (0x90, (0, 4, 8, 12)), (0xA0, (0, 8, 12))):
+                for off in offs:
+                    a.lw(T1, base + off, S0); a.nop(); a.sw(T1, out, S0); out += 4
+
+        a.li(A0, 31); a.li(A1, 32); a.jal("c3zero"); a.nop(); snapshot()
+        a.li(A0, 41); a.li(A1, 42); a.jal("c3args"); a.nop(); snapshot()
+        a.li(T1, 6); a.sw(T1, 0x68, S0)
+        a.li(A0, 51); a.jal("c3clear"); a.nop(); snapshot()
+        a.li(T1, 5); a.sw(T1, 0x5C, S0)                     # first stage nonzero
+        a.jal("chain"); a.nop(); snapshot()
+        a.sw(ZERO, 0x5C, S0); a.sw(ZERO, 0x60, S0)          # both stages zero
+        a.jal("chain"); a.nop(); snapshot()
+        a.li(A0, DATA + 0x1E0); a.li(A1, 1); a.li(A2, 1); a.li(A3, 0xFFFF)
+        a.jal("modeprim"); a.nop()
+        a.li(A0, DATA + 0x1E8); a.li(A1, 0); a.li(A2, 0); a.li(A3, 0)
+        a.jal("modeprim"); a.nop()
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "chains",
+            overrides={"c3zero": "harness_etc_call3_zero",
+                       "c3args": "harness_etc_call3_args",
+                       "c3clear": "harness_etc_call3_clear",
+                       "chain": "harness_cd_init_chain",
+                       "modeprim": "harness_gpu_draw_mode_prim"},
+            roots=["sA", "sB", "sC"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        rows = [[word(0x100 + 44 * i + 4 * j) for j in range(11)] for i in range(5)]
+        # c3zero: B saw a0 = 0; counts 1 each
+        self.assertEqual(rows[0], [1, 31, 0xA1, 1, 0, 32, 0xA2, 1, 0, 0xA3, 1])
+        # c3args: B saw (1, 0x80100130); counts 2 each
+        self.assertEqual(rows[1], [1, 41, 0xA1, 2, 1, DATA + 0x130, 0xA2, 2, 1, 0xA3, 2])
+        # c3clear: args unchanged; counts 3 each; word zeroed
+        self.assertEqual(rows[2], [0, 51, 0xA1, 3, 51, DATA + 0x130, 0xA2, 3, 51, 0xA3, 3])
+        self.assertEqual(word(0x68), 0)
+        # chain with first nonzero: answer 0, B not called again
+        self.assertEqual((rows[3][0], rows[3][2], rows[3][3], rows[3][7]), (0, 0xB1, 4, 3))
+        # chain with both zero: answer 1, B called with ret2
+        self.assertEqual((rows[4][0], rows[4][6], rows[4][7]), (1, 0xB2, 4))
+        self.assertEqual((ram[0x1E3], word(0x1E4), word(0x1EC)), (1, 0xE1000FFF, 0xE1000000))
+
+    def test_native_install_light_entries(self):
+        """The handler install, the light init and the ring-entry
+        clear. The install clears through its clear stub, zeroes
+        through its pointer word and registers (3, handler); the
+        light init zeroes its four words and registers (2,
+        handler) after a pass-through call."""
+        a = Asm(BASE)
+        self._record_stub(a, "sA", 0x80, 0x5C)
+        self._record_stub(a, "sB", 0x90, 0x60)
+        a.label("install"); a.jr(RA); a.nop()              # natives (tests/harness.c)
+        a.label("light"); a.jr(RA); a.nop()
+        a.label("entries"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["sA"]); a.sw(T1, 0x50, S0)
+        a.li(T1, a.labels["sB"]); a.sw(T1, 0x54, S0)
+        a.li(T1, DATA + 0x158); a.sw(T1, 0x15C, S0)
+        a.li(T1, 7); a.sw(T1, 0x158, S0)
+        a.jal("install"); a.nop(); a.sw(V0, 0x100, S0)
+        for i in range(4):
+            a.li(T1, i + 1); a.sw(T1, 0x160 + 4 * i, S0)
+        a.li(T1, 0x77); a.sw(T1, 0x60, S0)                  # B's answer, the light init's own
+        a.li(A0, 21); a.li(A1, 22); a.jal("light"); a.nop(); a.sw(V0, 0x104, S0)
+        a.li(T1, DATA + 0x180); a.sw(T1, 0x140, S0)
+        for off in (0x180, 0x1A0, 0x1C0, 0x1E0):
+            a.li(T1, 9); a.sw(T1, off, S0)
+        a.li(A0, 1); a.li(A1, 2); a.jal("entries"); a.nop()
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "install",
+            overrides={"install": "harness_cd_install_handler",
+                       "light": "harness_cd_init_light",
+                       "entries": "harness_cd_clear_entries"},
+            roots=["sA", "sB"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        got = lambda base: [word(base + 4 * i) for i in range(4)]  # noqa: E731
+        # install: A cleared (DATA+0x150, 8), B registered (3, 0x1234), answer 0x5678
+        # light afterwards overwrote both records: A pass-through (21, 22), B (2, 0x1234)
+        self.assertEqual((word(0x100), word(0x104), word(0x158)), (0x5678, 0x77, 0))
+        self.assertEqual(got(0x80), [21, 22, 0xD1, 2])
+        self.assertEqual(got(0x90), [2, 0x1234, 0xD2, 2])
+        self.assertEqual([word(0x160 + 4 * i) for i in range(4)], [0, 0, 0, 0])
+        self.assertEqual([word(o) for o in (0x180, 0x1A0, 0x1C0, 0x1E0)], [9, 0, 0, 9])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

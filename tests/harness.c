@@ -220,6 +220,32 @@ void harness_etc_mask_clear(psx_cpu *c) {
     static const psx_libetc_mask_layout layout = {0x80100160u, 0x80100170u};
     psx_libetc_mask_clear(c, 0, &layout);
 }
+/* The three-call sequences take their callees from DATA+0x50/54/58. */
+static psx_libetc_call3_layout etc_call3_layout(psx_cpu *c) {
+    psx_libetc_call3_layout layout = {0};
+    layout.first = psx_lw(c, 0x80100050u, 0);
+    layout.second = psx_lw(c, 0x80100054u, 0);
+    layout.third = psx_lw(c, 0x80100058u, 0);
+    layout.ret1 = 0xA1u;
+    layout.ret2 = 0xA2u;
+    layout.ret3 = 0xA3u;
+    return layout;
+}
+void harness_etc_call3_zero(psx_cpu *c) {
+    psx_libetc_call3_layout layout = etc_call3_layout(c);
+    psx_libetc_call3_zero(c, 0, &layout);
+}
+void harness_etc_call3_args(psx_cpu *c) {
+    psx_libetc_call3_layout layout = etc_call3_layout(c);
+    layout.a0_value = 1u;
+    layout.word = 0x80100130u;
+    psx_libetc_call3_args(c, 0, &layout);
+}
+void harness_etc_call3_clear(psx_cpu *c) {
+    psx_libetc_call3_layout layout = etc_call3_layout(c);
+    layout.word = 0x80100068u;
+    psx_libetc_call3_clear(c, 0, &layout);
+}
 
 /* ---- the libcd test's conversions (tests/test_runtime.py) ---------------------------------------- */
 void harness_pos_to_int(psx_cpu *c) { psx_libcd_pos_to_int(c, 0); }
@@ -229,6 +255,46 @@ void harness_cd_store_args3(psx_cpu *c) {
     psx_libcd_store_args3(c, 0, &layout);
 }
 void harness_cd_copy_words(psx_cpu *c) { psx_libcd_copy_words(c, 0); }
+void harness_cd_clear_entries(psx_cpu *c) {
+    static const psx_libcd_entries_layout layout = {0x80100140u};
+    psx_libcd_clear_entries(c, 0, &layout);
+}
+void harness_cd_init_chain(psx_cpu *c) {
+    psx_libcd_chain_layout layout;
+    layout.first = psx_lw(c, 0x80100050u, 0);
+    layout.second = psx_lw(c, 0x80100054u, 0);
+    layout.ret1 = 0xB1u;
+    layout.ret2 = 0xB2u;
+    psx_libcd_init_chain(c, 0, &layout);
+}
+void harness_cd_install_handler(psx_cpu *c) {
+    psx_libcd_install_layout layout;
+    layout.clear_fn = psx_lw(c, 0x80100050u, 0);
+    layout.clear_addr = 0x80100150u;
+    layout.clear_count = 8u;
+    layout.ret1 = 0xC1u;
+    layout.ptr_word = 0x8010015Cu;
+    layout.reg_fn = psx_lw(c, 0x80100054u, 0);
+    layout.index = 3u;
+    layout.handler = 0x1234u;
+    layout.ret2 = 0xC2u;
+    layout.answer = 0x5678u;
+    psx_libcd_install_handler(c, 0, &layout);
+}
+void harness_cd_init_light(psx_cpu *c) {
+    psx_libcd_light_layout layout;
+    layout.words[0] = 0x80100160u;
+    layout.words[1] = 0x80100164u;
+    layout.words[2] = 0x80100168u;
+    layout.words[3] = 0x8010016Cu;
+    layout.first_fn = psx_lw(c, 0x80100050u, 0);
+    layout.ret1 = 0xD1u;
+    layout.reg_fn = psx_lw(c, 0x80100054u, 0);
+    layout.index = 2u;
+    layout.handler = 0x1234u;
+    layout.ret2 = 0xD2u;
+    psx_libcd_init_light(c, 0, &layout);
+}
 void harness_cd_mix(psx_cpu *c) {
     /* The register-address words live in the test's RAM window at DATA+0x70.. */
     static const psx_libcd_mix_layout layout = {0x80100070u, 0x80100074u, 0x80100078u, 0x8010007Cu};
@@ -543,6 +609,7 @@ void harness_gpu_tag_terminate(psx_cpu *c) { psx_libgpu_tag_terminate(c, 0); }
 void harness_gpu_prim_semi_trans(psx_cpu *c) { psx_libgpu_prim_semi_trans(c, 0); }
 void harness_gpu_prim_header7(psx_cpu *c) { psx_libgpu_set_prim_header(c, 0, 7, 36); }
 void harness_gpu_prim_header_word(psx_cpu *c) { psx_libgpu_set_prim_header_word(c, 0, 5, 0x48, 0x55555555u); }
+void harness_gpu_draw_mode_prim(psx_cpu *c) { psx_libgpu_draw_mode_prim(c, 0); }
 void harness_gpu_draw_mode_word(psx_cpu *c) { psx_libgpu_draw_mode_word(c, 0); }
 void harness_gpu_offset_word(psx_cpu *c) { psx_libgpu_offset_word(c, 0); }
 static void gpu_ports(psx_libgpu_port_layout *l) {

@@ -1440,6 +1440,87 @@ void psx_libcd_copy_words(psx_cpu *c, uint32_t pc) {
     c->cycles += 2;
 }
 
+void psx_libcd_clear_entries(psx_cpu *c, uint32_t pc, const psx_libcd_entries_layout *l) {
+    uint32_t first = c->r[4], count = c->r[5];
+    c->cycles += 2;
+    for (uint32_t i = 0; i < count; i++) {
+        c->cycles += 14;
+        psx_sw(c, psx_lw(c, l->base_word, pc) + ((i + first) << 5), 0, pc);
+        if (i + 1u < count) loop_check(c, pc);
+    }
+    c->cycles += 2;
+}
+
+static uint32_t chain_frame_open(psx_cpu *c, uint32_t pc) {
+    c->r[29] -= 24u;
+    psx_sw(c, c->r[29] + 16u, c->r[31], pc);
+    return c->r[29];
+}
+
+static void chain_frame_close(psx_cpu *c, uint32_t pc, uint32_t sp) {
+    c->r[31] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}
+
+void psx_libcd_init_chain(psx_cpu *c, uint32_t pc, const psx_libcd_chain_layout *l) {
+    c->cycles += 5;
+    uint32_t sp = chain_frame_open(c, pc);
+    c->r[31] = l->ret1;
+    psx_call(c, l->first, pc);
+    c->cycles += 2;
+    uint32_t answer;
+    if (c->r[2] != 0) {
+        c->cycles += 1;
+        answer = 0;
+    } else {
+        c->cycles += 2;
+        c->r[31] = l->ret2;
+        psx_call(c, l->second, pc);
+        c->cycles += 2;
+        answer = c->r[2] < 1u;
+    }
+    c->cycles += 8;
+    chain_frame_close(c, pc, sp);
+    c->r[2] = answer;
+}
+
+void psx_libcd_install_handler(psx_cpu *c, uint32_t pc, const psx_libcd_install_layout *l) {
+    c->cycles += 7;
+    uint32_t sp = chain_frame_open(c, pc);
+    c->r[4] = l->clear_addr;
+    c->r[31] = l->ret1;
+    c->r[5] = l->clear_count;
+    psx_call(c, l->clear_fn, pc);
+    c->cycles += 12;
+    c->r[4] = l->index;
+    uint32_t at = psx_lw(c, l->ptr_word, pc);
+    c->r[5] = l->handler;
+    c->r[31] = l->ret2;
+    psx_sw(c, at, 0, pc);
+    psx_call(c, l->reg_fn, pc);
+    c->cycles += 10;
+    chain_frame_close(c, pc, sp);
+    c->r[2] = l->answer;
+}
+
+void psx_libcd_init_light(psx_cpu *c, uint32_t pc, const psx_libcd_light_layout *l) {
+    c->cycles += 16;
+    uint32_t sp = chain_frame_open(c, pc);
+    psx_sw(c, l->words[0], 0, pc);
+    psx_sw(c, l->words[1], 0, pc);
+    psx_sw(c, l->words[2], 0, pc);
+    c->r[31] = l->ret1;
+    psx_sw(c, l->words[3], 0, pc);
+    psx_call(c, l->first_fn, pc);
+    c->cycles += 4;
+    c->r[5] = l->handler;
+    c->r[31] = l->ret2;
+    c->r[4] = l->index;
+    psx_call(c, l->reg_fn, pc);
+    c->cycles += 8;
+    chain_frame_close(c, pc, sp);
+}
+
 /* ---- the streaming data handler ---------------------------------------------------------------- */
 
 /* The handler's word copy (dest, source, words), used instead of a DMA when
