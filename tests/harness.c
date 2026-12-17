@@ -385,6 +385,44 @@ void harness_gpu_set_state_word(psx_cpu *c) {
     static const psx_libgpu_debug_layout l = {0x80100282u, 0x80100290u, 0x801002DCu};
     psx_libgpu_set_state_word(c, 0, &l);
 }
+void harness_gpu_copy20(psx_cpu *c) {
+    psx_libgpu_copy_layout l;
+    l.copy = psx_lw(c, 0x80100258u, 0);
+    l.source = 0x801002B8u;
+    l.size = 20;
+    psx_libgpu_copy_state(c, 0, &l);
+}
+void harness_gpu_clip_e3(psx_cpu *c) { psx_libgpu_limits_layout l; l.limits = 0x801002B0u; psx_libgpu_clip_word_e3(c, 0, &l); }
+void harness_gpu_clip_e4(psx_cpu *c) { psx_libgpu_limits_layout l; l.limits = 0x801002B0u; psx_libgpu_clip_word_e4(c, 0, &l); }
+void harness_gpu_window_word(psx_cpu *c) { psx_libgpu_window_word(c, 0); }
+void harness_gpu_set_clip(psx_cpu *c) {
+    psx_libgpu_clip_layout l;
+    l.clip_lo = psx_lw(c, 0x80100258u, 0);
+    l.clip_hi = psx_lw(c, 0x8010025Cu, 0);
+    psx_libgpu_set_clip(c, 0, &l);
+}
+void harness_gpu_set_offset(psx_cpu *c) {
+    psx_libgpu_entry_layout l;
+    l.entry = psx_lw(c, 0x80100258u, 0);
+    psx_libgpu_set_offset(c, 0, &l);
+}
+void harness_gpu_set_window(psx_cpu *c) {
+    psx_libgpu_entry_layout l;
+    l.entry = psx_lw(c, 0x80100258u, 0);
+    psx_libgpu_set_window(c, 0, &l);
+}
+void harness_gpu_set_mode_packet(psx_cpu *c) {
+    psx_libgpu_mode_packet_layout l;
+    l.mode = psx_lw(c, 0x80100258u, 0);
+    l.window = psx_lw(c, 0x8010025Cu, 0);
+    psx_libgpu_set_mode_packet(c, 0, &l);
+}
+void harness_gpu_register_callback(psx_cpu *c) {
+    psx_libgpu_deadline_layout l;
+    l.sync = psx_lw(c, 0x80100258u, 0);
+    l.deadline_word = 0x80100666u;
+    psx_libgpu_register_callback(c, 0, &l);
+}
 void harness_gpu_tag_swap(psx_cpu *c) { psx_libgpu_tag_swap(c, 0); }
 void harness_gpu_tag_terminate(psx_cpu *c) { psx_libgpu_tag_terminate(c, 0); }
 void harness_gpu_prim_semi_trans(psx_cpu *c) { psx_libgpu_prim_semi_trans(c, 0); }
@@ -532,6 +570,7 @@ void harness_gpu_copy_state(psx_cpu *c) {
     psx_libgpu_copy_layout l;
     l.copy = psx_lw(c, 0x80100270u, 0);
     l.source = 0x801002E8u;
+    l.size = 92;
     psx_libgpu_copy_state(c, 0, &l);
 }
 void harness_gpu_dispatch8(psx_cpu *c) {

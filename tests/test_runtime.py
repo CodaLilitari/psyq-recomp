@@ -3626,6 +3626,123 @@ class Runtime(unittest.TestCase):
                          (10, 20, 0, 30, 0xFFFFFFFF))
         self.assertEqual((uword(0x174), uword(0x178)), (1240, 0))
 
+    def test_native_libgpu_clip_packets(self):
+        """The clip words clamp against the limit halfwords; the
+        window word composes from the 8-byte struct (0 for none);
+        the clip, offset, window and mode packets write their count
+        byte and words through the entries; the callback registers
+        with (2, the callback); the 20-byte state copy answers the
+        destination."""
+        a = Asm(BASE)
+        a.label("lostub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9); a.sw(A1, 0x04, T9)
+        a.li(V0, 0x111); a.jr(RA); a.nop()
+        a.label("histub")
+        a.li(T9, DATA); a.sw(A0, 0x08, T9); a.sw(A1, 0x0C, T9)
+        a.li(V0, 0x222); a.jr(RA); a.nop()
+        a.label("offstub")
+        a.li(T9, DATA); a.sw(A0, 0x10, T9); a.sw(A1, 0x14, T9)
+        a.li(V0, 0x333); a.jr(RA); a.nop()
+        a.label("winstub")
+        a.li(T9, DATA); a.sw(A0, 0x18, T9)
+        a.li(V0, 0x444); a.jr(RA); a.nop()
+        a.label("modestub")
+        a.li(T9, DATA); a.sw(A0, 0x1C, T9); a.sw(A1, 0x20, T9); a.sw(A2, 0x24, T9)
+        a.li(V0, 0x555); a.jr(RA); a.nop()
+        a.label("winstub2")
+        a.li(T9, DATA); a.sw(A0, 0x28, T9)
+        a.li(V0, 0x666); a.jr(RA); a.nop()
+        a.label("syncstub")
+        a.li(T9, DATA); a.sw(A0, 0x2C, T9); a.sw(A1, 0x30, T9)
+        a.addiu(V0, ZERO, 3); a.jr(RA); a.nop()
+        a.label("copystub")
+        a.li(T9, DATA); a.sw(A0, 0x34, T9); a.sw(A1, 0x38, T9); a.sw(A2, 0x3C, T9)
+        a.addiu(V0, ZERO, 0); a.jr(RA); a.nop()
+        for n in ("e3", "wword", "sclip", "soff", "swin", "smode", "regcb", "cpy20"):
+            a.label(n); a.jr(RA); a.nop()                    # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -48); a.sw(RA, 44, SP)
+        a.li(S0, DATA)
+        a.li(T1, 1024); a.sh(T1, 0x2B0, S0)
+        a.li(T1, 512); a.sh(T1, 0x2B2, S0)
+        a.li(A0, 2000); a.li(A1, -5)
+        a.jal("e3"); a.nop(); a.sw(V0, 0x100, S0)
+        a.li(A0, 100); a.li(A1, 700)
+        a.jal("e3"); a.nop(); a.sw(V0, 0x104, S0)
+        a.li(T1, 16); a.sb(T1, 0x400, S0)
+        a.li(T1, 32); a.sb(T1, 0x402, S0)
+        a.li(T1, -16); a.sh(T1, 0x404, S0)
+        a.li(T1, -8); a.sh(T1, 0x406, S0)
+        a.li(A0, DATA + 0x400)
+        a.jal("wword"); a.nop(); a.sw(V0, 0x108, S0)
+        a.addiu(A0, ZERO, 0)
+        a.jal("wword"); a.nop(); a.sw(V0, 0x10C, S0)
+        a.li(T1, a.labels["lostub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, a.labels["histub"]); a.sw(T1, 0x25C, S0)
+        for off, v in ((0, 10), (2, 20), (4, 30), (6, 40)):
+            a.li(T1, v); a.sh(T1, 0x410 + off, S0)
+        a.li(A0, DATA + 0x420); a.li(A1, DATA + 0x410)
+        a.jal("sclip"); a.nop(); a.sw(V0, 0x110, S0)
+        a.lw(T1, 0x424, S0); a.nop(); a.sw(T1, 0x114, S0)
+        a.lw(T1, 0x428, S0); a.nop(); a.sw(T1, 0x118, S0)
+        a.lbu(T1, 0x423, S0); a.nop(); a.sw(T1, 0x11C, S0)
+        a.li(T1, a.labels["offstub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, -3); a.sh(T1, 0x430, S0)
+        a.li(T1, 5); a.sh(T1, 0x432, S0)
+        a.li(A0, DATA + 0x440); a.li(A1, DATA + 0x430)
+        a.jal("soff"); a.nop(); a.sw(V0, 0x120, S0)
+        a.lw(T1, 0x444, S0); a.nop(); a.sw(T1, 0x124, S0)
+        a.lw(T1, 0x448, S0); a.nop(); a.sw(T1, 0x128, S0)
+        a.li(T1, a.labels["winstub"]); a.sw(T1, 0x258, S0)
+        a.li(A0, DATA + 0x450); a.li(A1, DATA + 0x400)
+        a.jal("swin"); a.nop()
+        a.lw(T1, 0x454, S0); a.nop(); a.sw(T1, 0x12C, S0)
+        a.li(T1, a.labels["modestub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, a.labels["winstub2"]); a.sw(T1, 0x25C, S0)
+        a.li(T1, 0x777); a.sw(T1, 16, SP)
+        a.li(A0, DATA + 0x460); a.addiu(A1, ZERO, 1)
+        a.addiu(A2, ZERO, 2); a.li(A3, 0x1FFFF)
+        a.jal("smode"); a.nop(); a.sw(V0, 0x130, S0)
+        a.lw(T1, 0x464, S0); a.nop(); a.sw(T1, 0x134, S0)
+        a.lw(T1, 0x468, S0); a.nop(); a.sw(T1, 0x138, S0)
+        a.li(T1, a.labels["syncstub"]); a.sw(T1, 0x258, S0)
+        a.jal("regcb"); a.nop(); a.sw(V0, 0x13C, S0)
+        a.li(T1, a.labels["copystub"]); a.sw(T1, 0x258, S0)
+        a.li(A0, DATA + 0x480)
+        a.jal("cpy20"); a.nop(); a.sw(V0, 0x140, S0)
+        for i in range(16):
+            a.lw(T1, 4 * i, S0); a.nop(); a.sw(T1, 0x144 + 4 * i, S0)
+        a.lw(RA, 44, SP); a.jr(RA); a.addiu(SP, SP, 48)
+        stop, _, ram = self.run_program(
+            a, "main", "gpuclippkt",
+            overrides={"e3": "harness_gpu_clip_e3",
+                       "wword": "harness_gpu_window_word",
+                       "sclip": "harness_gpu_set_clip",
+                       "soff": "harness_gpu_set_offset",
+                       "swin": "harness_gpu_set_window",
+                       "smode": "harness_gpu_set_mode_packet",
+                       "regcb": "harness_gpu_register_callback",
+                       "cpy20": "harness_gpu_copy20"},
+            roots=["lostub", "histub", "offstub", "winstub", "modestub",
+                   "winstub2", "syncstub", "copystub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x100), uword(0x104)), (0xE30003FF, 0xE307FC64))
+        self.assertEqual((uword(0x108), uword(0x10C)), (0xE2020822, 0))
+        self.assertEqual(tuple(uword(0x110 + 4 * i) for i in range(4)),
+                         (0x222, 0x111, 0x222, 2))
+        self.assertEqual(tuple(uword(0x120 + 4 * i) for i in range(3)),
+                         (0x333, 0x333, 0))
+        self.assertEqual(uword(0x12C), 0x444)
+        self.assertEqual(tuple(uword(0x130 + 4 * i) for i in range(3)),
+                         (0x666, 0x555, 0x666))
+        self.assertEqual(uword(0x13C), 3)
+        self.assertEqual(uword(0x140), DATA + 0x480)
+        self.assertEqual(tuple(uword(0x144 + 4 * i) for i in range(16)),
+                         (10, 20, 39, 59, 0xFFFFFFFD, 5, DATA + 0x400,
+                          1, 2, 0xFFFF, 0x777, 2, DATA + 0x666,
+                          DATA + 0x480, DATA + 0x2B8, 20))
+
     def test_native_libgpu_display(self):
         """The byte fill and the display setter: the fill writes the byte
         count times (and nothing at count zero, answering -1 either way);

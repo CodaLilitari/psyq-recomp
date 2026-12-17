@@ -1000,6 +1000,45 @@ typedef struct psx_libgpu_deadline_layout {
 /* The deadline arm: sync(-1) + 240 into the deadline word. */
 void psx_libgpu_arm_deadline(psx_cpu *c, uint32_t pc, const psx_libgpu_deadline_layout *layout);
 
+/* The two limit halfwords the clip words clamp against. */
+typedef struct psx_libgpu_limits_layout {
+    uint32_t limits;
+} psx_libgpu_limits_layout;
+
+/* The 0xE3 and 0xE4 clip words (clamped components). */
+void psx_libgpu_clip_word_e3(psx_cpu *c, uint32_t pc, const psx_libgpu_limits_layout *layout);
+void psx_libgpu_clip_word_e4(psx_cpu *c, uint32_t pc, const psx_libgpu_limits_layout *layout);
+
+/* The texture-window word from the 8-byte struct at a0 (0 if none). */
+void psx_libgpu_window_word(psx_cpu *c, uint32_t pc);
+
+/* The two clip entries, for the clip packet. */
+typedef struct psx_libgpu_clip_layout {
+    uint32_t clip_lo;
+    uint32_t clip_hi;
+} psx_libgpu_clip_layout;
+
+/* The clip packet (E3 origin, E4 far corner). */
+void psx_libgpu_set_clip(psx_cpu *c, uint32_t pc, const psx_libgpu_clip_layout *layout);
+
+/* The offset packet through one entry. */
+void psx_libgpu_set_offset(psx_cpu *c, uint32_t pc, const psx_libgpu_entry_layout *layout);
+
+/* The window packet through one entry. */
+void psx_libgpu_set_window(psx_cpu *c, uint32_t pc, const psx_libgpu_entry_layout *layout);
+
+/* The mode and window entries, for the mode packet. */
+typedef struct psx_libgpu_mode_packet_layout {
+    uint32_t mode;
+    uint32_t window;
+} psx_libgpu_mode_packet_layout;
+
+/* The mode packet (draw-mode word, then window word). */
+void psx_libgpu_set_mode_packet(psx_cpu *c, uint32_t pc, const psx_libgpu_mode_packet_layout *layout);
+
+/* The callback registration: sync(2, callback). */
+void psx_libgpu_register_callback(psx_cpu *c, uint32_t pc, const psx_libgpu_deadline_layout *layout);
+
 /* The print-then-+8 dispatch: optional level-2 print, then the +8
  * worker with (the table's +24 word, a0, 0, 0). */
 void psx_libgpu_print_dispatch8(psx_cpu *c, uint32_t pc, const psx_libgpu_dispatch_layout *layout);
@@ -1079,13 +1118,16 @@ typedef struct psx_libgpu_table_layout {
  * (a0+4, the byte at a0+3). */
 void psx_libgpu_dispatch_pair(psx_cpu *c, uint32_t pc, const psx_libgpu_table_layout *layout);
 
-/* The copy entry and its fixed source, for the state copy. */
+/* The copy entry, its fixed source, and the byte count, for the
+ * state copies. */
 typedef struct psx_libgpu_copy_layout {
     uint32_t copy;
     uint32_t source;
+    uint32_t size;
 } psx_libgpu_copy_layout;
 
-/* The state copy: the copy entry with (a0, the source, 92); answers a0. */
+/* The state copy: the copy entry with (a0, the source, the size);
+ * answers a0. */
 void psx_libgpu_copy_state(psx_cpu *c, uint32_t pc, const psx_libgpu_copy_layout *layout);
 
 /* The +8 dispatch: guard the rect at a0, then the table's +8 worker

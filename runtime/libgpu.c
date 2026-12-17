@@ -521,7 +521,7 @@ void psx_libgpu_copy_state(psx_cpu *c, uint32_t pc, const psx_libgpu_copy_layout
     psx_sw(c, sp + 16u, c->r[16], pc);
     psx_sw(c, sp + 20u, c->r[31], pc);
     c->r[5] = l->source;
-    c->r[6] = 92;
+    c->r[6] = l->size;
     psx_call(c, l->copy, pc);
     c->cycles += 13;
     c->r[2] = at;
@@ -1857,6 +1857,195 @@ void psx_libgpu_arm_deadline(psx_cpu *c, uint32_t pc, const psx_libgpu_deadline_
     c->cycles += 15;
     psx_sw(c, l->deadline_word, c->r[2] + 240u, pc);
     psx_sw(c, l->deadline_word + 4u, 0, pc);
+    c->r[31] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}
+
+/* A clip word: clamp each signed 16-bit component against the
+ * limit halfword the layout names (x against the first, y against
+ * the second — below 0 becomes 0, above limit-1 becomes limit-1),
+ * then compose under the given command top byte. */
+static void clip_word(psx_cpu *c, uint32_t pc, const psx_libgpu_limits_layout *l, uint32_t top) {
+    int32_t x = (int16_t)c->r[4];
+    int32_t y = (int16_t)c->r[5];
+    c->cycles += 4;
+    if (x < 0) {
+        x = 0;
+    } else {
+        c->cycles += 17;
+        int32_t lim = psx_lh(c, l->limits, pc);
+        if (lim - 1 < x) x = (int32_t)psx_lhu(c, l->limits, pc) - 1;
+        else c->cycles += 1;
+    }
+    c->cycles += 5;
+    if (y < 0) {
+        c->cycles += 1;
+        y = 0;
+        c->cycles += 1;
+    } else {
+        c->cycles += 17;
+        int32_t lim = psx_lh(c, l->limits + 2u, pc);
+        if (!(lim - 1 < y)) {
+            /* in range */
+        } else {
+            c->cycles += 2;
+            y = (int32_t)psx_lhu(c, l->limits + 2u, pc) - 1;
+            c->cycles += 1;
+        }
+    }
+    c->cycles += 6;
+    c->r[2] = top | ((uint32_t)y & 0x03FFu) << 10 | ((uint32_t)x & 0x03FFu);
+}
+
+/* The 0xE3 clip word. */
+void psx_libgpu_clip_word_e3(psx_cpu *c, uint32_t pc, const psx_libgpu_limits_layout *l) {
+    clip_word(c, pc, l, 0xE3000000u);
+}
+
+/* The 0xE4 clip word. */
+void psx_libgpu_clip_word_e4(psx_cpu *c, uint32_t pc, const psx_libgpu_limits_layout *l) {
+    clip_word(c, pc, l, 0xE4000000u);
+}
+
+/* The texture-window word: 0 when a0 is 0, else from the 8-byte
+ * struct at a0 — bytes 0 and 2 and the negated mask halfwords at +4
+ * and +6, each scaled down 8 (the four values also land on the
+ * caller's stack at +0/+4/+8/+12). */
+void psx_libgpu_window_word(psx_cpu *c, uint32_t pc) {
+    uint32_t at = c->r[4];
+    c->cycles += 2;
+    c->r[29] -= 16u;
+    if (at == 0) {
+        c->cycles += 2;
+        c->r[2] = 0;
+    } else {
+        c->cycles += 46;
+        uint32_t sp = c->r[29];
+        uint32_t t0 = psx_lbu(c, at, pc) >> 3;
+        psx_sw(c, sp, t0, pc);
+        uint32_t t1 = ((0u - (uint32_t)psx_lh(c, at + 4u, pc)) & 0xFFu) >> 3;
+        psx_sw(c, sp + 8u, t1, pc);
+        uint32_t t2 = psx_lbu(c, at + 2u, pc) >> 3;
+        psx_sw(c, sp + 4u, t2, pc);
+        uint32_t t3 = ((0u - (uint32_t)psx_lh(c, at + 6u, pc)) & 0xFFu) >> 3;
+        psx_sw(c, sp + 12u, t3, pc);
+        c->r[2] = 0xE2000000u | (t0 << 10) | (t2 << 15) | (t3 << 5) | t1;
+    }
+    c->cycles += 2;
+    c->r[29] += 16u;
+}
+
+/* The clip packet: count byte 2 at a0+3, the E3 word of the rect at
+ * a1 at a0+4, and the E4 word of its far corner (origin + size - 1)
+ * at a0+8, through the layout's entries. Answers as the second does. */
+void psx_libgpu_set_clip(psx_cpu *c, uint32_t pc, const psx_libgpu_clip_layout *l) {
+    uint32_t pkt = c->r[4], rect = c->r[5];
+    c->cycles += 24;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    psx_sb(c, pkt + 3u, 2, pc);
+    c->r[4] = (uint32_t)psx_lh(c, rect, pc);
+    c->r[5] = (uint32_t)psx_lh(c, rect + 2u, pc);
+    psx_call(c, l->clip_lo, pc);
+    c->cycles += 31;
+    psx_sw(c, pkt + 4u, c->r[2], pc);
+    c->r[4] = (uint32_t)(int16_t)((psx_lhu(c, rect, pc) + psx_lhu(c, rect + 4u, pc) - 1u) & 0xFFFFu);
+    c->r[5] = (uint32_t)(int16_t)((psx_lhu(c, rect + 2u, pc) + psx_lhu(c, rect + 6u, pc) - 1u) & 0xFFFFu);
+    psx_call(c, l->clip_hi, pc);
+    c->cycles += 19;
+    psx_sw(c, pkt + 8u, c->r[2], pc);
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
+/* The offset packet: count byte 2, the offset word of the point at
+ * a1 at a0+4 through the layout's entry, 0 at a0+8. Answers as the
+ * entry does. */
+void psx_libgpu_set_offset(psx_cpu *c, uint32_t pc, const psx_libgpu_entry_layout *l) {
+    uint32_t pkt = c->r[4], pt = c->r[5];
+    c->cycles += 21;
+    c->r[29] -= 24u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[31], pc);
+    psx_sb(c, pkt + 3u, 2, pc);
+    c->r[4] = (uint32_t)psx_lh(c, pt, pc);
+    c->r[5] = (uint32_t)psx_lh(c, pt + 2u, pc);
+    psx_call(c, l->entry, pc);
+    c->cycles += 16;
+    psx_sw(c, pkt + 4u, c->r[2], pc);
+    psx_sw(c, pkt + 8u, 0, pc);
+    c->r[31] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}
+
+/* The window packet: count byte 2, the window word of a1 at a0+4
+ * through the layout's entry, 0 at a0+8. Answers as the entry does. */
+void psx_libgpu_set_window(psx_cpu *c, uint32_t pc, const psx_libgpu_entry_layout *l) {
+    uint32_t pkt = c->r[4];
+    c->cycles += 11;
+    c->r[29] -= 24u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[31], pc);
+    psx_sb(c, pkt + 3u, 2, pc);
+    c->r[4] = c->r[5];
+    psx_call(c, l->entry, pc);
+    c->cycles += 16;
+    psx_sw(c, pkt + 4u, c->r[2], pc);
+    psx_sw(c, pkt + 8u, 0, pc);
+    c->r[31] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 24u;
+}
+
+/* The mode packet: count byte 2, the draw-mode word of (a1, a2,
+ * a3 & 0xFFFF) at a0+4 through the layout's first entry, and the
+ * window word of the stack argument at a0+8 through the second.
+ * Answers as the second does. */
+void psx_libgpu_set_mode_packet(psx_cpu *c, uint32_t pc, const psx_libgpu_mode_packet_layout *l) {
+    uint32_t pkt = c->r[4];
+    c->cycles += 20;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    uint32_t stk = psx_lw(c, sp + 48u, pc);
+    psx_sb(c, pkt + 3u, 2, pc);
+    c->r[4] = c->r[5];
+    c->r[5] = c->r[6];
+    c->r[6] = c->r[7] & 0xFFFFu;
+    psx_call(c, l->mode, pc);
+    c->cycles += 4;
+    psx_sw(c, pkt + 4u, c->r[2], pc);
+    c->r[4] = stk;
+    psx_call(c, l->window, pc);
+    c->cycles += 19;
+    psx_sw(c, pkt + 8u, c->r[2], pc);
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
+/* The callback registration: the layout's sync entry with (2, its
+ * callback). Answers as it does. */
+void psx_libgpu_register_callback(psx_cpu *c, uint32_t pc, const psx_libgpu_deadline_layout *l) {
+    c->cycles += 7;
+    c->r[29] -= 24u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[31], pc);
+    c->r[4] = 2;
+    c->r[5] = l->deadline_word;
+    psx_call(c, l->sync, pc);
+    c->cycles += 8;
     c->r[31] = psx_lw(c, sp + 16u, pc);
     c->r[29] += 24u;
 }
