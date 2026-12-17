@@ -509,6 +509,30 @@ void harness_gpu_list_dma(psx_cpu *c) {
     psx_libgpu_list_dma_start(c, 0, &l);
 }
 void harness_gpu_get_gpu_mode(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l); psx_libgpu_get_gpu_mode(c, 0, &l); }
+static void gpu_direct_layout(psx_libgpu_direct_layout *l, psx_cpu *c) {
+    l->table_word = 0x80100240u;
+    l->ring_base = 0x80100270u;
+    l->ports_base = 0x80100294u;
+    l->str_name = 0x801002E0u;
+    l->guard = psx_lw(c, 0x80100248u, 0);
+    l->tick = psx_lw(c, 0x80100258u, 0);
+    l->wait = psx_lw(c, 0x8010025Cu, 0);
+    l->sync = psx_lw(c, 0x80100268u, 0);
+    l->sync_arg = 0x80100666u;
+    l->packet = 0x801002F0u;
+}
+void harness_gpu_load_direct(psx_cpu *c) {
+    psx_libgpu_direct_layout l; gpu_direct_layout(&l, c); l.table_offset = 32;
+    psx_libgpu_transfer_direct(c, 0, &l);
+}
+void harness_gpu_store_direct(psx_cpu *c) {
+    psx_libgpu_direct_layout l; gpu_direct_layout(&l, c); l.table_offset = 28;
+    psx_libgpu_transfer_direct(c, 0, &l);
+}
+void harness_gpu_move_direct(psx_cpu *c) {
+    psx_libgpu_direct_layout l; gpu_direct_layout(&l, c); l.table_offset = 24;
+    psx_libgpu_move_direct(c, 0, &l);
+}
 void harness_gpu_forward3(psx_cpu *c) {
     psx_libgpu_entry_layout l;
     l.entry = psx_lw(c, 0x80100258u, 0);

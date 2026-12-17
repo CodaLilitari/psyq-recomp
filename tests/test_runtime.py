@@ -2969,6 +2969,94 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x110), uword(0x114)), (0x10000007, 0x09000001))
         self.assertEqual(uword(0x118), 0xE1001007)
 
+    def test_native_libgpu_direct_fronts(self):
+        """The direct transfer fronts over recording stubs: the load
+        front guards, arms the deadline inline (tick + 240, counter
+        zeroed), registers and runs the table's +32 word with the
+        rect and data; the store front runs +28 after one wait; a
+        failing wait answers -1; the move front builds its packet
+        and runs +24 with the packet less 8, and an empty rect is -1."""
+        a = Asm(BASE)
+        a.label("guardstub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9); a.sw(A1, 0x04, T9); a.jr(RA); a.nop()
+        a.label("tickstub")
+        a.li(T9, DATA); a.lw(V0, 0x60, T9); a.nop(); a.jr(RA); a.nop()
+        a.label("waitstub")                                   # mode cell: 0 clears busy, else the answer
+        a.li(T9, DATA); a.lw(T2, 0x20, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x20, T9)
+        a.lw(V0, 0x64, T9); a.nop()
+        a.bne(V0, ZERO, "waitdone"); a.nop()
+        a.sw(ZERO, 0x2D0, T9)
+        a.label("waitdone"); a.jr(RA); a.nop()
+        a.label("syncstub")
+        a.li(T9, DATA); a.sw(A0, 0x58, T9); a.sw(A1, 0x5C, T9); a.jr(RA); a.nop()
+        a.label("workstub")                                   # logs (a0, a1) pairs
+        a.li(T9, DATA); a.lw(T2, 0x28, T9); a.nop(); a.sll(T3, T2, 3); a.addu(T3, T3, T9)
+        a.sw(A0, 0x80, T3); a.sw(A1, 0x84, T3); a.addiu(T2, T2, 1); a.sw(T2, 0x28, T9)
+        a.jr(RA); a.nop()
+        a.label("loadd"); a.jr(RA); a.nop()                   # native (tests/harness.c)
+        a.label("stored"); a.jr(RA); a.nop()
+        a.label("moved"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for slot, name in ((0x248, "guardstub"), (0x258, "tickstub"),
+                           (0x25C, "waitstub"), (0x268, "syncstub")):
+            a.li(T1, a.labels[name]); a.sw(T1, slot, S0)
+        a.li(T1, DATA + 0x340); a.sw(T1, 0x240, S0)           # queue table pointer
+        a.li(T1, a.labels["workstub"])
+        a.sw(T1, 0x358, S0); a.sw(T1, 0x35C, S0); a.sw(T1, 0x360, S0)  # table +24/+28/+32
+        for i in range(5):                                    # port pointers
+            a.li(T1, DATA + 0x2C0 + 4 * i); a.sw(T1, 0x294 + 4 * i, S0)
+        a.li(T1, 0x04000000); a.sw(T1, 0x2C4, S0)             # status ready
+        a.li(T1, 100); a.sw(T1, 0x60, S0)                     # now
+        a.li(T1, 77); a.sw(T1, 0x288, S0)                     # stale counter
+        a.li(T1, (3 << 16) | 40); a.sw(T1, 0x304, S0)         # rect h|w
+        a.li(T1, 0x11112222); a.sw(T1, 0x300, S0)             # rect word0
+        # 1: load direct, idle
+        a.li(A0, DATA + 0x300); a.li(A1, DATA + 0x320)
+        a.jal("loadd"); a.nop(); a.sw(V0, 0x100, S0)
+        a.lw(T1, 0x284, S0); a.nop(); a.sw(T1, 0x110, S0)     # deadline armed
+        a.lw(T1, 0x288, S0); a.nop(); a.sw(T1, 0x114, S0)     # counter zeroed
+        # 2: store direct, one wait while the channel is busy
+        a.li(T1, 0x01000000); a.sw(T1, 0x2D0, S0)
+        a.li(A0, DATA + 0x300); a.li(A1, DATA + 0x330)
+        a.jal("stored"); a.nop(); a.sw(V0, 0x104, S0)
+        # 3: load direct, the wait fails
+        a.li(T1, 0x01000000); a.sw(T1, 0x2D0, S0)
+        a.li(T1, 7); a.sw(T1, 0x64, S0)
+        a.li(A0, DATA + 0x300); a.li(A1, DATA + 0x320)
+        a.jal("loadd"); a.nop(); a.sw(V0, 0x108, S0)
+        # 4: move direct
+        a.sw(ZERO, 0x64, S0); a.sw(ZERO, 0x2D0, S0)
+        a.li(A0, DATA + 0x300); a.li(A1, 0x1234); a.li(A2, 0x567)
+        a.jal("moved"); a.nop(); a.sw(V0, 0x10C, S0)
+        for j in range(3):
+            a.lw(T1, 0x2F0 + 4 * j, S0); a.nop(); a.sw(T1, 0x118 + 4 * j, S0)
+        # 5: move direct with an empty width
+        a.li(T1, 3 << 16); a.sw(T1, 0x304, S0)
+        a.li(A0, DATA + 0x300); a.li(A1, 1); a.li(A2, 2)
+        a.jal("moved"); a.nop(); a.sw(V0, 0x124, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpudirect",
+            overrides={"loadd": "harness_gpu_load_direct",
+                       "stored": "harness_gpu_store_direct",
+                       "moved": "harness_gpu_move_direct"},
+            roots=["guardstub", "tickstub", "waitstub", "syncstub", "workstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x00), uword(0x04)), (DATA + 0x2E0, DATA + 0x300))
+        self.assertEqual((uword(0x58), uword(0x5C)), (2, DATA + 0x666))
+        self.assertEqual((uword(0x100), uword(0x104), uword(0x108), uword(0x10C), uword(0x124)),
+                         (0, 0, 0xFFFFFFFF, 0, 0xFFFFFFFF))
+        self.assertEqual((uword(0x110), uword(0x114)), (340, 0))
+        self.assertEqual((uword(0x20), uword(0x28)), (2, 3))
+        self.assertEqual([(uword(0x80 + 8 * i), uword(0x84 + 8 * i)) for i in range(3)],
+                         [(DATA + 0x300, DATA + 0x320), (DATA + 0x300, DATA + 0x330),
+                          (DATA + 0x2E8, 0x11112222)])
+        self.assertEqual((uword(0x118), uword(0x11C), uword(0x120)),
+                         (0x11112222, (0x567 << 16) | 0x1234, (3 << 16) | 40))
+
     def test_native_libgpu_rect_guard(self):
         """The rect debug guard: level 0 is silent; level 2 prints the
         info string with the name, then the rect string with x, y, w and

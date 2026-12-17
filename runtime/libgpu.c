@@ -2778,3 +2778,122 @@ void psx_libgpu_get_gpu_mode(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layo
     }
     c->cycles += 2;
 }
+
+/* The direct fronts' shared wait: the channel word was just read by
+ * the caller; while its busy bit holds, or the status word's ready
+ * bit is clear, run the wait entry (a nonzero answer fails) and
+ * look again. The two loop pcs are the guest branches'. */
+static int direct_wait(psx_cpu *c, uint32_t pc, const psx_libgpu_direct_layout *l,
+                       uint32_t channel, uint32_t loop1, uint32_t loop2) {
+    for (;;) {
+        c->cycles += 3;
+        if (channel & 0x01000000u) {
+            PSX_LOOP(c, pc + loop1);
+        } else {
+            c->cycles += 16;
+            if (psx_lw(c, psx_lw(c, l->ports_base + 4u, pc), pc) & 0x04000000u) return 0;
+            PSX_LOOP(c, pc + loop2);
+        }
+        c->cycles += 2;
+        psx_call(c, l->wait, pc);
+        c->cycles += 2;
+        if (c->r[2] != 0) return -1;
+        c->cycles += 13;
+        channel = psx_lw(c, psx_lw(c, l->ports_base + 16u, pc), pc);
+    }
+}
+
+/* The direct fronts' shared head: guard the rect, arm the deadline
+ * inline (the tick answer plus 240, and a zeroed counter), wait for
+ * idle, then register through the sync entry. */
+static int direct_head(psx_cpu *c, uint32_t pc, const psx_libgpu_direct_layout *l,
+                       uint32_t rect, uint32_t loop1, uint32_t loop2) {
+    c->r[4] = l->str_name;
+    c->r[5] = rect;
+    psx_call(c, l->guard, pc);
+    c->cycles += 2;
+    c->r[4] = 0xFFFFFFFFu;
+    psx_call(c, l->tick, pc);
+    c->cycles += 20;
+    psx_sw(c, l->ring_base + 20u, c->r[2] + 240u, pc);
+    psx_sw(c, l->ring_base + 24u, 0, pc);
+    uint32_t channel = psx_lw(c, psx_lw(c, l->ports_base + 16u, pc), pc);
+    if (direct_wait(c, pc, l, channel, loop1, loop2) != 0) return -1;
+    c->cycles += 4;
+    c->r[4] = 2;
+    c->r[5] = l->sync_arg;
+    psx_call(c, l->sync, pc);
+    return 0;
+}
+
+/* The direct image transfer: see the declaration. */
+void psx_libgpu_transfer_direct(psx_cpu *c, uint32_t pc, const psx_libgpu_direct_layout *l) {
+    uint32_t rect = c->r[4], data = c->r[5];
+    c->cycles += 13;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    if (direct_head(c, pc, l, rect, 0x80u, 0xA0u) != 0) {
+        c->r[2] = 0xFFFFFFFFu;
+        goto out;
+    }
+    c->cycles += 15;
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    c->r[4] = rect;
+    c->r[5] = data;
+    psx_call(c, psx_lw(c, table + l->table_offset, pc), pc);
+    c->cycles += 1;
+    c->r[2] = 0;
+out:
+    c->cycles += 17;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}
+
+/* The direct image move: see the declaration. */
+void psx_libgpu_move_direct(psx_cpu *c, uint32_t pc, const psx_libgpu_direct_layout *l) {
+    uint32_t rect = c->r[4], x = c->r[5], y = c->r[6];
+    c->cycles += 16;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 24u, c->r[18], pc);
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 28u, c->r[31], pc);
+    if (direct_head(c, pc, l, rect, 0x88u, 0xA8u) != 0) {
+        c->r[2] = 0xFFFFFFFFu;
+        goto out;
+    }
+    c->cycles += 8;
+    if (psx_lh(c, rect + 4u, pc) == 0) {
+        c->r[2] = 0xFFFFFFFFu;
+        goto out;
+    }
+    c->cycles += 8;
+    if (psx_lh(c, rect + 6u, pc) == 0) {
+        c->cycles += 2;
+        c->r[2] = 0xFFFFFFFFu;
+        goto out;
+    }
+    c->cycles += 35;
+    psx_sw(c, l->packet + 4u, (y << 16) | (x & 0xFFFFu), pc);
+    psx_sw(c, l->packet, psx_lw(c, rect, pc), pc);
+    psx_sw(c, l->packet + 8u, psx_lw(c, rect + 4u, pc), pc);
+    uint32_t table = psx_lw(c, l->table_word, pc);
+    c->r[4] = l->packet - 8u;
+    c->r[5] = psx_lw(c, rect, pc);
+    psx_call(c, psx_lw(c, table + 24u, pc), pc);
+    c->cycles += 1;
+    c->r[2] = 0;
+out:
+    c->cycles += 22;
+    c->r[31] = psx_lw(c, sp + 28u, pc);
+    c->r[18] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+}

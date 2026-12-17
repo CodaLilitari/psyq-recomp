@@ -1117,6 +1117,38 @@ void psx_libgpu_list_dma_start(psx_cpu *c, uint32_t pc, const psx_libgpu_list_dm
  * status-derived E1 draw-mode word out and answers 0. */
 void psx_libgpu_get_gpu_mode(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *layout);
 
+/* The direct transfer fronts' data: the queue-table word, the ring
+ * words the inline arm writes (deadline at +20, counter at +24),
+ * the port pointers, the guard's name string, the entries, the sync
+ * entry's callback argument, the table offset of the worker, and
+ * (for the move front) the packet address. */
+typedef struct psx_libgpu_direct_layout {
+    uint32_t table_word;
+    uint32_t ring_base;
+    uint32_t ports_base;
+    uint32_t str_name;
+    uint32_t guard;
+    uint32_t tick;
+    uint32_t wait;
+    uint32_t sync;
+    uint32_t sync_arg;
+    uint32_t table_offset;
+    uint32_t packet;
+} psx_libgpu_direct_layout;
+
+/* The direct image transfer (rect at a0, data at a1): guard the
+ * rect, arm the deadline inline, wait for the DMA channel and the
+ * status through the wait entry, register through the sync entry,
+ * then run the table worker at the layout's offset directly.
+ * Answers 0, or -1 when the wait fails. */
+void psx_libgpu_transfer_direct(psx_cpu *c, uint32_t pc, const psx_libgpu_direct_layout *layout);
+
+/* The direct image move (rect at a0, destination x in a1, y in a2):
+ * the transfer front's wait, then an empty width or height answers
+ * -1; otherwise the packet is built at the layout's address and
+ * the table's +24 word runs with the packet less 8. */
+void psx_libgpu_move_direct(psx_cpu *c, uint32_t pc, const psx_libgpu_direct_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;
