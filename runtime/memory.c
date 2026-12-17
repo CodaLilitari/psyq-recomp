@@ -129,6 +129,64 @@ const psx_device *psx_device_at(uint32_t physical) {
     return NULL;
 }
 
+static uint32_t disabled_devices;
+
+void psx_device_disable(uint32_t mask) { disabled_devices |= mask; }
+void psx_device_enable(uint32_t mask) { disabled_devices &= ~mask; }
+uint32_t psx_device_disabled_mask(void) { return disabled_devices; }
+
+static const struct { const char *name; uint32_t bit; } dev_names[] = {
+    {"sio0", PSX_DEV_SIO0}, {"irq", PSX_DEV_IRQ}, {"dma", PSX_DEV_DMA},
+    {"timers", PSX_DEV_TIMERS}, {"cdrom", PSX_DEV_CDROM}, {"gpu", PSX_DEV_GPU},
+    {"mdec", PSX_DEV_MDEC}, {"spu", PSX_DEV_SPU},
+};
+
+int psx_device_parse_mask(const char *spec, uint32_t *out_mask) {
+    if (!spec || !*spec || !out_mask) return -1;
+    uint32_t mask = 0;
+    const char *p = spec;
+    while (*p) {
+        size_t len = strcspn(p, ",");
+        if (len == 0) return -1;
+        uint32_t bit = 0;
+        for (size_t i = 0; i < sizeof dev_names / sizeof dev_names[0]; i++) {
+            if (strlen(dev_names[i].name) == len && memcmp(p, dev_names[i].name, len) == 0) {
+                bit = dev_names[i].bit;
+                break;
+            }
+        }
+        if (!bit) return -1;
+        mask |= bit;
+        p += len + (p[len] == ',');
+    }
+    *out_mask = mask;
+    return 0;
+}
+
+static uint32_t device_mask_for(uint32_t physical) {
+    if (physical >= 0x1F801040u && physical < 0x1F801050u) return PSX_DEV_SIO0;
+    if (physical >= 0x1F801070u && physical < 0x1F801078u) return PSX_DEV_IRQ;
+    if (physical >= 0x1F801080u && physical < 0x1F8010A0u) return PSX_DEV_DMA | PSX_DEV_MDEC;
+    if (physical >= 0x1F8010A0u && physical < 0x1F8010B0u) return PSX_DEV_DMA | PSX_DEV_GPU;
+    if (physical >= 0x1F8010B0u && physical < 0x1F8010C0u) return PSX_DEV_DMA | PSX_DEV_CDROM;
+    if (physical >= 0x1F8010C0u && physical < 0x1F8010D0u) return PSX_DEV_DMA | PSX_DEV_SPU;
+    if (physical >= 0x1F8010D0u && physical < 0x1F8010E0u) return PSX_DEV_DMA;
+    if (physical >= 0x1F8010E0u && physical < 0x1F8010F0u) return PSX_DEV_DMA | PSX_DEV_GPU;
+    if (physical >= 0x1F8010F0u && physical < 0x1F801100u) return PSX_DEV_DMA;
+    if (physical >= 0x1F801100u && physical < 0x1F801130u) return PSX_DEV_TIMERS;
+    if (physical >= 0x1F801800u && physical < 0x1F801804u) return PSX_DEV_CDROM;
+    if (physical >= 0x1F801810u && physical < 0x1F801818u) return PSX_DEV_GPU;
+    if (physical >= 0x1F801820u && physical < 0x1F801828u) return PSX_DEV_MDEC;
+    if (physical >= 0x1F801C00u && physical < 0x1F802000u) return PSX_DEV_SPU;
+    return 0;
+}
+
+static const char *first_disabled_name(uint32_t bits) {
+    for (size_t i = 0; i < sizeof dev_names / sizeof dev_names[0]; i++)
+        if (bits & dev_names[i].bit) return dev_names[i].name;
+    return "io";
+}
+
 void psx_devices_reset(void) {
     psx_events_reset();
     psx_i_stat = psx_i_mask = 0;
@@ -179,6 +237,12 @@ static io_count *count_for(uint32_t physical, uint32_t pc) {
 }
 
 void psx_memory_report(FILE *out) {
+    if (disabled_devices) {
+        fprintf(out, "disabled devices:");
+        for (size_t i = 0; i < sizeof dev_names / sizeof dev_names[0]; i++)
+            if (disabled_devices & dev_names[i].bit) fprintf(out, " %s", dev_names[i].name);
+        fprintf(out, "\n");
+    }
     fprintf(out, "register access, by address (reads/writes, first pc):\n");
     for (unsigned i = 0; i < count_used; i++) {
         for (unsigned j = i + 1; j < count_used; j++)
@@ -273,6 +337,10 @@ uint32_t psx_read_slow(psx_cpu *c, uint32_t address, int size, uint32_t pc) {
         return read_bytes(scratchpad + (physical & 0x3FF), size);
     if (physical >= 0x1F801000u && physical < 0x1F803000u) {
         const io_register *r = find_register(physical);
+        uint32_t hit = device_mask_for(physical) & disabled_devices;
+        if (hit)
+            psx_stop(PSX_STOP_ERROR, pc, "disabled device %s: %s-bit read of %s [%08x] (function %08x)",
+                     first_disabled_name(hit), size_name(size), r ? r->name : "?", physical, psx_function_owner(pc));
         const psx_device *d = psx_device_at(physical);
         uint32_t value;
         c->cycles += 2;
@@ -327,6 +395,11 @@ void psx_write_slow(psx_cpu *c, uint32_t address, uint32_t value, int size, uint
     }
     if (physical >= 0x1F801000u && physical < 0x1F803000u) {
         const io_register *r = find_register(physical);
+        uint32_t hit = device_mask_for(physical) & disabled_devices;
+        if (hit)
+            psx_stop(PSX_STOP_ERROR, pc, "disabled device %s: %s-bit write of %08x to %s [%08x] (function %08x)",
+                     first_disabled_name(hit), size_name(size), value, r ? r->name : "?", physical,
+                     psx_function_owner(pc));
         const psx_device *d = psx_device_at(physical);
         c->cycles += 2;
         write_bytes(io_bytes + (physical - 0x1F801000u), value, size);

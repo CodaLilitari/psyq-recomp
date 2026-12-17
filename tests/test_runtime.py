@@ -8449,6 +8449,40 @@ class Runtime(unittest.TestCase):
         word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
         self.assertEqual([word(0), word(4)], [0x80028001, 0x55554444])
 
+    def test_disabled_device_stops_on_mmio_and_dedicated_dma(self):
+        """Disabling a device family traps both its I/O registers and its dedicated DMA channel."""
+        a = Asm(BASE)
+        a.label("main")
+        a.li(T0, 0x1F801044)
+        a.lhu(V0, 0, T0)
+        a.jr(RA)
+        a.nop()
+        stop, _, _ = self.run_program(a, "main", "dev-sio0-off", env={"HARNESS_DISABLE_DEVICE": "sio0"})
+        self.assertEqual(stop, 4, self.last_stderr)
+        self.assertIn("disabled device sio0", self.last_stderr)
+
+        b = Asm(BASE)
+        b.label("main")
+        b.li(T0, 0x1F8010B8)
+        b.sw(ZERO, 0, T0)
+        b.jr(RA)
+        b.nop()
+        stop, _, _ = self.run_program(b, "main", "dev-cdrom-dma-off", env={"HARNESS_DISABLE_DEVICE": "cdrom"})
+        self.assertEqual(stop, 4, self.last_stderr)
+        self.assertIn("disabled device cdrom", self.last_stderr)
+
+        c = Asm(BASE)
+        c.label("main")
+        c.li(T0, 0x1F8010E0)
+        c.sw(ZERO, 0, T0)
+        c.jr(RA)
+        c.nop()
+        stop, _, _ = self.run_program(c, "main", "dev-gpu-ok", env={"HARNESS_DISABLE_DEVICE": "sio0,cdrom"})
+        self.assertEqual(stop, 5, self.last_stderr)
+        stop, _, _ = self.run_program(c, "main", "dev-gpu-off", env={"HARNESS_DISABLE_DEVICE": "gpu"})
+        self.assertEqual(stop, 4, self.last_stderr)
+        self.assertIn("disabled device gpu", self.last_stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

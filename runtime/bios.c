@@ -304,7 +304,7 @@ typedef struct {
 } bufile;
 static bufile bu_files[16];
 static uint32_t file_last_error;
-static struct { int slot, next; char pattern[32]; } file_search;
+static struct { int slot, next; char pattern[64]; } file_search;
 
 /* "bu00:name" / "bu10:name" to a slot and the name after the colon, or -1 for another device. */
 static int bu_parse(const char *text, const char **name) {

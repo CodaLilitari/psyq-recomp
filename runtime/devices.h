@@ -51,6 +51,25 @@ typedef struct psx_device {
 const psx_device *psx_device_at(uint32_t physical);
 void psx_devices_reset(void);
 
+/* Device-model shutoff gate (AGENTS.md: a library replacement is finished when its
+ * device model can be switched off). Any guest read or write to a disabled device's
+ * registers (or its dedicated DMA channel) stops the run with PSX_STOP_ERROR. */
+typedef enum {
+    PSX_DEV_SIO0   = 1u << 0,   /* 1F801040..1F80104F (controller and card port) */
+    PSX_DEV_IRQ    = 1u << 1,   /* 1F801070..1F801077 */
+    PSX_DEV_DMA    = 1u << 2,   /* all DMA registers 1F801080..1F8010FF */
+    PSX_DEV_TIMERS = 1u << 3,   /* 1F801100..1F80112F */
+    PSX_DEV_CDROM  = 1u << 4,   /* 1F801800..1F801803 and DMA3 (CD-ROM) */
+    PSX_DEV_GPU    = 1u << 5,   /* 1F801810..1F801817 and DMA2 (GPU) / DMA6 (OTC) */
+    PSX_DEV_MDEC   = 1u << 6,   /* 1F801820..1F801827 and DMA0/DMA1 (MDEC) */
+    PSX_DEV_SPU    = 1u << 7,   /* 1F801C00..1F801FFF and DMA4 (SPU) */
+} psx_dev_mask;
+
+void psx_device_disable(uint32_t mask);
+void psx_device_enable(uint32_t mask);
+uint32_t psx_device_disabled_mask(void);
+int psx_device_parse_mask(const char *spec, uint32_t *out_mask);
+
 uint32_t psx_irq_read(psx_cpu *c, uint32_t physical, int size);
 void psx_irq_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 uint32_t psx_timers_read(psx_cpu *c, uint32_t physical, int size);

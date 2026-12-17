@@ -1779,6 +1779,11 @@ int main(int argc, char **argv) {
     if (getenv("HARNESS_DISC") && psx_cdrom_open(getenv("HARNESS_DISC"))) return 1;
     if (getenv("HARNESS_CARD") && psx_card_open(0, getenv("HARNESS_CARD"))) return 1;
     if (getenv("HARNESS_CARD2") && psx_card_open(1, getenv("HARNESS_CARD2"))) return 1;
+    if (getenv("HARNESS_DISABLE_DEVICE")) {
+        uint32_t mask = 0;
+        if (psx_device_parse_mask(getenv("HARNESS_DISABLE_DEVICE"), &mask)) return 2;
+        psx_device_disable(mask);
+    }
     for (int e = 6; e < argc; e++) {
         uint32_t entry = (uint32_t)strtoul(argv[e], NULL, 0);
         static psx_cpu cpu;

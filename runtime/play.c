@@ -271,7 +271,8 @@ static void poll_pad(void) {
 static int usage(void) {
     fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] "
                     "[--report FILE] [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] "
-                    "[--budget CYCLES] [--scale N] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd]\n");
+                    "[--budget CYCLES] [--scale N] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd] "
+                    "[--disable-device NAMES]\n");
     return 2;
 }
 
@@ -293,6 +294,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--unthrottled")) unthrottled = 1;
         else if (!strcmp(argv[i], "--card") && i + 1 < argc) arg_cards[0] = argv[++i];
         else if (!strcmp(argv[i], "--card2") && i + 1 < argc) arg_cards[1] = argv[++i];
+        else if (!strcmp(argv[i], "--disable-device") && i + 1 < argc) {
+            uint32_t mask = 0;
+            if (psx_device_parse_mask(argv[++i], &mask)) {
+                fprintf(stderr, "unknown device in --disable-device: %s\n", argv[i]);
+                return 2;
+            }
+            psx_device_disable(mask);
+        }
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
         else arg_exe = argv[i];
