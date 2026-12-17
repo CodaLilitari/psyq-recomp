@@ -1646,6 +1646,42 @@ class Runtime(unittest.TestCase):
         self.assertEqual(got(0x88)[2:], [0xE6, 2])
         self.assertEqual(got(0x9C)[2:], [0xE7, 1])
 
+    def test_native_init_sequences(self):
+        """The twin seven-call init sequences. Six sequence
+        callees share one recording stub (six calls each run);
+        each twin's final callee records the kept arguments;
+        both mark the done word and answer 1."""
+        a = Asm(BASE)
+        self._record_stub(a, "seq", 0x60, 0x170)
+        self._record_stub(a, "fina", 0x74, 0x174)
+        self._record_stub(a, "finb", 0x88, 0x178)
+        a.label("seqa"); a.jr(RA); a.nop()                  # natives (tests/harness.c)
+        a.label("seqb"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for off in (0x40, 0x44, 0x48, 0x4C, 0x50, 0x54):
+            a.li(T1, a.labels["seq"]); a.sw(T1, off, S0)
+        a.li(T1, a.labels["fina"]); a.sw(T1, 0x58, S0)
+        a.li(T1, a.labels["finb"]); a.sw(T1, 0x5C, S0)
+        a.li(A0, 0xA0); a.li(A1, 0xB1); a.li(A2, 0xC2); a.li(A3, 0xD3)
+        a.jal("seqa"); a.nop(); a.sw(V0, 0x104, S0)
+        a.li(A0, 0x1A); a.li(A1, 0x2B); a.li(A2, 0x3C); a.li(A3, 0x4D)
+        a.jal("seqb"); a.nop(); a.sw(V0, 0x108, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "initseq",
+            overrides={"seqa": "harness_etc_init_seq_a", "seqb": "harness_etc_init_seq_b"},
+            roots=["seq", "fina", "finb"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([word(0x104), word(0x108)], [1, 1])
+        self.assertEqual(word(0x100), 1)                    # the done word
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60), [0, 0x2B, 0xE6, 12])    # last seq call: a0 zeroed
+        self.assertEqual(got(0x74), [0xA0, 0xB1, 0xE7, 1])
+        self.assertEqual(got(0x88), [0x1A, 0x2B, 0xE8, 1])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

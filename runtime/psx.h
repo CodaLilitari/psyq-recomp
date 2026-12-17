@@ -548,6 +548,20 @@ typedef struct psx_libetc_tableclear_layout {
  * run the two tail stubs and take the return address back. */
 void psx_libetc_table_clear(psx_cpu *c, uint32_t pc, const psx_libetc_tableclear_layout *layout);
 
+/* A seven-call sequence's callees with their return addresses
+ * and the done word. */
+typedef struct psx_libetc_initseq_layout {
+    uint32_t clear_fn, clear_ret, stub_a, ret_a, plant_fn, plant_ret,
+        stub_b, ret_b, stub_c, ret_c, setup_fn, setup_ret,
+        final_fn, final_ret, done_word;
+} psx_libetc_initseq_layout;
+
+/* Keep the four arguments across the clear, stub A, the
+ * plant, stub B, stub C on 0 and the set-up; then run the
+ * final callee on the kept arguments, mark the done word 1
+ * and answer 1. */
+void psx_libetc_init_sequence(psx_cpu *c, uint32_t pc, const psx_libetc_initseq_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
