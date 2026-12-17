@@ -385,6 +385,16 @@ void harness_gpu_set_state_word(psx_cpu *c) {
     static const psx_libgpu_debug_layout l = {0x80100282u, 0x80100290u, 0x801002DCu};
     psx_libgpu_set_state_word(c, 0, &l);
 }
+void harness_gpu_font_flush(psx_cpu *c) {
+    psx_libgpu_font_layout l;
+    l.structs = 0x80100380u;
+    l.count_word = 0x80100244u;
+    l.cur_word = 0x80100248u;
+    l.prim_setup = psx_lw(c, 0x80100258u, 0);
+    l.prim_set = psx_lw(c, 0x8010025Cu, 0);
+    l.flush = psx_lw(c, 0x80100260u, 0);
+    psx_libgpu_font_flush(c, 0, &l);
+}
 void harness_gpu_move_dispatch(psx_cpu *c) {
     psx_libgpu_move_layout l;
     l.guard = psx_lw(c, 0x80100264u, 0);

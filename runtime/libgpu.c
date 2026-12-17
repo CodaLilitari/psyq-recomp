@@ -827,6 +827,229 @@ void psx_libgpu_move_dispatch(psx_cpu *c, uint32_t pc, const psx_libgpu_move_lay
     c->r[29] += 32u;
 }
 
+/* The font flush: render one of the layout's 48-byte text streams
+ * into 16-byte character packets. The stream is chosen by a0 when it
+ * is in range of the layout's count word, else by its current-index
+ * word (a stream with no text there answers 0). The stream's fields:
+ * +7 a flag byte, +8/+10 the origin, +12/+14 the extent, +28 the
+ * remaining count, +32 the packet pointer, +36 the text, +44 a wrap
+ * flag. Characters advance 8 pixels (tab 32, wrapping at the extent
+ * unless the flag forbids it); newline and wrapping move down 8,
+ * stopping at the lower extent; "~c" followed by three digit
+ * characters sets the colour (each digit less '0', shifted left 4;
+ * the default is 128,128,128). Other characters map to 8x8 font
+ * cells (letters fold together) and emit a packet through the
+ * layout's prim entry. At the end the prim entry may run once more
+ * on the stream itself, the extent may be rewritten from what was
+ * actually used, the flush entry runs on stream+16, the word at
+ * stream+40 and the text's first byte are cleared, and stream+16 is
+ * answered. */
+void psx_libgpu_font_flush(psx_cpu *c, uint32_t pc, const psx_libgpu_font_layout *l) {
+    uint32_t arg = c->r[4];
+    c->cycles += 31;
+    c->r[29] -= 80u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 28u, 128, pc);
+    psx_sw(c, sp + 32u, 128, pc);
+    psx_sw(c, sp + 76u, c->r[31], pc);
+    psx_sw(c, sp + 72u, c->r[30], pc);
+    psx_sw(c, sp + 68u, c->r[23], pc);
+    psx_sw(c, sp + 64u, c->r[22], pc);
+    psx_sw(c, sp + 60u, c->r[21], pc);
+    psx_sw(c, sp + 56u, c->r[20], pc);
+    psx_sw(c, sp + 52u, c->r[19], pc);
+    psx_sw(c, sp + 48u, c->r[18], pc);
+    psx_sw(c, sp + 44u, c->r[17], pc);
+    psx_sw(c, sp + 40u, c->r[16], pc);
+    psx_sw(c, sp + 20u, 0, pc);
+    psx_sw(c, sp + 36u, 128, pc);
+    uint32_t index = arg;
+    int chosen = 0;
+    if ((int32_t)arg >= 0) {
+        c->cycles += 10;
+        if ((int32_t)arg < (int32_t)psx_lw(c, l->count_word, pc)) chosen = 1;
+    }
+    if (!chosen) {
+        c->cycles += 20;
+        index = psx_lw(c, l->cur_word, pc);
+        if (psx_lw(c, l->structs + index * 48u + 36u, pc) == 0) {
+            c->cycles += 2;
+            c->r[2] = 0;
+            goto epilogue;
+        }
+    }
+    {
+    uint32_t s = l->structs + index * 48u;
+    c->cycles += 59;
+    psx_sw(c, sp + 16u, s + 16u, pc);
+    uint32_t text = psx_lw(c, s + 36u, pc);
+    uint32_t left = psx_lw(c, s + 28u, pc);
+    int32_t x = psx_lh(c, s + 8u, pc);
+    int32_t y = psx_lh(c, s + 10u, pc);
+    int32_t w = psx_lh(c, s + 12u, pc);
+    int32_t h = psx_lh(c, s + 14u, pc);
+    psx_sw(c, sp + 24u, (uint32_t)(y + h), pc);
+    uint32_t prim = psx_lw(c, s + 32u, pc);
+    uint32_t nowrap = psx_lw(c, s + 44u, pc);
+    c->r[4] = s + 16u;
+    psx_call(c, l->prim_setup, pc);
+    int32_t xlimit = x + w;
+    c->cycles += 2;
+    for (;;) {
+        c->cycles += 12;
+        uint32_t byte = psx_lbu(c, text, pc);
+        if ((int8_t)byte == 0) break;
+        PSX_LOOP(c, pc + 0x284u);
+        c->cycles += 2;
+        if (left == 0) break;
+        c->cycles += 4;
+        int32_t ch = (int8_t)byte;
+        int32_t newline = 0;
+        if (ch == 32) {
+            c->cycles += 1;
+            x += 8;
+            c->cycles += 3;
+            if (x < xlimit) goto advance;
+            c->cycles += 2;
+            if (nowrap != 0) goto advance;
+            c->cycles += 1;
+            newline = 1;
+            goto line_end;
+        }
+        c->cycles += 3;
+        if (ch >= 33) {
+            c->cycles += 3;
+            if (ch == 126) {
+                c->cycles += 9;
+                text += 1u;
+                if ((int8_t)psx_lb(c, text, pc) != 99) goto line_end;
+                c->cycles += 31;
+                text += 1u;
+                int32_t d1 = (int8_t)psx_lb(c, text, pc);
+                text += 1u;
+                int32_t d2 = (int8_t)psx_lb(c, text, pc);
+                text += 1u;
+                psx_sw(c, sp + 28u, (uint32_t)((d1 - 48) << 4), pc);
+                int32_t d3 = (int8_t)psx_lb(c, text, pc);
+                psx_sw(c, sp + 32u, (uint32_t)((d2 - 48) << 4), pc);
+                psx_sw(c, sp + 36u, (uint32_t)((d3 - 48) << 4), pc);
+                goto line_end;
+            }
+            goto glyph;
+        }
+        c->cycles += 2;
+        if (ch == 9) {
+            c->cycles += 2;
+            x += 32;
+            c->cycles += 3;
+            if (x < xlimit) goto advance;
+            c->cycles += 2;
+            if (nowrap != 0) goto advance;
+            c->cycles += 1;
+            newline = 1;
+            goto line_end;
+        }
+        c->cycles += 2;
+        if (ch == 10) {
+            c->cycles += 1;
+            newline = 1;
+            goto line_end;
+        }
+        c->cycles += 2;
+    glyph:
+        {
+        c->cycles += 10;
+        uint32_t ub = psx_lbu(c, text, pc);
+        int32_t cell;
+        if (ub - 97u < 26u) {
+            c->cycles += 3;
+            cell = (int8_t)ub - 64;
+        } else {
+            c->cycles += 2;
+            cell = (int8_t)ub - 32;
+        }
+        c->cycles += 2;
+        int32_t t = cell;
+        if (cell < 0) {
+            c->cycles += 1;
+            t = cell + 15;
+        }
+        c->cycles += 44;
+        int32_t row = t >> 4;
+        int32_t col = cell - (row << 4);
+        psx_sb(c, prim + 12u, (uint32_t)(col << 3), pc);
+        psx_sb(c, prim + 13u, (uint32_t)(row << 3), pc);
+        psx_sh(c, prim + 8u, (uint32_t)x, pc);
+        psx_sh(c, prim + 10u, (uint32_t)y, pc);
+        psx_sb(c, prim + 4u, psx_lbu(c, sp + 28u, pc), pc);
+        psx_sb(c, prim + 5u, psx_lbu(c, sp + 32u, pc), pc);
+        psx_sb(c, prim + 6u, psx_lbu(c, sp + 36u, pc), pc);
+        c->r[4] = psx_lw(c, sp + 16u, pc);
+        c->r[5] = prim;
+        prim += 16u;
+        psx_call(c, l->prim_set, pc);
+        }
+        c->cycles += 1;
+        x += 8;
+        c->cycles += 3;
+        if (x < xlimit) goto advance;
+        c->cycles += 2;
+        if (nowrap != 0) goto advance;
+        c->cycles += 1;
+        newline = 1;
+    line_end:
+        c->cycles += 2;
+        if (!newline) goto advance;
+        c->cycles += 9;
+        if ((int32_t)psx_lw(c, sp + 20u, pc) < x) {
+            c->cycles += 2;
+            psx_sw(c, sp + 20u, (uint32_t)x, pc);
+        }
+        c->cycles += 14;
+        y += 8;
+        x = psx_lh(c, s + 8u, pc);
+        if (!(y < (int32_t)psx_lw(c, sp + 24u, pc))) break;
+    advance:
+        c->cycles += 2;
+        text += 1u;
+        left -= 1u;
+    }
+    c->cycles += 8;
+    if (psx_lbu(c, s + 7u, pc) != 0) {
+        c->cycles += 7;
+        c->r[4] = psx_lw(c, sp + 16u, pc);
+        c->r[5] = s;
+        psx_call(c, l->prim_set, pc);
+        c->cycles += 2;
+        if (nowrap != 0) {
+            c->cycles += 22;
+            psx_sh(c, s + 12u, psx_lw(c, sp + 20u, pc) - psx_lhu(c, s + 8u, pc), pc);
+            psx_sh(c, s + 14u, (uint32_t)(y - ((int32_t)psx_lhu(c, s + 10u, pc) - 8)), pc);
+        }
+    }
+    c->cycles += 7;
+    c->r[4] = psx_lw(c, sp + 16u, pc);
+    psx_call(c, l->flush, pc);
+    c->cycles += 14;
+    c->r[2] = psx_lw(c, sp + 16u, pc);
+    psx_sw(c, s + 40u, 0, pc);
+    psx_sb(c, psx_lw(c, s + 36u, pc), 0, pc);
+    }
+epilogue:
+    c->cycles += 52;
+    c->r[31] = psx_lw(c, sp + 76u, pc);
+    c->r[30] = psx_lw(c, sp + 72u, pc);
+    c->r[23] = psx_lw(c, sp + 68u, pc);
+    c->r[22] = psx_lw(c, sp + 64u, pc);
+    c->r[21] = psx_lw(c, sp + 60u, pc);
+    c->r[20] = psx_lw(c, sp + 56u, pc);
+    c->r[19] = psx_lw(c, sp + 52u, pc);
+    c->r[18] = psx_lw(c, sp + 48u, pc);
+    c->r[17] = psx_lw(c, sp + 44u, pc);
+    c->r[16] = psx_lw(c, sp + 40u, pc);
+    c->r[29] += 80u;
+}
+
 /* The debug-level setter: store a0's low byte at the layout's debug
  * base; when it is nonzero, report the state (the layout's string with
  * the bytes at base, base-2 and base+1) through the layout's print

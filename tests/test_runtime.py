@@ -3214,6 +3214,89 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x12C), uword(0x130), uword(0x134)),
                          (0xFFFFFFFF, 0xFFFFFFFF, 1))
 
+    def test_native_libgpu_font_flush(self):
+        """The font flush renders 'Ab~c123Z' into three 16-byte packets
+        (letters folded to the same cells, the ~c escape recolours the
+        third), wraps at the width, stops at the height on the
+        newline, clears the stream's word and first text byte, and
+        answers stream+16; a negative index with an empty current
+        stream answers 0; an out-of-range index falls back to the
+        current stream."""
+        a = Asm(BASE)
+        a.label("setupstub")
+        a.li(T9, DATA); a.sw(A0, 0x00, T9)
+        a.lw(T2, 0x30, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x30, T9)
+        a.jr(RA); a.nop()
+        a.label("primstub")
+        a.li(T9, DATA); a.sw(A0, 0x34, T9); a.sw(A1, 0x38, T9)
+        a.lw(T2, 0x3C, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x3C, T9)
+        a.jr(RA); a.nop()
+        a.label("flushstub")
+        a.li(T9, DATA); a.sw(A0, 0x04, T9)
+        a.lw(T2, 0x40, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x40, T9)
+        a.jr(RA); a.nop()
+        a.label("fontf"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["setupstub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, a.labels["primstub"]); a.sw(T1, 0x25C, S0)
+        a.li(T1, a.labels["flushstub"]); a.sw(T1, 0x260, S0)
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x244, S0)            # count = 1
+        s = 0x380
+        a.sb(ZERO, s + 7, S0)
+        a.li(T1, 16); a.sh(T1, s + 8, S0)
+        a.li(T1, 8); a.sh(T1, s + 10, S0)
+        a.li(T1, 24); a.sh(T1, s + 12, S0)
+        a.li(T1, 16); a.sh(T1, s + 14, S0)
+        a.li(T1, 100); a.sw(T1, s + 28, S0)
+        a.li(T1, DATA + 0x480); a.sw(T1, s + 32, S0)
+        a.li(T1, DATA + 0x400); a.sw(T1, s + 36, S0)
+        a.li(T1, 0x777); a.sw(T1, s + 40, S0)
+        a.sw(ZERO, s + 44, S0)
+        for i, ch in enumerate(b"Ab~c123Z\nQ\x00"):
+            a.li(T1, ch); a.sb(T1, 0x400 + i, S0)
+        a.addiu(A0, ZERO, 0)
+        a.jal("fontf"); a.nop(); a.sw(V0, 0x100, S0)
+        for i, src in enumerate((0x00, 0x04, 0x30, 0x3C, 0x40)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, 0x104 + 4 * i, S0)
+        for pi in range(3):
+            for j, off in enumerate((4, 8, 12)):
+                a.lw(T1, 0x480 + 16 * pi + off, S0); a.nop()
+                a.sw(T1, 0x118 + 12 * pi + 4 * j, S0)
+        a.lw(T1, s + 40, S0); a.nop(); a.sw(T1, 0x13C, S0)
+        a.lbu(T1, 0x400, S0); a.nop(); a.sw(T1, 0x140, S0)
+        a.addiu(T1, ZERO, 1); a.sw(T1, 0x248, S0)            # current = 1 (empty)
+        a.li(A0, -1)
+        a.jal("fontf"); a.nop(); a.sw(V0, 0x144, S0)
+        a.lw(T1, 0x30, S0); a.nop(); a.sw(T1, 0x148, S0)
+        a.sw(ZERO, 0x248, S0)                                # current = 0
+        a.li(T1, 0x51); a.sb(T1, 0x400, S0)                  # 'Q'
+        a.sb(ZERO, 0x401, S0)
+        a.li(T1, DATA + 0x480); a.sw(T1, s + 32, S0)
+        a.addiu(A0, ZERO, 5)
+        a.jal("fontf"); a.nop(); a.sw(V0, 0x14C, S0)
+        a.lw(T1, 0x3C, S0); a.nop(); a.sw(T1, 0x150, S0)
+        a.lw(T1, 0x480 + 12, S0); a.nop(); a.sw(T1, 0x154, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpufontflush",
+            overrides={"fontf": "harness_gpu_font_flush"},
+            roots=["setupstub", "primstub", "flushstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        env = DATA + 0x380 + 16
+        self.assertEqual(uword(0x100), env)
+        self.assertEqual(tuple(uword(0x104 + 4 * i) for i in range(5)),
+                         (env, env, 1, 3, 1))
+        self.assertEqual(tuple(uword(0x118 + 4 * i) for i in range(9)),
+                         (0x00808080, 0x00080010, 0x1008,
+                          0x00808080, 0x00080018, 0x1010,
+                          0x00302010, 0x00080020, 0x1850))
+        self.assertEqual((uword(0x13C), uword(0x140)), (0, 0))
+        self.assertEqual((uword(0x144), uword(0x148)), (0, 1))
+        self.assertEqual((uword(0x14C), uword(0x150), uword(0x154)), (env, 4, 0x1808))
+
     def test_native_libgpu_display(self):
         """The byte fill and the display setter: the fill writes the byte
         count times (and nothing at count zero, answering -1 either way);

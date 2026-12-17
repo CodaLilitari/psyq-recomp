@@ -870,6 +870,22 @@ typedef struct psx_libgpu_move_layout {
  * the packet less 8, 20, 0). */
 void psx_libgpu_move_dispatch(psx_cpu *c, uint32_t pc, const psx_libgpu_move_layout *layout);
 
+/* The addresses the font flush needs: the 48-byte stream array, the
+ * stream-count word, the current-index word, the prim set-up entry,
+ * the prim entry, and the flush entry. */
+typedef struct psx_libgpu_font_layout {
+    uint32_t structs;
+    uint32_t count_word;
+    uint32_t cur_word;
+    uint32_t prim_setup;
+    uint32_t prim_set;
+    uint32_t flush;
+} psx_libgpu_font_layout;
+
+/* The font flush: render a text stream into character packets,
+ * answering stream+16 (0 when the current stream has no text). */
+void psx_libgpu_font_flush(psx_cpu *c, uint32_t pc, const psx_libgpu_font_layout *layout);
+
 /* The print-then-+8 dispatch: optional level-2 print, then the +8
  * worker with (the table's +24 word, a0, 0, 0). */
 void psx_libgpu_print_dispatch8(psx_cpu *c, uint32_t pc, const psx_libgpu_dispatch_layout *layout);
