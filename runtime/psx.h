@@ -349,6 +349,21 @@ typedef struct psx_libetc_format_layout {
  * nibbles as '0'-based digits at a1+2 and a1+3. */
 void psx_libetc_format_code(psx_cpu *c, uint32_t pc, const psx_libetc_format_layout *layout);
 
+/* Map a0: 0 to 0, 1 to 2, 2 to 1, 4 to 3, anything else to
+ * itself with 0x8000 set. */
+void psx_libetc_map_code(psx_cpu *c, uint32_t pc);
+
+/* The triple call's parts: one callee with three return
+ * addresses, a halfword cell and a shift word. */
+typedef struct psx_libetc_triple_layout {
+    uint32_t callee, ret1, ret2, ret3, half_addr, shift_word;
+} psx_libetc_triple_layout;
+
+/* With s = the halfword cell shifted up by the shift word, run
+ * the callee on (2, s), (0, s) and (3, a0, a1); answer the
+ * original a1. */
+void psx_libetc_triple_call(psx_cpu *c, uint32_t pc, const psx_libetc_triple_layout *layout);
+
 /* Table calls: the callee is the word at table + entry_off, where
  * table is itself the word at table_word. The frame matches the
  * one-call wrappers above. */
@@ -887,6 +902,18 @@ typedef struct psx_libcd_install_set_layout {
 } psx_libcd_install_set_layout;
 
 void psx_libcd_install_set(psx_cpu *c, uint32_t pc, const psx_libcd_install_set_layout *layout);
+
+/* Four callees and their return addresses, for the composed
+ * sector read. */
+typedef struct psx_libcd_readat_layout {
+    uint32_t to_pos, ret1, control, ret2, start, ret3, wait, ret4;
+} psx_libcd_readat_layout;
+
+/* Convert a1 to a position in a stack buffer, send command 2
+ * with it and no result, start a read of a0 sectors to a2 in
+ * mode 0x80, wait, and answer whether the wait's answer was
+ * under 1. */
+void psx_libcd_read_at(psx_cpu *c, uint32_t pc, const psx_libcd_readat_layout *layout);
 
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {

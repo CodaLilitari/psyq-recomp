@@ -1522,6 +1522,44 @@ void psx_libcd_install_set(psx_cpu *c, uint32_t pc, const psx_libcd_install_set_
     c->r[2] = l->answer;
 }
 
+void psx_libcd_read_at(psx_cpu *c, uint32_t pc, const psx_libcd_readat_layout *l) {
+    uint32_t sectors = c->r[4], position = c->r[5], dest = c->r[6];
+    c->cycles += 12;
+    c->r[29] -= 40u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 28u, c->r[17], pc);
+    psx_sw(c, sp + 24u, c->r[16], pc);
+    psx_sw(c, sp + 32u, c->r[31], pc);
+    c->r[4] = position;
+    c->r[5] = sp + 16u;
+    c->r[31] = l->ret1;
+    psx_call(c, l->to_pos, pc);
+    c->cycles += 4;
+    c->r[4] = 2;
+    c->r[5] = sp + 16u;
+    c->r[31] = l->ret2;
+    c->r[6] = 0;
+    psx_call(c, l->control, pc);
+    c->cycles += 4;
+    c->r[4] = sectors;
+    c->r[5] = dest;
+    c->r[31] = l->ret3;
+    c->r[6] = 0x80u;
+    psx_call(c, l->start, pc);
+    c->cycles += 3;
+    c->r[4] = 0;
+    c->r[31] = l->ret4;
+    c->r[5] = 0;
+    psx_call(c, l->wait, pc);
+    c->cycles += 18;
+    uint32_t answer = c->r[2] < 1u;
+    c->r[31] = psx_lw(c, sp + 32u, pc);
+    c->r[17] = psx_lw(c, sp + 28u, pc);
+    c->r[16] = psx_lw(c, sp + 24u, pc);
+    c->r[29] += 40u;
+    c->r[2] = answer;
+}
+
 void psx_libcd_init_light(psx_cpu *c, uint32_t pc, const psx_libcd_light_layout *l) {
     c->cycles += 16;
     uint32_t sp = chain_frame_open(c, pc);

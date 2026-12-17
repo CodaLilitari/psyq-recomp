@@ -928,6 +928,67 @@ class Runtime(unittest.TestCase):
         self.assertEqual((ram[0x1D0:0x1D6], ram[0x1D8:0x1DE], ram[0x1E0:0x1E6]),
                          (b"AB2:EF", b"AB25EF", b"AB0/EF"))
 
+    def test_native_map_triple_readat(self):
+        """The code mapper, the triple call and the composed
+        sector read. The triple's stub appends each call's
+        (a0, a1, a2); the read's four stubs check the position
+        buffer is shared between the conversion and the send."""
+        a = Asm(BASE)
+        a.label("app")                                      # appends (a0, a1, a2) at the cursor
+        a.li(T9, DATA); a.lw(T2, 0xB8, T9); a.nop()
+        a.addu(T3, T9, T2)
+        a.sw(A0, 0, T3); a.sw(A1, 4, T3); a.sw(A2, 8, T3)
+        a.addiu(T2, T2, 12); a.sw(T2, 0xB8, T9)
+        a.li(V0, 0); a.jr(RA); a.nop()
+        self._record_stub(a, "sA", 0x80, 0x5C)
+        self._record_stub(a, "sB", 0x90, 0x60)
+        self._record_stub(a, "sC", 0xA0, 0x64)
+        self._record_stub(a, "sD", 0x140, 0x68)
+        a.label("map"); a.jr(RA); a.nop()                   # natives (tests/harness.c)
+        a.label("triple"); a.jr(RA); a.nop()
+        a.label("readat"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x100
+        for value in (0, 1, 2, 3, 4, 5, -7, 0x1234):
+            a.li(A0, value); a.jal("map"); a.nop()
+            a.sw(V0, out, S0); out += 4
+        a.li(T1, a.labels["app"]); a.sw(T1, 0x50, S0)
+        a.li(T1, 0xC0); a.sw(T1, 0xB8, S0)                  # the append cursor
+        a.li(T1, 0x15); a.sh(T1, 0x130, S0)
+        a.li(T1, 2); a.sw(T1, 0x134, S0)
+        a.li(A0, 0xAA); a.li(A1, 0xBB); a.jal("triple"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        for i, name in enumerate(("sA", "sB", "sC", "sD")):
+            a.li(T1, a.labels[name]); a.sw(T1, 0x40 + 4 * i, S0)
+        a.li(A0, 9); a.li(A1, 12345); a.li(A2, DATA + 0x180)
+        a.jal("readat"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.li(T1, 2); a.sw(T1, 0x68, S0)                     # the wait answers 2 now
+        a.li(A0, 9); a.li(A1, 12345); a.li(A2, DATA + 0x180)
+        a.jal("readat"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "maptrip",
+            overrides={"map": "harness_etc_map_code",
+                       "triple": "harness_etc_triple_call",
+                       "readat": "harness_cd_read_at"},
+            roots=["app", "sA", "sB", "sC", "sD"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        got = lambda base: [word(base + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual([word(0x100 + 4 * i) for i in range(8)],
+                         [0, 2, 1, 0x8003, 3, 0x8005, 0xFFFFFFF9, 0x9234])
+        calls = [[word(0xC0 + 12 * i + 4 * j) for j in range(3)] for i in range(3)]
+        self.assertEqual(calls, [[2, 0x54, 0], [0, 0x54, 0], [3, 0xAA, 0xBB]])
+        self.assertEqual(word(0x120), 0xBB)                 # the triple answers a1
+        # read_at: position in, shared buffer, start (9, dest, 0x80), wait
+        self.assertEqual(got(0x80)[:1] + got(0x80)[3:], [12345, 2])
+        self.assertEqual(got(0x90)[0], 2)
+        self.assertEqual(word(0x84), word(0x94))            # the same stack buffer
+        self.assertEqual(got(0xA0), [9, DATA + 0x180, 0xF3, 2])
+        self.assertEqual((word(0x124), word(0x128)), (1, 0))
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

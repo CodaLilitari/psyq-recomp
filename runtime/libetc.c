@@ -650,6 +650,73 @@ void psx_libetc_format_code(psx_cpu *c, uint32_t pc, const psx_libetc_format_lay
     c->r[2] = value - ((uint32_t)high << 4) + 0x30u;
 }
 
+void psx_libetc_map_code(psx_cpu *c, uint32_t pc) {
+    (void)pc;
+    uint32_t value = c->r[4];
+    uint32_t answer;
+    c->cycles += 3;
+    if (value == 1u) {
+        c->cycles += 1;
+        answer = 2;
+    } else {
+        c->cycles += 3;
+        if ((int32_t)value < 2) {
+            c->cycles += 2;
+            if (value == 0u) {
+                answer = 0;
+            } else {
+                c->cycles += 2;
+                answer = value | 0x8000u;
+            }
+        } else {
+            c->cycles += 3;
+            if (value == 2u) {
+                answer = 1;
+            } else {
+                c->cycles += 3;
+                if (value != 4u) {
+                    answer = value | 0x8000u;
+                } else {
+                    c->cycles += 2;
+                    answer = 3;
+                }
+            }
+        }
+    }
+    c->cycles += 2;
+    c->r[2] = answer;
+}
+
+void psx_libetc_triple_call(psx_cpu *c, uint32_t pc, const psx_libetc_triple_layout *l) {
+    uint32_t first_arg = c->r[4], second_arg = c->r[5];
+    c->cycles += 24;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 20u, c->r[17], pc);
+    psx_sw(c, sp + 16u, c->r[16], pc);
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    c->r[4] = 2;
+    c->r[31] = l->ret1;
+    c->r[5] = psx_lhu(c, l->half_addr, pc) << (psx_lw(c, l->shift_word, pc) & 31u);
+    psx_call(c, l->callee, pc);
+    c->cycles += 2;
+    c->r[31] = l->ret2;
+    c->r[4] = 0;
+    psx_call(c, l->callee, pc);
+    c->cycles += 4;
+    c->r[4] = 3;
+    c->r[5] = first_arg;
+    c->r[31] = l->ret3;
+    c->r[6] = second_arg;
+    psx_call(c, l->callee, pc);
+    c->cycles += 18;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[17] = psx_lw(c, sp + 20u, pc);
+    c->r[16] = psx_lw(c, sp + 16u, pc);
+    c->r[29] += 32u;
+    c->r[2] = second_arg;
+}
+
 void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *l) {
     c->cycles += 4;
     uint32_t sp = call_frame_open(c, pc);

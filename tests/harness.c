@@ -312,6 +312,17 @@ void harness_etc_format_code(psx_cpu *c) {
     static const psx_libetc_format_layout layout = {0x801001C0u};
     psx_libetc_format_code(c, 0, &layout);
 }
+void harness_etc_map_code(psx_cpu *c) { psx_libetc_map_code(c, 0); }
+void harness_etc_triple_call(psx_cpu *c) {
+    psx_libetc_triple_layout layout;
+    layout.callee = psx_lw(c, 0x80100050u, 0);
+    layout.ret1 = 0xE1u;
+    layout.ret2 = 0xE2u;
+    layout.ret3 = 0xE3u;
+    layout.half_addr = 0x80100130u;
+    layout.shift_word = 0x80100134u;
+    psx_libetc_triple_call(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);
@@ -369,6 +380,18 @@ void harness_cd_install_set(psx_cpu *c) {
     layout.ret2 = 0xF2u;
     layout.answer = 0x8765u;
     psx_libcd_install_set(c, 0, &layout);
+}
+void harness_cd_read_at(psx_cpu *c) {
+    psx_libcd_readat_layout layout;
+    layout.to_pos = psx_lw(c, 0x80100040u, 0);
+    layout.ret1 = 0xF1u;
+    layout.control = psx_lw(c, 0x80100044u, 0);
+    layout.ret2 = 0xF2u;
+    layout.start = psx_lw(c, 0x80100048u, 0);
+    layout.ret3 = 0xF3u;
+    layout.wait = psx_lw(c, 0x8010004Cu, 0);
+    layout.ret4 = 0xF4u;
+    psx_libcd_read_at(c, 0, &layout);
 }
 void harness_cd_init_light(psx_cpu *c) {
     psx_libcd_light_layout layout;
