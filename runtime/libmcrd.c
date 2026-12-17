@@ -12,8 +12,8 @@
 enum {
     MC_FUNC_EXIST      = 1,
     MC_FUNC_ACCEPT     = 2,
-    MC_FUNC_READ_FILE  = 4,
-    MC_FUNC_WRITE_FILE = 5,
+    MC_FUNC_READ_FILE  = 3,
+    MC_FUNC_WRITE_FILE = 4,
 };
 
 enum {
