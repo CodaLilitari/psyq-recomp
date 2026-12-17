@@ -188,6 +188,38 @@ void psx_libetc_store_changed(psx_cpu *c, uint32_t pc, const psx_libetc_changed_
 /* Zero a1 words at a0. */
 void psx_libetc_clear_words(psx_cpu *c, uint32_t pc);
 
+/* The state tick's data: a word holding the completion callback. */
+typedef struct psx_libetc_tick_layout {
+    uint32_t callback_word;
+} psx_libetc_tick_layout;
+
+/* Tick the channel struct at a0: bump its counter at +76, then run
+ * its state byte (+70) and sub-count (+74): state 1 counts to 2,
+ * then sets +73 to 2 and the state to 255; other nonzero states
+ * count to 4, then run the callback when +73 is set. Afterwards,
+ * unless the byte at the +60 word's address is 243, write 255 and
+ * 0 to the +48 word's address and clear the byte at +232. */
+void psx_libetc_state_tick(psx_cpu *c, uint32_t pc, const psx_libetc_tick_layout *layout);
+
+/* The value adjust's data: the base word of its parameter block
+ * (table pointer at +0, enable at +36, shift at +40, modulus at
+ * +44, mask source at +48). */
+typedef struct psx_libetc_adjust_layout {
+    uint32_t base_word;
+} psx_libetc_adjust_layout;
+
+/* Adjust a1 and maybe store it: when enabled, round a1 up by the
+ * modulus and mask it unless it divides evenly (a zero modulus
+ * breaks, as in the guest); shift the result down; a0 of -2
+ * answers it unshifted, -1 answers it shifted to 16 bits, and any
+ * other a0 stores the shifted halfword into the table and answers
+ * the unshifted value. */
+void psx_libetc_adjust_value(psx_cpu *c, uint32_t pc, const psx_libetc_adjust_layout *layout);
+
+/* A fixed busy delay: sixty rounds of a multiply-by-13 on the
+ * stack, no arguments and no answer. */
+void psx_libetc_busy_delay(psx_cpu *c, uint32_t pc);
+
 /* libcd's position conversions: three BCD bytes (minutes, seconds, frames at 75 a second)
  * at a0 to a sector number in v0, counting the two-second pregap; and back, from a sector
  * in a0 to the bytes at a1, returning a1. Pure: no device, no library state. */

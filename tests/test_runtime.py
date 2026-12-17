@@ -365,6 +365,100 @@ class Runtime(unittest.TestCase):
         self.assertEqual([word(0x138 + 4 * i) for i in range(6)],
                          [0x1234, 0x1234, 0x88, 0, 0, 0xEE])
 
+    def test_native_libetc_tick_adjust_delay(self):
+        """The state tick, the value adjust and the busy delay. The
+        tick bumps +76 each call; state 1 counts +74 to 2 and then
+        finishes (state 255, +73 = 2); another state counts to 4 and
+        runs the callback when +73 is set; the tail writes 255/0
+        through +48 and clears +232 unless the +60 byte is 243. The
+        adjust rounds by the modulus and masks, shifts, and stores
+        or answers by index. The delay just runs."""
+        a = Asm(BASE)
+        a.label("cbstub")
+        a.li(T9, DATA); a.lw(T2, 0x28, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x28, T9)
+        a.sw(A0, 0x2C, T9); a.jr(RA); a.nop()
+        a.label("tick"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("adjust"); a.jr(RA); a.nop()
+        a.label("delay"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x160
+
+        def words(off, count):
+            nonlocal out
+            for i in range(count):
+                a.lw(T1, off + 4 * i, S0); a.nop(); a.sw(T1, out, S0)
+                out += 4
+
+        a.li(T1, a.labels["cbstub"]); a.sw(T1, 0x68, S0)
+        # struct at +0xC0: state 1 from sub 1 -> 2 -> finish over 2 ticks
+        a.li(T1, DATA + 0x1F8); a.sw(T1, 0xC0 + 60, S0)
+        a.li(T1, DATA + 0x1FA); a.sw(T1, 0xC0 + 48, S0)
+        a.li(T1, 41); a.sw(T1, 0xC0 + 76, S0)
+        a.li(T1, (1 << 24) | (2 << 16) | (1 << 8) | 1); a.sw(T1, 0xC0 + 68, S0)
+        # +68 word holds bytes 68..71: 1 at +70 (state) comes from byte 2; set bytes by hand instead
+        a.sb(ZERO, 0xC0 + 68, S0); a.sb(ZERO, 0xC0 + 69, S0)
+        a.li(T1, 1); a.sb(T1, 0xC0 + 70, S0)
+        a.sb(ZERO, 0xC0 + 71, S0); a.sb(ZERO, 0xC0 + 72, S0)
+        a.sb(ZERO, 0xC0 + 73, S0); a.sb(T1, 0xC0 + 74, S0)
+        a.li(T1, 7); a.sb(T1, 0xC0 + 232, S0)
+        a.li(A0, DATA + 0xC0)
+        a.jal("tick"); a.nop()
+        a.lw(T1, 0xC0 + 68, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.lw(T1, 0xC0 + 72, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.lw(T1, 0xC0 + 76, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(A0, DATA + 0xC0)
+        a.jal("tick"); a.nop()
+        a.lw(T1, 0xC0 + 68, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.lw(T1, 0xC0 + 72, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        # state 7, sub 4, +73 set -> callback, then the tail writes
+        a.li(T1, 7); a.sb(T1, 0xC0 + 70, S0)
+        a.li(T1, 1); a.sb(T1, 0xC0 + 73, S0)
+        a.li(T1, 4); a.sb(T1, 0xC0 + 74, S0)
+        a.li(A0, DATA + 0xC0)
+        a.jal("tick"); a.nop()
+        a.lhu(T1, 0x1FA, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.lbu(T1, 0xC0 + 232, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        # state 0 with +60 byte 243 -> the tail is skipped
+        a.li(T1, 243); a.sb(T1, 0x1F8, S0)
+        a.sb(ZERO, 0xC0 + 70, S0)
+        a.li(T1, 9); a.sb(T1, 0xC0 + 232, S0)
+        a.li(A0, DATA + 0xC0)
+        a.jal("tick"); a.nop()
+        a.lbu(T1, 0xC0 + 232, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        # adjust: table at +0x140, enable 1, shift 4, modulus 100, mask 0xF0
+        a.li(T1, DATA + 0x140); a.sw(T1, 0x80, S0)
+        a.li(T1, 1); a.sw(T1, 0x80 + 36, S0)
+        a.li(T1, 4); a.sw(T1, 0x80 + 40, S0)
+        a.li(T1, 100); a.sw(T1, 0x80 + 44, S0)
+        a.li(T1, 0xF0); a.sw(T1, 0x80 + 48, S0)
+        a.li(A0, 2); a.li(A1, 250)          # 250%100=50 -> (350 & ~0xF0)=270 -> >>4=16
+        a.jal("adjust"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.lhu(T1, 0x144, S0); a.nop(); a.sw(T1, out, S0); out += 4
+        a.li(A0, -2); a.li(A1, 200)         # divides evenly -> unshifted answer
+        a.jal("adjust"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.li(A0, -1); a.li(A1, 0x12345)     # shifted 16-bit answer
+        a.jal("adjust"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.jal("delay"); a.nop(); a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "etctick",
+            overrides={"tick": "harness_etc_state_tick",
+                       "adjust": "harness_etc_adjust_value",
+                       "delay": "harness_etc_busy_delay"},
+            roots=["cbstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        # after tick 1: state word bytes 68..71 = 0,0,1,0; sub word at 72 = +73=0,+74=2
+        self.assertEqual((word(0x160), word(0x164), word(0x168)), (1 << 16, 2 << 16, 42))
+        # after tick 2: state 255 at +70; +73 = 2 at byte 73 of the +72 word
+        self.assertEqual((word(0x16C), word(0x170)), (0xFF << 16, (2 << 16) | (2 << 8)))
+        # callback ran once with the struct; tail wrote 0x00FF and cleared +232
+        self.assertEqual((word(0x28), word(0x2C)), (1, DATA + 0xC0))
+        self.assertEqual((word(0x174), word(0x178), word(0x17C)), (0xFF, 0, 9))
+        self.assertEqual([word(0x180 + 4 * i) for i in range(5)], [270, 16, 200, 0x1230, 0])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

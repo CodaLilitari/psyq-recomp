@@ -144,6 +144,15 @@ void harness_etc_store_changed(psx_cpu *c) {
     psx_libetc_store_changed(c, 0, &layout);
 }
 void harness_etc_clear_words(psx_cpu *c) { psx_libetc_clear_words(c, 0); }
+void harness_etc_state_tick(psx_cpu *c) {
+    static const psx_libetc_tick_layout layout = {0x80100068u};
+    psx_libetc_state_tick(c, 0, &layout);
+}
+void harness_etc_adjust_value(psx_cpu *c) {
+    static const psx_libetc_adjust_layout layout = {0x80100080u};
+    psx_libetc_adjust_value(c, 0, &layout);
+}
+void harness_etc_busy_delay(psx_cpu *c) { psx_libetc_busy_delay(c, 0); }
 
 /* ---- the libcd test's conversions (tests/test_runtime.py) ---------------------------------------- */
 void harness_pos_to_int(psx_cpu *c) { psx_libcd_pos_to_int(c, 0); }
