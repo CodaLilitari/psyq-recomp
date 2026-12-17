@@ -2661,3 +2661,54 @@ void psx_libgpu_mode_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_reset_mode
     c->r[16] = psx_lw(c, sp + 16u, pc);
     c->r[29] += 24u;
 }
+
+/* The deadline check: see the declaration. The reset on timeout is
+ * the mode worker's restart path, wrapped in the mode entry. */
+void psx_libgpu_deadline_check(psx_cpu *c, uint32_t pc, const psx_libgpu_deadline_check_layout *l) {
+    c->cycles += 5;
+    c->r[29] -= 32u;
+    uint32_t sp = c->r[29];
+    psx_sw(c, sp + 24u, c->r[31], pc);
+    c->r[4] = 0xFFFFFFFFu;
+    psx_call(c, l->tick, pc);
+    c->cycles += 10;
+    int timeout = (int32_t)psx_lw(c, l->ring_base + 20u, pc) < (int32_t)c->r[2];
+    if (!timeout) {
+        c->cycles += 16;
+        uint32_t count = psx_lw(c, l->ring_base + 24u, pc);
+        psx_sw(c, l->ring_base + 24u, count + 1u, pc);
+        if (!((int32_t)0x000F0000 < (int32_t)count)) {
+            c->cycles += 1;
+            c->r[2] = 0;
+            goto out;
+        }
+    }
+    c->cycles += 57;
+    c->r[4] = l->str_timeout;
+    c->r[5] = (psx_lw(c, l->ring_base, pc) - psx_lw(c, l->ring_base + 4u, pc)) & 0x3Fu;
+    c->r[6] = psx_lw(c, psx_lw(c, l->ports_base + 4u, pc), pc);
+    c->r[7] = psx_lw(c, psx_lw(c, l->ports_base + 16u, pc), pc);
+    psx_sw(c, sp + 16u, psx_lw(c, psx_lw(c, l->ports_base + 8u, pc), pc), pc);
+    psx_call(c, l->print, pc);
+    c->cycles += 2;
+    c->r[4] = 0;
+    psx_call(c, l->set_mode, pc);
+    c->cycles += 66;
+    psx_sw(c, l->ring_base + 4u, 0, pc);
+    uint32_t out_value = psx_lw(c, l->ring_base + 4u, pc);
+    psx_sw(c, l->ring_base + 16u, c->r[2], pc);
+    psx_sw(c, l->ring_base, out_value, pc);
+    psx_sw(c, psx_lw(c, l->ports_base + 16u, pc), 1025, pc);
+    uint32_t extra = psx_lw(c, l->extra_word, pc);
+    psx_sw(c, extra, psx_lw(c, extra, pc) | 0x0800u, pc);
+    psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x02000000u, pc);
+    psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x01000000u, pc);
+    c->r[4] = psx_lw(c, l->ring_base + 16u, pc);
+    psx_call(c, l->set_mode, pc);
+    c->cycles += 2;
+    c->r[2] = 0xFFFFFFFFu;
+out:
+    c->cycles += 8;
+    c->r[31] = psx_lw(c, sp + 24u, pc);
+    c->r[29] += 32u;
+}

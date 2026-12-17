@@ -490,6 +490,17 @@ void harness_gpu_mode_worker(psx_cpu *c) {
     l.get_mode = psx_lw(c, 0x8010025Cu, 0);
     psx_libgpu_mode_worker(c, 0, &l);
 }
+void harness_gpu_deadline_check(psx_cpu *c) {
+    psx_libgpu_deadline_check_layout l;
+    l.ring_base = 0x80100270u;
+    l.ports_base = 0x80100294u;
+    l.extra_word = 0x8010026Cu;
+    l.str_timeout = 0x801002E0u;
+    l.tick = psx_lw(c, 0x80100258u, 0);
+    l.print = psx_lw(c, 0x8010025Cu, 0);
+    l.set_mode = psx_lw(c, 0x80100264u, 0);
+    psx_libgpu_deadline_check(c, 0, &l);
+}
 void harness_gpu_forward3(psx_cpu *c) {
     psx_libgpu_entry_layout l;
     l.entry = psx_lw(c, 0x80100258u, 0);

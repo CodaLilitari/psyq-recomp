@@ -2828,6 +2828,75 @@ class Runtime(unittest.TestCase):
                           for i in range(4)],
                          [(DATA + 0x400, 0, 256), (DATA + 0x1000, 0, 6144)] * 2)
 
+    def test_native_libgpu_deadline_check(self):
+        """The deadline check over recording stubs: inside the deadline
+        it answers 0 and the poll counter advances; past the deadline
+        it prints (string, backlog, status, channel, address on the
+        stack), resets the ring and channel inside the mode wrap and
+        answers -1; the counter alone trips it past 0xF0000."""
+        a = Asm(BASE)
+        a.label("tickstub")                                   # answers the "now" cell
+        a.li(T9, DATA); a.lw(T2, 0x24, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x24, T9)
+        a.lw(V0, 0x60, T9); a.nop(); a.jr(RA); a.nop()
+        a.label("printstub")                                  # records a0-a3 and the stack word
+        a.li(T9, DATA); a.lw(T2, 0x28, T9); a.nop(); a.addiu(T2, T2, 1); a.sw(T2, 0x28, T9)
+        a.sw(A0, 0x80, T9); a.sw(A1, 0x84, T9); a.sw(A2, 0x88, T9); a.sw(A3, 0x8C, T9)
+        a.lw(T2, 16, SP); a.nop(); a.sw(T2, 0x90, T9); a.jr(RA); a.nop()
+        a.label("modestub")                                   # logs a0, answers 0x55
+        a.li(T9, DATA); a.lw(T2, 0x2C, T9); a.nop(); a.sll(T3, T2, 2); a.addu(T3, T3, T9)
+        a.sw(A0, 0x30, T3); a.addiu(T2, T2, 1); a.sw(T2, 0x2C, T9)
+        a.li(V0, 0x55); a.jr(RA); a.nop()
+        a.label("check"); a.jr(RA); a.nop()                   # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["tickstub"]); a.sw(T1, 0x258, S0)
+        a.li(T1, a.labels["printstub"]); a.sw(T1, 0x25C, S0)
+        a.li(T1, a.labels["modestub"]); a.sw(T1, 0x264, S0)
+        for i in range(5):                                    # port pointers
+            a.li(T1, DATA + 0x2C0 + 4 * i); a.sw(T1, 0x294 + 4 * i, S0)
+        a.li(T1, DATA + 0x2D8); a.sw(T1, 0x26C, S0)           # extra pointer
+        a.li(T1, 1000); a.sw(T1, 0x284, S0)                   # deadline
+        a.li(T1, 100); a.sw(T1, 0x60, S0)                     # now
+        # 1: inside the deadline
+        a.jal("check"); a.nop(); a.sw(V0, 0x100, S0)
+        a.lw(T1, 0x288, S0); a.nop(); a.sw(T1, 0x120, S0)     # counter after
+        # 2: past the deadline
+        a.li(T1, 0xA0); a.sw(T1, 0x2C4, S0)
+        a.li(T1, 0xB0); a.sw(T1, 0x2C8, S0)
+        a.li(T1, 0xC0); a.sw(T1, 0x2D0, S0)
+        a.li(T1, 0x10); a.sw(T1, 0x2D8, S0)
+        a.li(T1, 5); a.sw(T1, 0x270, S0)                      # in=5, out=2
+        a.li(T1, 2); a.sw(T1, 0x274, S0)
+        a.li(T1, 2000); a.sw(T1, 0x60, S0)
+        a.jal("check"); a.nop(); a.sw(V0, 0x104, S0)
+        for src, dst in ((0x2C4, 0x110), (0x2D0, 0x114), (0x2D8, 0x118),
+                         (0x270, 0x128), (0x274, 0x12C), (0x280, 0x130)):
+            a.lw(T1, src, S0); a.nop(); a.sw(T1, dst, S0)
+        for j in range(5):                                    # the print record
+            a.lw(T1, 0x80 + 4 * j, S0); a.nop(); a.sw(T1, 0x140 + 4 * j, S0)
+        # 3: the counter at the edge, then past it
+        a.li(T1, 100); a.sw(T1, 0x60, S0)
+        a.li(T1, 0xF0000); a.sw(T1, 0x288, S0)
+        a.jal("check"); a.nop(); a.sw(V0, 0x108, S0)
+        a.lw(T1, 0x288, S0); a.nop(); a.sw(T1, 0x124, S0)
+        a.jal("check"); a.nop(); a.sw(V0, 0x10C, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpudeadline", overrides={"check": "harness_gpu_deadline_check"},
+            roots=["tickstub", "printstub", "modestub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x100), uword(0x104), uword(0x108), uword(0x10C)),
+                         (0, 0xFFFFFFFF, 0, 0xFFFFFFFF))
+        self.assertEqual((uword(0x24), uword(0x28), uword(0x2C)), (4, 2, 4))
+        self.assertEqual([uword(0x30 + 4 * i) for i in range(4)], [0, 0x55] * 2)
+        self.assertEqual((uword(0x120), uword(0x124)), (1, 0xF0001))
+        self.assertEqual((uword(0x140), uword(0x144), uword(0x148), uword(0x14C), uword(0x150)),
+                         (DATA + 0x2E0, 3, 0xA0, 0xC0, 0xB0))
+        self.assertEqual((uword(0x110), uword(0x114), uword(0x118)), (0x01000000, 1025, 0x810))
+        self.assertEqual((uword(0x128), uword(0x12C), uword(0x130)), (0, 0, 0x55))
+
     def test_native_libgpu_rect_guard(self):
         """The rect debug guard: level 0 is silent; level 2 prints the
         info string with the name, then the rect string with x, y, w and

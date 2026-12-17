@@ -1074,6 +1074,27 @@ typedef struct psx_libgpu_reset_mode_layout {
  * answer; the others answer 0. */
 void psx_libgpu_mode_worker(psx_cpu *c, uint32_t pc, const psx_libgpu_reset_mode_layout *layout);
 
+/* The deadline check's data: the ring words (its saved mode at +16,
+ * the deadline at +20, the poll counter at +24), the port pointers,
+ * the extra control pointer word, the timeout message string, and
+ * its entries. */
+typedef struct psx_libgpu_deadline_check_layout {
+    uint32_t ring_base;
+    uint32_t ports_base;
+    uint32_t extra_word;
+    uint32_t str_timeout;
+    uint32_t tick;
+    uint32_t print;
+    uint32_t set_mode;
+} psx_libgpu_deadline_check_layout;
+
+/* The deadline check: ask the tick entry for the time; while the
+ * deadline holds and the poll counter (incremented each call) has
+ * not passed 0xF0000, answer 0. On timeout it prints the backlog and
+ * the port words through the print entry, resets the ring and the
+ * channel like the mode worker's restart path, and answers -1. */
+void psx_libgpu_deadline_check(psx_cpu *c, uint32_t pc, const psx_libgpu_deadline_check_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;
