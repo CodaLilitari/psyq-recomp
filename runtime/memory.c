@@ -202,6 +202,7 @@ void psx_devices_reset(void) {
     psx_libmcrd_reset();
     psx_libgpu_direct_reset();
     psx_libpress_reset();
+    psx_libspu_reset();
 }
 
 static const io_register *find_register(uint32_t physical) {

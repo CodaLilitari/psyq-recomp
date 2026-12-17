@@ -1817,6 +1817,22 @@ void harness_press_out_sync(psx_cpu *c) { psx_libpress_dec_dct_out_sync(c, 0); }
 void harness_press_in_cb(psx_cpu *c) { psx_libpress_dec_dct_in_callback(c, 0); }
 void harness_press_out_cb(psx_cpu *c) { psx_libpress_dec_dct_out_callback(c, 0); }
 
+/* ---- direct libspu test wrappers ---------------------------------------------------------------- */
+void harness_spu_init(psx_cpu *c) { psx_libspu_init(c, 0, 0); }
+void harness_spu_set_tsa(psx_cpu *c) { psx_libspu_set_transfer_start_addr(c, 0); }
+void harness_spu_write(psx_cpu *c) { psx_libspu_write(c, 0); }
+void harness_spu_read(psx_cpu *c) { psx_libspu_read(c, 0); }
+void harness_spu_is_done(psx_cpu *c) { psx_libspu_is_transfer_completed(c, 0); }
+void harness_spu_set_rev(psx_cpu *c) { psx_libspu_set_reverb(c, 0); }
+void harness_spu_set_rev_param(psx_cpu *c) { psx_libspu_set_reverb_mode_param(c, 0); }
+void harness_spu_set_rev_depth(psx_cpu *c) { psx_libspu_set_reverb_depth(c, 0); }
+void harness_spu_set_rev_voice(psx_cpu *c) { psx_libspu_set_reverb_voice(c, 0); }
+void harness_spu_set_key(psx_cpu *c) { psx_libspu_set_key(c, 0); }
+void harness_spu_key_on_attr(psx_cpu *c) { psx_libspu_set_key_on_with_attr(c, 0); }
+void harness_spu_keys_status(psx_cpu *c) { psx_libspu_get_all_keys_status(c, 0); }
+void harness_spu_voice_attr(psx_cpu *c) { psx_libspu_set_voice_attr(c, 0); }
+void harness_spu_common_attr(psx_cpu *c) { psx_libspu_set_common_attr(c, 0); }
+
 /* ---- HARNESS_SOUND: the SPU mix, written while the program runs --------------------------------- */
 static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {

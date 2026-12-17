@@ -522,21 +522,81 @@ static uint32_t spustat(void) {
     return v;
 }
 
+static uint16_t spu_read_reg16(uint32_t physical) {
+    uint32_t index = (physical - 0x1F801C00u) / 2;
+    if (physical == 0x1F801DAEu) return (uint16_t)spustat();
+    if (physical == 0x1F801DA6u) return (uint16_t)(transfer_address / 8u);
+    if (physical == 0x1F801DA8u) {
+        uint16_t v = 0;
+        memcpy(&v, sound_ram + (transfer_address & 0x7FFFEu), 2);
+        transfer_address = (transfer_address + 2u) & 0x7FFFFu;
+        return v;
+    }
+    return regs[index & 0x1FFu];
+}
+
+static void spu_write_reg16(uint32_t physical, uint16_t v) {
+    uint32_t index = (physical - 0x1F801C00u) / 2;
+    if (index == 0xCE || index == 0xCF) return;                   /* ENDX is the hardware's */
+    if (physical == 0x1F801DA6u) transfer_address = (uint32_t)v * 8u;
+    if (physical == 0x1F801DA8u) {
+        memcpy(sound_ram + (transfer_address & 0x7FFFEu), &v, 2);
+        check_irq_addr(transfer_address & 0x7FFFEu);
+        transfer_address = (transfer_address + 2u) & 0x7FFFFu;
+    }
+    if (physical == 0x1F801DAAu && !(v & 0x40)) irq_flag = 0;     /* IRQ acknowledge */
+    regs[index & 0x1FFu] = v;
+    if (physical == 0x1F801D88u || physical == 0x1F801D8Au) {
+        int base = physical == 0x1F801D8Au ? 16 : 0;
+        for (int b = 0; b < 16 && base + b < 24; b++) if (v >> b & 1) key_on(base + b);
+    }
+    if (physical == 0x1F801D8Cu || physical == 0x1F801D8Eu) {
+        int base = physical == 0x1F801D8Eu ? 16 : 0;
+        for (int b = 0; b < 16 && base + b < 24; b++)
+            if ((v >> b & 1) && voices[base + b].env_phase != ENV_OFF) voices[base + b].env_phase = ENV_RELEASE;
+    }
+    if (index < 24 * 8 && (index & 7) == 6) voices[index / 8].env_level = (int16_t)v;
+    if (index >= 0x100 && index < 0x100 + 48) {
+        voice_state *voice = &voices[(index - 0x100) / 2];
+        if ((index & 1) == 0) voice->vol_l = (int16_t)v; else voice->vol_r = (int16_t)v;
+    }
+    if (physical == 0x1F801DB8u) main_vol_l = (int16_t)v;
+    if (physical == 0x1F801DBAu) main_vol_r = (int16_t)v;
+    if (physical == 0x1F801DA2u) { esa = (uint32_t)v * 8u & 0x7FFFFu; rev_at = esa; }   /* ESA also rewinds */
+}
+
+uint16_t psx_spu_direct_read_reg(uint32_t offset) {
+    return spu_read_reg16(0x1F801C00u + (offset & 0x3FEu));
+}
+
+void psx_spu_direct_write_reg(uint32_t offset, uint16_t value) {
+    spu_write_reg16(0x1F801C00u + (offset & 0x3FEu), value);
+}
+
+void psx_spu_direct_write_ram(uint32_t addr, const uint8_t *src, uint32_t bytes) {
+    uint32_t start = addr & 0x7FFFFu;
+    for (uint32_t i = 0; i < bytes; i++) sound_ram[(start + i) & 0x7FFFFu] = src[i];
+    uint32_t irq = (uint32_t)reg_at(0x1F801DA4u) * 8u;
+    if (bytes && ((irq - start) & 0x7FFFFu) < bytes) check_irq_addr(irq);
+    transfer_address = (start + bytes) & 0x7FFFFu;
+}
+
+void psx_spu_direct_read_ram(uint32_t addr, uint8_t *dst, uint32_t bytes) {
+    uint32_t start = addr & 0x7FFFFu;
+    for (uint32_t i = 0; i < bytes; i++) dst[i] = sound_ram[(start + i) & 0x7FFFFu];
+    transfer_address = (start + bytes) & 0x7FFFFu;
+}
+
+void psx_spu_direct_clear_ram(uint32_t addr, uint32_t bytes) {
+    uint32_t start = addr & 0x7FFFFu;
+    for (uint32_t i = 0; i < bytes; i++) sound_ram[(start + i) & 0x7FFFFu] = 0;
+    transfer_address = (start + bytes) & 0x7FFFFu;
+}
+
 uint32_t psx_spu_read(psx_cpu *c, uint32_t physical, int size) {
     (void)c;
     uint32_t index = (physical - 0x1F801C00u) / 2;
-    uint32_t value;
-    if (physical == 0x1F801DAEu) {
-        value = spustat();
-    } else if (physical == 0x1F801DA6u) {
-        value = transfer_address / 8;
-    } else if (physical == 0x1F801DA8u) {
-        memcpy(&value, sound_ram + (transfer_address & 0x7FFFE), 2);
-        value &= 0xFFFF;
-        transfer_address = (transfer_address + 2) & 0x7FFFF;
-    } else {
-        value = regs[index & 0x1FF];
-    }
+    uint32_t value = spu_read_reg16(physical);
     if (size == 4 && physical != 0x1F801DA8u) value |= (uint32_t)regs[(index + 1) & 0x1FF] << 16;
     return value;
 }
@@ -548,32 +608,7 @@ void psx_spu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {
         uint16_t v = (uint16_t)value;
         if (size == 1 && !(physical & 1)) v = (uint16_t)((regs[index & 0x1FF] & 0xFF00u) | (value & 0xFFu));
         if (size == 1 && (physical & 1)) continue;                    /* odd byte writes do nothing */
-        if (index == 0xCE || index == 0xCF) continue;                 /* ENDX is the hardware's */
-        if (physical == 0x1F801DA6u) transfer_address = (uint32_t)v * 8u;
-        if (physical == 0x1F801DA8u) {
-            memcpy(sound_ram + (transfer_address & 0x7FFFE), &v, 2);
-            check_irq_addr(transfer_address & 0x7FFFE);
-            transfer_address = (transfer_address + 2) & 0x7FFFF;
-        }
-        if (physical == 0x1F801DAAu && !(v & 0x40)) irq_flag = 0;     /* IRQ acknowledge */
-        regs[index & 0x1FF] = v;
-        if (physical == 0x1F801D88u || physical == 0x1F801D8Au) {
-            int base = physical == 0x1F801D8Au ? 16 : 0;
-            for (int b = 0; b < 16 && base + b < 24; b++) if (v >> b & 1) key_on(base + b);
-        }
-        if (physical == 0x1F801D8Cu || physical == 0x1F801D8Eu) {
-            int base = physical == 0x1F801D8Eu ? 16 : 0;
-            for (int b = 0; b < 16 && base + b < 24; b++)
-                if ((v >> b & 1) && voices[base + b].env_phase != ENV_OFF) voices[base + b].env_phase = ENV_RELEASE;
-        }
-        if (index < 24 * 8 && (index & 7) == 6) voices[index / 8].env_level = (int16_t)v;
-        if (index >= 0x100 && index < 0x100 + 48) {
-            voice_state *voice = &voices[(index - 0x100) / 2];
-            if ((index & 1) == 0) voice->vol_l = (int16_t)v; else voice->vol_r = (int16_t)v;
-        }
-        if (physical == 0x1F801DB8u) main_vol_l = (int16_t)v;
-        if (physical == 0x1F801DBAu) main_vol_r = (int16_t)v;
-        if (physical == 0x1F801DA2u) { esa = (uint32_t)v * 8u & 0x7FFFFu; rev_at = esa; }   /* ESA also rewinds */
+        spu_write_reg16(physical, v);
     }
 }
 

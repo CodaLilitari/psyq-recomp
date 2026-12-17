@@ -2798,6 +2798,27 @@ void psx_libpress_dec_dct_out_sync(psx_cpu *c, uint32_t pc);
 void psx_libpress_dec_dct_in_callback(psx_cpu *c, uint32_t pc);
 void psx_libpress_dec_dct_out_callback(psx_cpu *c, uint32_t pc);
 
+/* ---- native direct libspu replacement (runtime/libspu.c; bypasses SPU MMIO & DMA4) ------------ */
+void psx_libspu_init(psx_cpu *c, uint32_t pc, uint32_t reset_cb_addr);
+void psx_libspu_set_transfer_mode(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_transfer_start_addr(psx_cpu *c, uint32_t pc);
+void psx_libspu_write(psx_cpu *c, uint32_t pc);
+void psx_libspu_read(psx_cpu *c, uint32_t pc);
+void psx_libspu_is_transfer_completed(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_transfer_callback(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_reverb(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_reverb_mode_param(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_reverb_depth(psx_cpu *c, uint32_t pc);
+void psx_libspu_clear_reverb_work_area(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_reverb_voice(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_noise_voice(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_pitch_mod_voice(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_key(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_key_on_with_attr(psx_cpu *c, uint32_t pc);
+void psx_libspu_get_all_keys_status(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_voice_attr(psx_cpu *c, uint32_t pc);
+void psx_libspu_set_common_attr(psx_cpu *c, uint32_t pc);
+
 /* At every backward branch: run what is due (device events, interrupts, the wait detectors). */
 #define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY((c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
 

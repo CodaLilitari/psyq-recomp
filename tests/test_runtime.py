@@ -9042,6 +9042,97 @@ class Runtime(unittest.TestCase):
         self.assertGreater(p0 & 0x1F, p1 & 0x1F)       # slice 0 (DC=+64) brighter than slice 1 (DC=-64)
         self.assertGreater(p2 & 0x1F, p1 & 0x1F)       # slice 2 (DC=+32) brighter than slice 1 (DC=-64)
 
+    def test_direct_libspu_runs_with_spu_disabled(self):
+        """Direct libspu uploads ADPCM, configures voice + reverb, keys on and mixes PCM with spu disabled."""
+        a = Asm(BASE)
+        stubs = ("s_init", "s_tsa", "s_write", "s_read", "s_done", "s_rev", "s_revp",
+                 "s_revd", "s_revv", "s_key", "s_kon_attr", "s_kstat", "s_cattr")
+        for s in stubs:
+            a.label(s); a.jr(RA); a.nop()
+
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        # SpuInit(0)
+        a.li(A0, 0); a.jal("s_init"); a.nop()
+        # SpuCommonAttr at DATA+0x00: mask=0x03 (MVOLL|MVOLR), mvol={0x3FFF, 0x3FFF}
+        a.li(T0, 0x0003); a.sw(T0, 0x00, S0)
+        a.li(T0, 0x3FFF); a.sh(T0, 0x04, S0); a.sh(T0, 0x06, S0)
+        a.addu(A0, S0, ZERO); a.jal("s_cattr"); a.nop()
+        # 16-byte looping ADPCM block at DATA+0x30: shift=0, filter=0, flags=0x06 (loop start+loop), loud nibbles
+        a.li(T0, 0x77770600); a.sw(T0, 0x30, S0)
+        a.li(T0, 0x77777777); a.sw(T0, 0x34, S0)
+        a.li(T0, 0x99999999); a.sw(T0, 0x38, S0)
+        a.li(T0, 0x99999999); a.sw(T0, 0x3C, S0)
+        # SpuSetTransferStartAddr(0x1010) -> returns 0x1010
+        a.li(A0, 0x1010); a.jal("s_tsa"); a.nop(); a.sw(V0, 0x100, S0)
+        # SpuWrite(DATA+0x30, 16) -> returns 16; SpuRead back to DATA+0x40
+        a.addiu(A0, S0, 0x30); a.li(A1, 16); a.jal("s_write"); a.nop(); a.sw(V0, 0x104, S0)
+        a.li(A0, 0); a.jal("s_done"); a.nop(); a.sw(V0, 0x108, S0)
+        a.addiu(A0, S0, 0x40); a.li(A1, 16); a.jal("s_read"); a.nop()
+        # SpuReverbAttr at DATA+0x50: mask=0x07 (MODE|DEPTHL|DEPTHR), mode=0x101 (ROOM|CLEAR_WA), depth={0x2000,0x2000}
+        a.li(T0, 0x0007); a.sw(T0, 0x50, S0)
+        a.li(T0, 0x0101); a.sw(T0, 0x54, S0)
+        a.li(T0, 0x2000); a.sh(T0, 0x58, S0); a.sh(T0, 0x5A, S0)
+        a.addiu(A0, S0, 0x50); a.jal("s_revp"); a.nop(); a.sw(V0, 0x10C, S0)
+        a.li(A0, 1); a.jal("s_rev"); a.nop(); a.sw(V0, 0x110, S0)
+        a.li(A0, 1); a.li(A1, 1); a.jal("s_revv"); a.nop(); a.sw(V0, 0x114, S0)
+        # SpuVoiceAttr at DATA+0x80: voice=1, mask=0x60093 (VOLL|VOLR|PITCH|ADDR|ADSR1|ADSR2)
+        a.li(T0, 1); a.sw(T0, 0x80, S0)
+        a.li(T0, 0x00060093); a.sw(T0, 0x84, S0)
+        a.li(T0, 0x3FFF); a.sh(T0, 0x88, S0); a.sh(T0, 0x8A, S0)
+        a.li(T0, 0x1000); a.sh(T0, 0x94, S0)
+        a.li(T0, 0x1010); a.sw(T0, 0x9C, S0)
+        a.li(T0, 0x00FF); a.sh(T0, 0xBA, S0)           # adsr1: instant attack, max sustain
+        a.li(T0, 0x0000); a.sh(T0, 0xBC, S0)           # adsr2: hold sustain
+        a.addiu(A0, S0, 0x80); a.jal("s_kon_attr"); a.nop()
+        # Spin ~120,000 cycles (~156 SPU samples -> 4+ mix blocks) so SPU mixes voice 0
+        a.li(T0, 20000)
+        a.label("mix_wait")
+        a.addiu(T0, T0, -1)
+        a.bne(T0, ZERO, "mix_wait"); a.nop()
+        # SpuGetAllKeysStatus(DATA+0x120) -> voice 0 must be 1 (SPU_ON), voice 1 must be 0 (SPU_OFF)
+        a.addiu(A0, S0, 0x120); a.jal("s_kstat"); a.nop()
+        # Key off voice 0
+        a.li(A0, 0); a.li(A1, 1); a.jal("s_key"); a.nop()
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+
+        overrides = {
+            "s_init": "harness_spu_init",
+            "s_tsa": "harness_spu_set_tsa",
+            "s_write": "harness_spu_write",
+            "s_read": "harness_spu_read",
+            "s_done": "harness_spu_is_done",
+            "s_rev": "harness_spu_set_rev",
+            "s_revp": "harness_spu_set_rev_param",
+            "s_revd": "harness_spu_set_rev_depth",
+            "s_revv": "harness_spu_set_rev_voice",
+            "s_key": "harness_spu_set_key",
+            "s_kon_attr": "harness_spu_key_on_attr",
+            "s_kstat": "harness_spu_keys_status",
+            "s_cattr": "harness_spu_common_attr",
+        }
+        sound_file = self.tmp / "direct-libspu.pcm"
+        stop, _, ram = self.run_program(
+            a, "main", "direct-libspu", overrides=overrides,
+            env={"HARNESS_DISABLE_DEVICE": "spu", "HARNESS_SOUND": str(sound_file)},
+        )
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(word(0x100), 0x1010)          # transfer start addr
+        self.assertEqual(word(0x104), 16)              # bytes written
+        self.assertEqual(word(0x108), 1)               # transfer completed
+        self.assertEqual(ram[0x40:0x50], ram[0x30:0x40])  # SpuWrite -> SpuRead round-trip
+        self.assertEqual(word(0x10C), 0)               # SpuSetReverbModeParam ok
+        self.assertEqual(word(0x110), 1)               # SpuSetReverb on
+        self.assertEqual(word(0x114), 1)               # SpuSetReverbVoice mask
+        self.assertEqual(ram[0x120], 1)                # voice 0 == SPU_ON
+        self.assertEqual(ram[0x121], 0)                # voice 1 == SPU_OFF
+        pcm = sound_file.read_bytes()
+        self.assertGreaterEqual(len(pcm), 32 * 4)
+        samples = [int.from_bytes(pcm[i:i + 2], "little", signed=True) for i in range(0, len(pcm), 2)]
+        self.assertGreater(max(abs(s) for s in samples), 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

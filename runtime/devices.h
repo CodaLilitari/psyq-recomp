@@ -122,6 +122,12 @@ void psx_spu_dma_read(uint8_t *out, uint32_t bytes);
 void psx_spu_event(psx_cpu *c, uint64_t when);
 void psx_spu_cd_samples(const int16_t *stereo, unsigned pairs, unsigned rate);   /* XA from the CD model */
 void psx_spu_enable_cd_audio(void);                                              /* direct-disc CdInit hook */
+uint16_t psx_spu_direct_read_reg(uint32_t offset);                               /* direct libspu reg read (no MMIO) */
+void psx_spu_direct_write_reg(uint32_t offset, uint16_t value);                  /* direct libspu reg write (no MMIO) */
+void psx_spu_direct_write_ram(uint32_t addr, const uint8_t *src, uint32_t bytes);/* direct SPU RAM write (no DMA4) */
+void psx_spu_direct_read_ram(uint32_t addr, uint8_t *dst, uint32_t bytes);       /* direct SPU RAM read (no DMA4) */
+void psx_spu_direct_clear_ram(uint32_t addr, uint32_t bytes);                    /* direct SPU RAM zero fill */
+void psx_libspu_reset(void);
 void psx_spu_report(FILE *out);
 extern void (*psx_spu_sink)(const int16_t *stereo, unsigned pairs);             /* 44.1 kHz output, if set */
 uint32_t psx_mdec_read(psx_cpu *c, uint32_t physical, int size);
