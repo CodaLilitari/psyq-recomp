@@ -465,6 +465,20 @@ typedef struct psx_libetc_ranges_layout {
  * null list answers 0. */
 void psx_libetc_range_search(psx_cpu *c, uint32_t pc, const psx_libetc_ranges_layout *layout);
 
+/* A guarded block base, three pointer words, and two service
+ * stubs with their return addresses. */
+typedef struct psx_libetc_blockclose_layout {
+    uint32_t block, word_low, word_mid, word_high, stub_a, ret_a, stub_b, ret_b;
+} psx_libetc_blockclose_layout;
+
+/* With the guard halfword at the block clear, answer 0. Else
+ * run stub A; copy the halfword through the mid word to
+ * block+0x32 and the word through the high word to block+0x34;
+ * zero that halfword and copy it back through the low word;
+ * mask the word through the high word with 0x77777777; run
+ * stub B; clear the guard and answer the block. */
+void psx_libetc_block_close(psx_cpu *c, uint32_t pc, const psx_libetc_blockclose_layout *layout);
+
 /* The triple call's parts: one callee with three return
  * addresses, a halfword cell and a shift word. */
 typedef struct psx_libetc_triple_layout {
@@ -1068,6 +1082,18 @@ typedef struct psx_libcd_dispatch_layout {
 /* Bump the counter, then run each nonzero of the eight slot
  * words in order, with the caller's arguments. */
 void psx_libcd_dispatch8(psx_cpu *c, uint32_t pc, const psx_libcd_dispatch_layout *layout);
+
+/* A counter word, a report string, and the report plus two
+ * service stubs with their return addresses. */
+typedef struct psx_libcd_waitcount_layout {
+    uint32_t counter_word, text, report, report_ret, stub_a, ret_a, stub_b, ret_b;
+} psx_libcd_waitcount_layout;
+
+/* Wait while the counter word reads below a0 (signed), for up
+ * to a1<<15 laps of a stack-cell countdown; on timeout run the
+ * report on the text, then stub A on 0 and stub B on (3, 0).
+ * Met or already past the count, it answers 0. */
+void psx_libcd_wait_count(psx_cpu *c, uint32_t pc, const psx_libcd_waitcount_layout *layout);
 
 /* The streaming data handler's state blocks, CD/DMA port words and guest entries. */
 typedef struct psx_libcd_stream_handler_layout {

@@ -451,6 +451,30 @@ void harness_gte_sine_quadrant(psx_cpu *c) {
     static const psx_libgte_sine_layout layout = {0x80180000u};
     psx_libgte_sine_quadrant(c, 0, &layout);
 }
+void harness_etc_block_close(psx_cpu *c) {
+    psx_libetc_blockclose_layout layout;
+    layout.block = 0x80100180u;
+    layout.word_low = 0x80100128u;
+    layout.word_mid = 0x8010012Cu;
+    layout.word_high = 0x80100130u;
+    layout.stub_a = psx_lw(c, 0x80100050u, 0);
+    layout.ret_a = 0xE1u;
+    layout.stub_b = psx_lw(c, 0x80100054u, 0);
+    layout.ret_b = 0xE2u;
+    psx_libetc_block_close(c, 0, &layout);
+}
+void harness_cd_wait_count(psx_cpu *c) {
+    psx_libcd_waitcount_layout layout;
+    layout.counter_word = 0x80100134u;
+    layout.text = 0x8010016Cu;
+    layout.report = psx_lw(c, 0x80100058u, 0);
+    layout.report_ret = 0xE3u;
+    layout.stub_a = psx_lw(c, 0x80100050u, 0);
+    layout.ret_a = 0xE4u;
+    layout.stub_b = psx_lw(c, 0x80100054u, 0);
+    layout.ret_b = 0xE5u;
+    psx_libcd_wait_count(c, 0, &layout);
+}
 void harness_etc_call_abs12(psx_cpu *c) {
     psx_libetc_abs_layout layout;
     layout.callee = psx_lw(c, 0x80100050u, 0);

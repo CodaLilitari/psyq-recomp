@@ -1318,6 +1318,66 @@ class Runtime(unittest.TestCase):
         self.assertEqual([word(0x11C + 4 * i) for i in range(5)], [1, 1, 1, 0, 0])
         self.assertEqual(out, 0x130)
 
+    def test_native_block_close_and_wait(self):
+        """The guarded block close and the counter wait. With
+        the guard clear the close answers 0 untouched; set, it
+        saves the mid halfword and high word into the block,
+        zeroes the halfword back through the low pointer, masks
+        the high word and clears the guard. The wait answers 0
+        at once when the counter already reads at the target;
+        a zero lap budget times out into the report and stubs."""
+        a = Asm(BASE)
+        self._record_stub(a, "sA", 0x60, 0x170)
+        self._record_stub(a, "sB", 0x70, 0x174)
+        self._record_stub(a, "report", 0x80, 0x178)
+        a.label("close"); a.jr(RA); a.nop()                 # natives (tests/harness.c)
+        a.label("wait"); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        out = 0x13C
+        a.li(T1, a.labels["sA"]); a.sw(T1, 0x50, S0)
+        a.li(T1, a.labels["sB"]); a.sw(T1, 0x54, S0)
+        a.li(T1, a.labels["report"]); a.sw(T1, 0x58, S0)
+        a.li(T1, 0x57); a.sw(T1, 0x174, S0)                 # stub B's answer
+        a.li(T1, DATA + 0x160); a.sw(T1, 0x128, S0)         # low pointer
+        a.li(T1, DATA + 0x164); a.sw(T1, 0x12C, S0)         # mid pointer
+        a.li(T1, DATA + 0x168); a.sw(T1, 0x130, S0)         # high pointer
+        a.jal("close"); a.nop()                             # guard clear
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 1); a.sh(T1, 0x180, S0)                    # raise the guard
+        a.li(T1, 0x9ABC); a.sh(T1, 0x160, S0)
+        a.li(T1, 0x1234); a.sh(T1, 0x164, S0)
+        a.li(T1, 0x89ABCDEF); a.sw(T1, 0x168, S0)
+        a.jal("close"); a.nop()
+        a.sw(V0, out, S0); out += 4
+        a.li(T1, 5); a.sw(T1, 0x134, S0)                    # the counter
+        a.li(A0, 3); a.li(A1, 7); a.jal("wait"); a.nop()    # already past
+        a.sw(V0, out, S0); out += 4
+        a.sw(ZERO, 0x134, S0)
+        a.li(A0, 1); a.li(A1, 0); a.jal("wait"); a.nop()    # first-lap timeout
+        a.sw(V0, out, S0); out += 4
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "closewait",
+            overrides={"close": "harness_etc_block_close", "wait": "harness_cd_wait_count"},
+            roots=["sA", "sB", "report"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        half = lambda o: int.from_bytes(ram[o:o + 2], "little")  # noqa: E731
+        self.assertEqual([word(0x13C + 4 * i) for i in range(4)],
+                         [0, DATA + 0x180, 0, 0x57])
+        self.assertEqual(half(0x180), 0)                    # guard cleared
+        self.assertEqual(half(0x1B2), 0x1234)               # block+0x32
+        self.assertEqual(word(0x1B4), 0x89ABCDEF)           # block+0x34
+        self.assertEqual(half(0x164), 0)                    # mid halfword zeroed
+        self.assertEqual(half(0x160), 0)                    # low halfword copy-back
+        self.assertEqual(word(0x168), 0x01234567)           # high word masked
+        got = lambda o: [word(o + 4 * i) for i in range(4)]  # noqa: E731
+        self.assertEqual(got(0x60)[2:], [0xE4, 2])          # stub A: close + wait
+        self.assertEqual(got(0x70), [3, 0, 0xE5, 2])        # stub B: last call wins
+        self.assertEqual(got(0x80), [DATA + 0x16C, 0, 0xE3, 1])
+
     def test_native_libcd_position_conversions(self):
         """The native CdPosToInt/CdIntToPos replacements (emitter overrides): BCD minutes,
         seconds and frames to a sector number counting the two-second pregap, and back."""

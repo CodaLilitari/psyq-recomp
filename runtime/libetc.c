@@ -1101,6 +1101,44 @@ void psx_libetc_range_search(psx_cpu *c, uint32_t pc, const psx_libetc_ranges_la
     c->r[2] = answer;
 }
 
+void psx_libetc_block_close(psx_cpu *c, uint32_t pc, const psx_libetc_blockclose_layout *l) {
+    c->cycles += 15;
+    uint32_t sp = c->r[29] - 0x18u;
+    c->r[29] = sp;
+    psx_sw(c, sp + 0x10u, c->r[16], pc);
+    psx_sw(c, sp + 0x14u, c->r[31], pc);
+    uint32_t block = l->block;
+    c->r[16] = block;
+    uint32_t guard = psx_lhu(c, block, pc);
+    c->r[2] = 0;
+    if (guard != 0) {
+        c->cycles += 2;
+        c->r[31] = l->ret_a;
+        psx_call(c, l->stub_a, pc);
+        c->cycles += 60;
+        uint32_t at_mid = psx_lw(c, l->word_mid, pc);
+        uint32_t at_high = psx_lw(c, l->word_high, pc);
+        psx_sh(c, block + 0x32u, psx_lhu(c, at_mid, pc), pc);
+        uint32_t high = psx_lw(c, at_high, pc);
+        uint32_t at_low = psx_lw(c, l->word_low, pc);
+        psx_sw(c, block + 0x34u, high, pc);
+        psx_sh(c, at_mid, 0, pc);
+        psx_sh(c, at_low, psx_lhu(c, at_mid, pc), pc);
+        at_high = psx_lw(c, l->word_high, pc);
+        uint32_t masked = psx_lw(c, at_high, pc) & 0x77777777u;
+        c->r[31] = l->ret_b;
+        psx_sw(c, at_high, masked, pc);
+        psx_call(c, l->stub_b, pc);
+        c->cycles += 3;
+        c->r[2] = block;
+        psx_sh(c, block, 0, pc);
+    }
+    c->cycles += 12;
+    c->r[31] = psx_lw(c, sp + 0x14u, pc);
+    c->r[16] = psx_lw(c, sp + 0x10u, pc);
+    c->r[29] = sp + 0x18u;
+}
+
 void psx_libetc_call_abs12(psx_cpu *c, uint32_t pc, const psx_libetc_abs_layout *l) {
     c->cycles += 4;
     uint32_t sp = call_frame_open(c, pc);
