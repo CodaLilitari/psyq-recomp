@@ -11,7 +11,8 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
   shutoff gate (--disable-device), overlay overrides, clean-room native libpad,
   direct-disc libcd with --instant-cd, native libmcrd over card.c, direct libgpu
   bypassing GPU/DMA2/DMA6, direct libpress bypassing MDEC/DMA0/DMA1, direct libspu
-  bypassing SPU/DMA4, and DMA controller shutoff in libetc/libcd callbacks
+  bypassing SPU/DMA4, DMA controller shutoff in libetc/libcd callbacks, and the SDL3
+  GPU hardware renderer backend (Vulkan SPIR-V + Direct3D 12 DXIL, HD scaling)
 
   Muse Code (muse-wonder-full-1.0, by Meta): host fibers and fiber-safe stopping,
   the GTE commands, VRAM and the CPU renderer, MDEC, SPU with reverb and XA,

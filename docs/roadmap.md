@@ -53,7 +53,7 @@ In this order, each checked against the baseline and enforced via `--disable-dev
 7. libpress (`runtime/libpress.c` + `"overlay_overrides"` in `recomp/psxrecomp.py`, done 17 December): direct MDEC movie decoding and double-buffered callbacks; **MDEC, DMA0, and DMA1 switched off (`--disable-device mdec`)**.
 8. libspu (`runtime/libspu.c`, done 17 December): direct SPU voice control, reverb presets, and sound RAM transfers; **SPU MMIO and DMA4 switched off (`--disable-device spu`)**.
 9. DMA controller (`runtime/libetc.c`, `runtime/libcd.c`, done 17 December): callback initialization skips `DPCR`/`DICR` when DMA is disabled; **DMA controller switched off (`--disable-device dma`)**, retiring 6 of 8 PlayStation hardware device models (only `irq` and `timers` remain).
-10. Next: hardware-accelerated SDL3 GPU backend behind `libgpu_direct` for HD resolution, widescreen, and texture packs.
+10. Hardware-accelerated SDL3 GPU renderer (`runtime/gpu_hw.c`, done 17 December): Vulkan (SPIR-V) and Direct3D 12 (DXIL) backend behind `runtime/gpu.c` / `libgpu_direct.c`, with native HD internal resolution (`--res-scale 1..8`), 24-bit true color, aspect ratio control (`4:3`/`16:9`/`native`), optional bilinear filtering, and live `F1`–`F4` hotkeys.
 
 ## Phase 5: features
 
