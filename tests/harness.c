@@ -334,6 +334,11 @@ void harness_gte_subdiv_packet(psx_cpu *c) { psx_libgte_subdiv_packet(c, 0); }
 void harness_gte_subdiv_quad(psx_cpu *c) { psx_libgte_subdiv_quad(c, 0x80088E64u); }
 void harness_gpu_texture_page(psx_cpu *c) { psx_libgpu_texture_page(c, 0); }
 void harness_gpu_clut_id(psx_cpu *c) { psx_libgpu_clut_id(c, 0); }
+void harness_gpu_rect_guard(psx_cpu *c) {
+    static const psx_libgpu_guard_layout l = {0x80100280u, 0x80100290u,
+                                              0x801002A0u, 0x801002B0u, 0x801002C0u};
+    psx_libgpu_rect_guard(c, 0, &l);
+}
 void harness_gpu_load_image(psx_cpu *c) {
     psx_libgpu_queue_layout l;
     l.guard = psx_lw(c, 0x80100248u, 0);

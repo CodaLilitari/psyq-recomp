@@ -2494,6 +2494,61 @@ class Runtime(unittest.TestCase):
                          (0xFEED, DATA + 0x300, 8, DATA + 0x320))
         self.assertEqual(uword(0x18), 42)
 
+    def test_native_libgpu_rect_guard(self):
+        """The rect debug guard: level 0 is silent; level 2 prints the
+        info string with the name, then the rect string with x, y, w and
+        h in the stack slot; level 1 with an over-wide rect prints the
+        warning string instead, and a valid rect at level 1 is silent.
+        The print stub records both calls in sequence."""
+        a = Asm(BASE)
+        a.label("printstub")
+        a.li(T9, DATA)
+        a.lw(T3, 0x40, T9); a.nop()                       # call index
+        a.sll(T3, T3, 5); a.addu(T3, T3, T9)
+        a.sw(A0, 0x00, T3); a.sw(A1, 0x04, T3); a.sw(A2, 0x08, T3); a.sw(A3, 0x0C, T3)
+        a.lw(T2, 16, SP); a.nop(); a.sw(T2, 0x10, T3)
+        a.lw(T3, 0x40, T9); a.nop(); a.addiu(T3, T3, 1); a.sw(T3, 0x40, T9)
+        a.jr(RA); a.nop()
+        a.label("guard"); a.jr(RA); a.nop()                  # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T1, a.labels["printstub"]); a.sw(T1, 0x290, S0)
+        a.li(T1, 1024); a.sh(T1, 0x282, S0)
+        a.li(T1, 512); a.sh(T1, 0x284, S0)
+        for i, h in enumerate((10, 20, 30, 40)):            # rect x y w h at DATA+0x300
+            a.li(T1, h); a.sh(T1, 0x300 + 2 * i, S0)
+        def run(level, slot):
+            a.li(T1, level); a.sb(T1, 0x280, S0)
+            a.sw(ZERO, 0x40, S0)
+            a.li(A0, DATA + 0x310); a.li(A1, DATA + 0x300)
+            a.jal("guard"); a.nop()
+            a.lw(T1, 0x40, S0); a.nop(); a.sw(T1, slot, S0)
+            for i in range(5):
+                a.lw(T1, 4 * i, S0); a.nop(); a.sw(T1, slot + 4 + 4 * i, S0)
+            for i in range(5):
+                a.lw(T1, 0x20 + 4 * i, S0); a.nop(); a.sw(T1, slot + 24 + 4 * i, S0)
+        run(0, 0x100)
+        run(2, 0x130)
+        run(1, 0x160)                                      # valid: silent
+        a.li(T1, 2000); a.sh(T1, 0x304, S0)                # w past the limit
+        run(1, 0x190)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpuguard", overrides={"guard": "harness_gpu_rect_guard"},
+            roots=["printstub"])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual(uword(0x100), 0)
+        self.assertEqual(uword(0x130), 2)
+        self.assertEqual((uword(0x134), uword(0x138)), (DATA + 0x2B0, DATA + 0x310))
+        self.assertEqual((uword(0x148), uword(0x14C), uword(0x150)), (DATA + 0x2C0, 10, 20))
+        self.assertEqual((uword(0x154), uword(0x158)), (30, 40))
+        self.assertEqual(uword(0x160), 0)
+        self.assertEqual(uword(0x190), 2)
+        self.assertEqual((uword(0x194), uword(0x198)), (DATA + 0x2A0, DATA + 0x310))
+        self.assertEqual((uword(0x1A8), uword(0x1B4)), (DATA + 0x2C0, 2000))
+
     def test_bios_strstr(self):
         """BIOS A(24h) strstr: finds a needle in the middle and at the last
         character, answers the haystack itself for an empty needle, and 0

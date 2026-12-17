@@ -750,6 +750,21 @@ typedef struct psx_libgpu_queue_layout {
  * queue table with command 8; the worker's answer is the answer. */
 void psx_libgpu_load_image(psx_cpu *c, uint32_t pc, const psx_libgpu_queue_layout *layout);
 
+/* The addresses the rect debug guard needs: the debug level byte (with
+ * the x/y limit halfwords at +2/+4), the word holding the print routine,
+ * and the three format strings. */
+typedef struct psx_libgpu_guard_layout {
+    uint32_t debug_base;
+    uint32_t print_word;
+    uint32_t str_warn;
+    uint32_t str_info;
+    uint32_t str_rect;
+} psx_libgpu_guard_layout;
+
+/* The rect debug guard (name, rect): debug level 1 checks and warns,
+ * level 2 always reports, anything else returns at once. */
+void psx_libgpu_rect_guard(psx_cpu *c, uint32_t pc, const psx_libgpu_guard_layout *layout);
+
 /* libgpu's CLUT identifier for the position (a0, a1): y high, x in
  * 16-word steps low, as a halfword. */
 void psx_libgpu_clut_id(psx_cpu *c, uint32_t pc);
