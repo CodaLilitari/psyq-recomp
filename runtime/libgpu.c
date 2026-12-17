@@ -2753,3 +2753,28 @@ void psx_libgpu_list_dma_start(psx_cpu *c, uint32_t pc, const psx_libgpu_list_dm
     c->r[16] = psx_lw(c, sp + 16u, pc);
     c->r[29] += 32u;
 }
+
+/* The GPU mode probe: see the declaration. */
+void psx_libgpu_get_gpu_mode(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *l) {
+    c->cycles += 27;
+    psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x10000007u, pc);
+    uint32_t value = psx_lw(c, psx_lw(c, l->ports_base, pc), pc) & 0x00FFFFFFu;
+    if (value == 2) {
+        c->cycles += 3;
+        if (c->r[4] & 8u) {
+            c->cycles += 11;
+            psx_sw(c, psx_lw(c, l->ports_base + 4u, pc), 0x09000001u, pc);
+            c->r[2] = 2;
+        } else {
+            c->cycles += 1;
+            c->r[2] = 1;
+        }
+    } else {
+        c->cycles += 31;
+        uint32_t status = psx_lw(c, psx_lw(c, l->ports_base + 4u, pc), pc);
+        psx_sw(c, psx_lw(c, l->ports_base, pc), (status & 0x3FFFu) | 0xE1001000u, pc);
+        (void)psx_lw(c, psx_lw(c, l->ports_base, pc), pc);
+        c->r[2] = 0;
+    }
+    c->cycles += 2;
+}

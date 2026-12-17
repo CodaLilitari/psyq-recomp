@@ -508,6 +508,7 @@ void harness_gpu_list_dma(psx_cpu *c) {
     l.wait = psx_lw(c, 0x8010025Cu, 0);
     psx_libgpu_list_dma_start(c, 0, &l);
 }
+void harness_gpu_get_gpu_mode(psx_cpu *c) { psx_libgpu_port_layout l; gpu_ports(&l); psx_libgpu_get_gpu_mode(c, 0, &l); }
 void harness_gpu_forward3(psx_cpu *c) {
     psx_libgpu_entry_layout l;
     l.entry = psx_lw(c, 0x80100258u, 0);

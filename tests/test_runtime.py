@@ -2940,6 +2940,35 @@ class Runtime(unittest.TestCase):
         self.assertEqual((uword(0x110), uword(0x114), uword(0x118), uword(0x11C)),
                          (DATA + 0x300 + 16, 5, 0, 0x08000010))
 
+    def test_native_libgpu_get_gpu_mode(self):
+        """The GPU mode probe: it sends 0x10000007 to the control
+        port and reads the data port back. A 2 answers 1, or 2 after
+        sending 0x09000001 when a0's bit 3 is set; anything else
+        pushes the status-derived E1 word out and answers 0."""
+        a = Asm(BASE)
+        a.label("probe"); a.jr(RA); a.nop()                   # native (tests/harness.c)
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        for i in range(5):                                    # port pointers
+            a.li(T1, DATA + 0x2C0 + 4 * i); a.sw(T1, 0x294 + 4 * i, S0)
+        a.li(T1, 2); a.sw(T1, 0x2C0, S0)                      # info answer 2
+        a.li(A0, 0); a.jal("probe"); a.nop(); a.sw(V0, 0x100, S0)
+        a.lw(T1, 0x2C4, S0); a.nop(); a.sw(T1, 0x110, S0)
+        a.li(A0, 8); a.jal("probe"); a.nop(); a.sw(V0, 0x104, S0)
+        a.lw(T1, 0x2C4, S0); a.nop(); a.sw(T1, 0x114, S0)
+        a.li(T1, 5); a.sw(T1, 0x2C0, S0)                      # other answer
+        a.li(A0, 0); a.jal("probe"); a.nop(); a.sw(V0, 0x108, S0)
+        a.lw(T1, 0x2C0, S0); a.nop(); a.sw(T1, 0x118, S0)
+        a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(
+            a, "main", "gpuprobe", overrides={"probe": "harness_gpu_get_gpu_mode"})
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        uword = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual((uword(0x100), uword(0x104), uword(0x108)), (1, 2, 0))
+        self.assertEqual((uword(0x110), uword(0x114)), (0x10000007, 0x09000001))
+        self.assertEqual(uword(0x118), 0xE1001007)
+
     def test_native_libgpu_rect_guard(self):
         """The rect debug guard: level 0 is silent; level 2 prints the
         info string with the name, then the rect string with x, y, w and

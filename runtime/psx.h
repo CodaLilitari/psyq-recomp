@@ -1111,6 +1111,12 @@ typedef struct psx_libgpu_list_dma_layout {
  * the count, or -1 when the wait fails. */
 void psx_libgpu_list_dma_start(psx_cpu *c, uint32_t pc, const psx_libgpu_list_dma_layout *layout);
 
+/* The GPU mode probe: send the 0x10000007 info command and read the
+ * answer back. An answer of 2 answers 1 (or 2, first sending
+ * 0x09000001, when a0's bit 3 is set); anything else pushes the
+ * status-derived E1 draw-mode word out and answers 0. */
+void psx_libgpu_get_gpu_mode(psx_cpu *c, uint32_t pc, const psx_libgpu_port_layout *layout);
+
 /* One entry address, for plain forwarders. */
 typedef struct psx_libgpu_entry_layout {
     uint32_t entry;
