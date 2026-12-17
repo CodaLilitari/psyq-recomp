@@ -9472,6 +9472,27 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x11C), 0x7)                    # textured=1 | abe=1 | is_rect=1
         self.assertEqual(word(0x120), (32 << 16) | 46)        # rect bottom-right vertex (30+16, 20+12)
 
+    def test_bios_load_and_execute(self):
+        """BIOS A(51h) LoadAndExecute stops cleanly with PSX_STOP_EXEC (7) and records the target path."""
+        a = Asm(BASE)
+        a.label("load_exec"); a.addiu(T2, ZERO, 0xA0); a.jr(T2); a.addiu(T1, ZERO, 0x51)
+        a.label("main")
+        a.li(S0, DATA)
+        # Write "cdrom:\\TOP00.EXE;1\0" to DATA
+        msg = b"cdrom:\\TOP00.EXE;1\x00\x00\x00"
+        for off in range(0, len(msg), 4):
+            w = int.from_bytes(msg[off:off + 4], "little")
+            a.li(T0, w); a.sw(T0, off, S0)
+        a.addu(A0, S0, ZERO)
+        a.li(A1, 0x801FFFF0)
+        a.li(A2, 0)
+        a.jal("load_exec"); a.nop()
+        a.jr(RA); a.nop()
+
+        stop, _, _ = self.run_program(a, "main", "bios-loadexec")
+        self.assertEqual(stop, 7, self.last_stderr)
+        self.assertIn('LoadAndExecute("cdrom:\\TOP00.EXE;1", 801ffff0, 00000000)', self.last_stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -742,6 +742,15 @@ void psx_gpu_read_display(uint32_t *rgba, uint32_t *width, uint32_t *height) {
     *height = h;
 }
 
+void psx_gpu_load_vram(const uint16_t *src) {
+    memcpy(vram, src, sizeof vram);
+    if (psx_gpu_hw && psx_gpu_hw->on_vram_upload) psx_gpu_hw->on_vram_upload(0, 0, VRAM_W, VRAM_H, vram);
+}
+
+void psx_gpu_save_vram(uint16_t *dst) {
+    memcpy(dst, vram, sizeof vram);
+}
+
 void psx_gpu_write_frame(FILE *out) {
     uint32_t dx, dy, w, h;
     display_rect(&dx, &dy, &w, &h);

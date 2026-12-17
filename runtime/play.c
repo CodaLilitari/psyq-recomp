@@ -116,7 +116,7 @@ static psx_cpu guest_cpu;
 static psx_stop_kind guest_stop = PSX_STOP_NONE;
 static int scripted, muted, unthrottled;
 static uint64_t pace_epoch;                      /* SDL ticks (ns) at frame 0 */
-static const char *arg_exe, *arg_disc, *arg_input, *arg_trace;
+static const char *arg_exe, *arg_disc, *arg_input, *arg_trace, *arg_vram_in, *arg_vram_out;
 static const char *arg_cards[2];
 static uint32_t arg_stack;
 
@@ -183,6 +183,14 @@ static int SDLCALL guest_thread(void *unused) {
     fclose(f);
     if (b_addr && b_size) memset(psx_ram + (b_addr & (PSX_RAM_SIZE - 1)), 0, b_size);
     psx_devices_reset();
+    if (arg_vram_in) {
+        FILE *vf = fopen(arg_vram_in, "rb");
+        if (vf) {
+            static uint16_t vram_buf[1024 * 512];
+            if (fread(vram_buf, 1, sizeof vram_buf, vf) == sizeof vram_buf) psx_gpu_load_vram(vram_buf);
+            fclose(vf);
+        }
+    }
     if (arg_disc && psx_cdrom_open(arg_disc)) {
         perror(arg_disc);
         SDL_SetAtomicInt(&guest_done, 1);
@@ -315,6 +323,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--disc") && i + 1 < argc) arg_disc = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) arg_input = argv[++i];
         else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
+        else if (!strcmp(argv[i], "--vram-in") && i + 1 < argc) arg_vram_in = argv[++i];
+        else if (!strcmp(argv[i], "--vram-out") && i + 1 < argc) arg_vram_out = argv[++i];
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scale = (int)number(argv[++i]);
         else if (!strcmp(argv[i], "--mute")) muted = 1;
         else if (!strcmp(argv[i], "--unthrottled")) unthrottled = 1;
@@ -507,7 +517,7 @@ int main(int argc, char **argv) {
 
         if (SDL_GetAtomicInt(&guest_done)) {
             if (gpu_hw) while (psx_gpu_hw_step(gpu_hw, 0)) {}
-            if (psx_frame_budget) break;                    /* bounded run: fall through to the outputs */
+            if (psx_frame_budget || guest_stop == PSX_STOP_EXEC) break; /* bounded run or exec handoff */
             if (!announced) {
                 announced = 1;
                 char title[640];
@@ -524,6 +534,18 @@ int main(int argc, char **argv) {
     if (gpu_hw) psx_gpu_hw_shutdown(gpu_hw);
     if (SDL_GetAtomicInt(&guest_done)) SDL_WaitThread(guest, NULL);
     /* else the guest is still running and the process is ending anyway (the window was closed). */
+    if (SDL_GetAtomicInt(&guest_done) && arg_vram_out) {
+        FILE *vf = fopen(arg_vram_out, "wb");
+        if (vf) {
+            static uint16_t vram_buf[1024 * 512];
+            psx_gpu_save_vram(vram_buf);
+            fwrite(vram_buf, 1, sizeof vram_buf, vf);
+            fclose(vf);
+        }
+    }
+    if (SDL_GetAtomicInt(&guest_done) && guest_stop == PSX_STOP_EXEC && psx_last_run.exec_path[0])
+        printf("exec: %s (stack %08x+%x)\n", psx_last_run.exec_path,
+               psx_last_run.exec_stack_base, psx_last_run.exec_stack_off);
     if (SDL_GetAtomicInt(&guest_done) && frame) {
         FILE *ppm = fopen(frame, "wb");
         if (!ppm) { perror(frame); return 1; }

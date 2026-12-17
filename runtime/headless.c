@@ -151,7 +151,7 @@ static int usage(void) {
 
 int main(int argc, char **argv) {
     const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL, *frame = NULL, *sound = NULL;
-    const char *ram_dump = NULL, *watch = NULL;
+    const char *ram_dump = NULL, *watch = NULL, *vram_in = NULL, *vram_out = NULL;
     const char *cards[2] = {NULL, NULL};
     uint32_t stack = 0;
     for (int i = 1; i < argc; i++) {
@@ -166,6 +166,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
         else if (!strcmp(argv[i], "--sound") && i + 1 < argc) sound = argv[++i];
         else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_dump = argv[++i];
+        else if (!strcmp(argv[i], "--vram-in") && i + 1 < argc) vram_in = argv[++i];
+        else if (!strcmp(argv[i], "--vram-out") && i + 1 < argc) vram_out = argv[++i];
         else if (!strcmp(argv[i], "--watch") && i + 1 < argc) watch = argv[++i];
         else if (!strcmp(argv[i], "--card") && i + 1 < argc) cards[0] = argv[++i];
         else if (!strcmp(argv[i], "--card2") && i + 1 < argc) cards[1] = argv[++i];
@@ -205,6 +207,13 @@ int main(int argc, char **argv) {
     fclose(f);
     if (b_addr && b_size) memset(psx_ram + (b_addr & (PSX_RAM_SIZE - 1)), 0, b_size);
     psx_devices_reset();
+    if (vram_in) {
+        FILE *vf = fopen(vram_in, "rb");
+        if (!vf) { perror(vram_in); return 1; }
+        static uint16_t vram_buf[1024 * 512];
+        if (fread(vram_buf, 1, sizeof vram_buf, vf) == sizeof vram_buf) psx_gpu_load_vram(vram_buf);
+        fclose(vf);
+    }
     if (disc && psx_cdrom_open(disc)) { perror(disc); return 1; }
     for (unsigned slot = 0; slot < 2; slot++)
         if (cards[slot] && psx_card_open(slot, cards[slot])) { perror(cards[slot]); return 1; }
@@ -265,6 +274,14 @@ int main(int argc, char **argv) {
         psx_gpu_write_frame(ppm);
         fclose(ppm);
     }
+    if (vram_out) {
+        FILE *vf = fopen(vram_out, "wb");
+        if (!vf) { perror(vram_out); return 1; }
+        static uint16_t vram_buf[1024 * 512];
+        psx_gpu_save_vram(vram_buf);
+        fwrite(vram_buf, 1, sizeof vram_buf, vf);
+        fclose(vf);
+    }
     if (ram_dump) {
         /* The 2 MB of RAM as the run left it: diff two runs to find what a game keeps where. */
         FILE *bin = fopen(ram_dump, "wb");
@@ -278,6 +295,9 @@ int main(int argc, char **argv) {
     fprintf(out, "stop: %s at %08x (function %08x)\n  %s\n", psx_stop_name(stop), psx_last_run.stop_pc,
             psx_function_owner(psx_last_run.stop_pc), psx_last_run.message);
     if (psx_last_run.chain[0]) fprintf(out, "  called from: %s\n", psx_last_run.chain);
+    if (stop == PSX_STOP_EXEC && psx_last_run.exec_path[0])
+        fprintf(out, "exec: %s (stack %08x+%x)\n", psx_last_run.exec_path,
+                psx_last_run.exec_stack_base, psx_last_run.exec_stack_off);
     fprintf(out, "virtual time: %llu cycles, %llu frames\n", (unsigned long long)c->cycles,
             (unsigned long long)psx_frames);
     fprintf(out, "registers:");
@@ -296,6 +316,9 @@ int main(int argc, char **argv) {
         fclose(out);
         printf("stop: %s at %08x: %s\n", psx_stop_name(stop), psx_last_run.stop_pc, psx_last_run.message);
         if (psx_last_run.chain[0]) printf("  called from: %s\n", psx_last_run.chain);
+        if (stop == PSX_STOP_EXEC && psx_last_run.exec_path[0])
+            printf("exec: %s (stack %08x+%x)\n", psx_last_run.exec_path,
+                   psx_last_run.exec_stack_base, psx_last_run.exec_stack_off);
     }
     if (psx_trace) fclose(psx_trace);
     return (int)stop;

@@ -834,6 +834,13 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             RET(1);
             break;
         }
+        case 0x51: { /* LoadAndExecute(name, stack_base, stack_off): hand off to another PS-X EXE */
+            psx_guest_string(a0, psx_last_run.exec_path, sizeof psx_last_run.exec_path);
+            psx_last_run.exec_stack_base = a1;
+            psx_last_run.exec_stack_off = a2;
+            psx_stop(PSX_STOP_EXEC, pc, "BIOS A(51h) LoadAndExecute(\"%s\", %08x, %08x)",
+                     psx_last_run.exec_path, a1, a2);
+        }
         case 0x70: break;                      /* _bu_init: the BIOS's own memory card setup; nothing to set up */
         case 0x71: break;                      /* _96_init / BIOS CdInit: disc reads go through our runtime */
         case 0xAB: case 0xAC:                  /* _card_info(port), _card_load(port): answered at the next vblank */

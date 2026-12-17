@@ -20,6 +20,7 @@ typedef enum {
     PSX_STOP_ERROR,      /* something the recompiled program should never do */
     PSX_STOP_EXIT,       /* the program ended (returned, exit(), WarmBoot) */
     PSX_STOP_BUDGET,     /* ran as long as it was allowed to */
+    PSX_STOP_EXEC,       /* BIOS A(51h) LoadAndExecute requested a handoff to another PS-X EXE */
 } psx_stop_kind;
 
 PSX_NORETURN void psx_stop(psx_stop_kind kind, uint32_t pc, const char *fmt, ...);
@@ -87,6 +88,8 @@ typedef struct psx_run {
     uint32_t stop_pc;
     char message[512];
     char chain[512];   /* recompiled functions on the host stack at the stop, innermost first, if known */
+    char exec_path[256]; /* guest path passed to BIOS A(51h) LoadAndExecute when stop == PSX_STOP_EXEC */
+    uint32_t exec_stack_base, exec_stack_off;
 } psx_run;
 extern psx_run psx_last_run;
 /* Calls `entry` with the context; returns when the program stops. */

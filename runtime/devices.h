@@ -91,6 +91,8 @@ void psx_libgpu_direct_reset(void);
 uint32_t psx_gpu_hres_dots(void);
 void psx_gpu_report(FILE *out);
 void psx_gpu_write_frame(FILE *out);                   /* the display area, as a binary PPM */
+void psx_gpu_load_vram(const uint16_t *src);           /* load raw 1 MB (1024x512x16-bit) VRAM snapshot */
+void psx_gpu_save_vram(uint16_t *dst);                 /* save raw 1 MB (1024x512x16-bit) VRAM snapshot */
 void psx_gpu_read_display(uint32_t *rgba, uint32_t *width, uint32_t *height);
     /* the display area as 0xFFBBGGRR pixels, row by row; rgba must hold 1024*512 pixels */
 

@@ -122,6 +122,7 @@ const char *psx_stop_name(psx_stop_kind kind) {
     case PSX_STOP_ERROR: return "error";
     case PSX_STOP_EXIT: return "program ended";
     case PSX_STOP_BUDGET: return "budget used up";
+    case PSX_STOP_EXEC: return "exec requested";
     }
     return "?";
 }
