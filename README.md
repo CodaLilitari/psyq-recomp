@@ -4,19 +4,23 @@ A clean-room toolkit for native PC ports of PlayStation games built with Sony's 
 
 **Status, 17 December 2026.** The disc reader, survey tool, recompiler (overlays and overlay overrides included), runtime core, baseline device models (timers, IRQ, DMA, CD-ROM + XA, GPU + CPU renderer, GTE, MDEC, SPU + reverb, SIO0 analog pad, memory cards), and SDL3 play front end (`runtime/play.c` + hardware-accelerated SDL3 GPU renderer `runtime/gpu_hw.c` with embedded Vulkan SPIR-V and Direct3D 12 DXIL shaders, clean-room zero-dependency PNG I/O `runtime/png_io.c`, `--res-scale 1..8`, true expanded-FOV `--widescreen` / `--aspect 4:3|16:9-wide|16:9|native` with smart 4:3 pillarboxing on FMVs & 2D screens, `--dump-textures` & recursive `--texture-pack` HD texture replacement, `--mouse` / `--kb-layout wasd|classic` + mouse aiming hook, `--texture-filter nearest|linear`, and `--dither`/`--true-color`) are complete and tested (`python -B -m unittest discover tests`, 224 tests). Phase 4 clean-room boundary replacements now switch off six of the eight PlayStation hardware device models through the `--disable-device` shutoff gate (`runtime/memory.c`): native `libpad` (`runtime/libpad.c`) switches off SIO0, direct-disc `libcd` (`runtime/libcd_direct.c`, with optional `--instant-cd`) switches off the CD-ROM controller and DMA3, native `libmcrd` (`runtime/libmcrd.c`) routes saves directly over `runtime/card.c`, direct `libgpu` (`runtime/libgpu_direct.c`) switches off GPU MMIO, DMA2, and DMA6 OTC, direct `libpress` (`runtime/libpress.c`) switches off MDEC, DMA0, and DMA1, direct `libspu` (`runtime/libspu.c`) switches off SPU MMIO and DMA4, and `libetc`/`libcd` callback init skips `DPCR`/`DICR` when `dma` is disabled. Both targets in OpenMKSF (retail US and the May 1999 prototype) run through intro FMVs, title, and 4x HD widescreen gameplay with HD texture packs and keyboard/mouse aiming on Linux Vulkan and Windows Direct3D 12/Vulkan with `--disable-device sio0,cdrom,gpu,mdec,spu,dma`, leaving only VBlank IRQ and timers active. [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
 
-**First project** · [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) ([screenshots](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/screenshots/README.md)), a native PC port of *Mortal Kombat: Special Forces* (PlayStation, USA). It uses this toolkit as a submodule.
+**First project** · [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) ([screenshots](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/screenshots/README.md)), a native PC port of *Mortal Kombat: Special Forces* supporting both the June 2000 US retail release (`SLUS-00824`) and Midway's May 11, 1999 prototype (playable Jax & Sonya). It uses this toolkit as a submodule.
 
 ## Screenshots
 
-[OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) running on `psyq-recomp`'s SDL3 GPU renderer (`direct3d12`, `4x` internal HD scale) with six of eight PS1 hardware device models switched off (`--disable-device sio0,cdrom,gpu,mdec,spu,dma`):
+[OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) (both US retail and the May 11, 1999 prototype) running on `psyq-recomp`'s SDL3 GPU renderer (`direct3d12`, `4x` internal HD scale) with six of eight PS1 hardware device models switched off (`--disable-device sio0,cdrom,gpu,mdec,spu,dma`):
 
-| 4:3 Baseline (`--res-scale 4 --aspect 4:3`) | Expanded-FOV 16:9 Widescreen (`--res-scale 4 --widescreen`) |
+| US Retail — 4:3 Baseline (`--aspect 4:3`) | US Retail — 16:9 Widescreen (`--widescreen`) |
 | :---: | :---: |
 | ![OpenMKSF 4:3 at 4x HD](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/us-warehouse-4x-43.png) | ![OpenMKSF 16:9-wide at 4x HD](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/us-warehouse-4x-wide.png) |
 
-| 4x HD Texture Pack (`--widescreen --texture-pack`) | May 11, 1999 Prototype (`--target p1999 --widescreen`) |
+| US Retail — 4x HD Texture Pack (`--texture-pack`) | May 1999 Prototype — Cut Agent Select (`--target p1999`) |
 | :---: | :---: |
-| ![OpenMKSF with 4x HD Texture Pack](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/us-warehouse-4x-wide-hdpack.png) | ![OpenMKSF May 1999 Prototype Sonya 16:9-wide](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/p1999-sonya-4x-wide.png) |
+| ![OpenMKSF with 4x HD Texture Pack](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/us-warehouse-4x-wide-hdpack.png) | ![OpenMKSF May 1999 Prototype Agent Select](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/p1999-select-agent-4x.png) |
+
+| May 1999 Prototype — Jax Hong Kong (`--widescreen`) | May 1999 Prototype — Sonya + 4x HD Pack (`--texture-pack`) |
+| :---: | :---: |
+| ![OpenMKSF May 1999 Prototype Jax 16:9-wide](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/p1999-jax-4x-wide.png) | ![OpenMKSF May 1999 Prototype Sonya 4x HD Pack](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/main/docs/screenshots/p1999-sonya-4x-wide-hdpack.png) |
 
 ## Why
 
