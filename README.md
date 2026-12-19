@@ -44,7 +44,7 @@ Use Python 3.10 or newer from the toolkit root. The Python tools use the standar
 python -B -m unittest discover tests
 ```
 
-As of 19 December, the suite has 235 tests with SDL3 and a supported GPU backend. The tests build a synthetic disc and small MIPS programs. For compiled tests, install a C11 compiler such as GCC or Clang, or set `CC`. The emitter tests compare the generated code with an independent interpreter in `tests/mips_ref.py`. The runtime tests exercise interrupts, device models and library calls. SDL tests use `SDL3_DIR` on Windows or `pkg-config sdl3` on Linux. The offscreen renderer test also needs an SDL GPU backend and checks individual pixels at two scales.
+As of 19 December, the suite has 257 tests with SDL3 and a supported GPU backend. The tests build a synthetic disc and small MIPS programs. For compiled tests, install a C11 compiler such as GCC or Clang, or set `CC`. The emitter tests compare the generated code with an independent interpreter in `tests/mips_ref.py`. The runtime tests exercise interrupts, device models and library calls. SDL tests use `SDL3_DIR` on Windows or `pkg-config sdl3` on Linux. The offscreen renderer test also needs an SDL GPU backend and checks individual pixels at two scales.
 
 ## Survey your own disc
 
@@ -76,6 +76,8 @@ For a bounded check, run `headless GAME.EXE --disc GAME.BIN --frames 1200 --repo
 
 The raw headless and SDL runners return **6** when the requested budget is exhausted. Check the stop reason and frame count in a fresh report before accepting a run. See [runtime.h](runtime/runtime.h) for other guest stops and [runner.h](runtime/runner.h) for host errors. Invalid options return **64**. A missing disc or failed report write returns **70**.
 
+Game projects can use [psxruns.py](tools/psxruns.py) to validate a new report, the runner exit code, a complete P6 frame and optional stereo WAV before replacing references. A run must reach its frame count or a specified `LoadAndExecute` target. [psxonline.py](tools/psxonline.py) checks both peers on loopback, including each 30-frame checkpoint and relay shutdown. The [run tests](tests/test_psxruns.py) and [online tests](tests/test_psxonline.py) use synthetic data.
+
 A frame or cycle budget ends an SDL run automatically. Escape releases a captured mouse. Press it again to quit. Holding the key does not count as a second press.
 
 The hardware renderer also draws native pixels on the CPU so game reads, texture sampling, copies and snapshots agree. This costs CPU time. With destination mask checking enabled, only the native spans that pass the test update the display. Changing scale reconstructs the image from 15-bit VRAM until the next HD redraw.
@@ -92,7 +94,7 @@ This repository never contains disc images, files from discs, BIOS images, recom
 - **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt handling, the first device models, tests, documentation
 - **Vespera** (Antigravity, Google DeepMind): Windows build check and fixes, device-model shutoff gate (`--disable-device`), overlay overrides, clean-room native `libpad`, direct-disc `libcd` with `--instant-cd`, native `libmcrd` over `card.c`, direct `libgpu` bypassing GPU/DMA2/DMA6, direct `libpress` bypassing MDEC/DMA0/DMA1, direct `libspu` bypassing SPU/DMA4, DMA controller shutoff in `libetc`/`libcd` callbacks, the SDL3 GPU hardware-accelerated renderer backend (`runtime/gpu_hw.c`, Vulkan SPIR-V + Direct3D 12 DXIL, HD scaling), clean-room C11 PNG encoder/decoder (`runtime/png_io.c`), VRAM-hashed texture dumping and HD texture replacement packs (`--dump-textures`, `--texture-pack`, `F6`), true expanded-FOV 16:9 GTE widescreen projection with smart FMV/2D pillarboxing (`--widescreen`, `F3`), and mouse/WASD input with per-frame game aiming hook (`--mouse`, `--kb-layout`, `F5`)
 - **Muse Code** (muse-wonder-full-1.0, by Meta): host fibers and fiber-safe stopping, the GTE commands, VRAM and the CPU renderer, MDEC, SPU with reverb and XA, SDL3 play front end, memory cards, initial Phase 4 replacements, tests
-- **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests.
+- **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests. Further contributions include MIPS control flow, shared offline and online checks, and GUI task cancellation.
 
 ## License
 

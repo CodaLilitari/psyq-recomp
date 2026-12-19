@@ -2,12 +2,14 @@
 
 ## Pick up here (19 December 2026)
 
-The [source preview](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.1) includes the toolkit fixes used by the [OpenMKSF Windows preview](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.1). The launchers use [38da0d5](https://github.com/CodaLilitari/psyq-recomp/commit/38da0d58033b35cf4dca8358846277524b59d79c). Subsequent changes for this toolkit release are documentation only.
+After the preview, [control-flow regressions](../tests/test_emit.py) cover direct entry to a delay slot, invalid function entries and backward switch targets. [Scripted runs](../tools/psxruns.py) and [online verification](../tools/psxonline.py) now share checks across clients. The game projects retain their own target names, manifests, controller scripts and relay factories.
+
+The [source preview](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.1) includes the toolkit fixes used by the [OpenMKSF Windows preview](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.1). The launchers use [38da0d5](https://github.com/CodaLilitari/psyq-recomp/commit/38da0d58033b35cf4dca8358846277524b59d79c). That preview predates the shared checkers and later control-flow fixes.
 
 - Regenerate and recompile local game code after upgrading. [Emitter tests](../tests/test_emit.py) cover dependent loads, local targets, reads to register zero and jumps without a link.
 - [Runner behavior](../README.md#runner-behavior) covers stop codes, Escape, GPU rendering and online projection. Use the same toolkit revision at both ends of a netplay session.
 - The [runtime notes](architecture.md#4-what-exists) document native VRAM, mask checks and card transfer failures. Keep the CPU renderer as the reference for image hashes.
-- Run `python -B -m unittest discover tests -v` with the [test prerequisites](../README.md#try-the-tools-without-a-disc). Check for skipped tests before reporting all 235 as passing.
+- Run `python -B -m unittest discover tests -v` with the [test prerequisites](../README.md#try-the-tools-without-a-disc). Check for skipped tests before reporting all 257 as passing.
 
 ## Earlier handoff (17 December 2026)
 

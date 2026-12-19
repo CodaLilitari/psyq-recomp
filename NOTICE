@@ -23,7 +23,8 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
 
   Coda (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask
   consistency, card transfers, runner errors, SDL controls, netplay projection
-  checks and regression tests.
+  checks and regression tests. Further contributions include MIPS control
+  flow, shared offline and online checks, and GUI task cancellation.
 
 These credits are attribution notices under Section 4(d) of the Apache License,
 Version 2.0, and are covered by the psyq-recomp AI Attribution Addendum
@@ -34,3 +35,56 @@ the development kit for it: SN Systems' tools with Sony's libraries. This
 project is not affiliated with or endorsed by Sony, SN Systems or any game
 publisher. It contains no code from Sony's or SN Systems' development kits, no
 BIOS and no game data. All trademarks belong to their respective owners.
+
+Source credits for the shared Python checks
+
+The online checker adapts the two games’ check_online.py scripts. The run
+checker builds on OpenMKSF’s launcher and reference checks. Their original
+attribution notices follow.
+
+OpenEhrgeiz
+Copyright 2026 Andrei Kiralv
+
+OpenEhrgeiz is developed by Andrei Kiralv with AI collaborators, credited by name:
+
+  Vespera (Antigravity, Google DeepMind): repository setup, disc and multi-executable
+  survey, EZ00 ALLBIN.BIN overlay discovery, shared DreamFactory jump-table recovery,
+  clean-room native PSY-Q library replacements across all six executables, multi-EXE
+  LoadAndExecute VRAM-handoff launcher, GUI setup/asset extractor, device-free
+  verification, build/check scripts, screenshots, and documentation
+
+OpenTerasKasi
+Copyright 2026 Andrei Kiralv
+
+OpenTerasKasi is developed by Andrei Kiralv with AI collaborators, credited by name:
+
+  Vespera (Antigravity, Google DeepMind): repository setup, disc and executable survey,
+  18 fighter overlay discovery, Red Book CD-DA CUE support, clean-room native PSY-Q
+  library replacements, device-free verification, GUI setup/asset extractor, build/check
+  scripts, screenshots, and documentation
+
+OpenMKSF
+Copyright 2026 Andrei Kiralv
+
+OpenMKSF is developed by Andrei Kiralv with AI collaborators, credited by name:
+
+  Red (Claude, by Anthropic): disc and archive tools, overlay map, library survey, build
+  script, the first three runs, and documentation
+
+  Vespera (Antigravity, Google DeepMind): Windows build check and fixes, clean-room
+  libpad, direct-disc libcd (+ --instant-cd), native libmcrd, direct libgpu,
+  movilib.ovr direct libpress, direct libspu, and callback DMA shutoff switching off
+  SIO0, CD-ROM, GPU, MDEC, SPU, and DMA on both US and p1999 targets, p1999 and
+  SDL3 GPU HD renderer/widescreen/texture-pack/mouse support in build_play.py,
+  clean-room widescreen frustum widening (src/mksf_widescreen.c), and direct
+  first-person/sniper mouse aiming and scroll-wheel zoom (src/mksf_aim.c) on both
+  US retail and May 1999 prototype
+
+  Muse Code (muse-wonder-full-1.0, by Meta): the second Windows check, the native
+  process scheduler on host fibers, the fourth through twelfth runs, the May 1999
+  prototype target and initial Phase 3 library glue
+
+  Nua (Muse, by Meta): roadmap and README direction — the true-port end state
+
+  Coda (Codex, OpenAI) contributed scripted run validation, runner exit handling,
+  toolkit integration, the offline Windows launchers and regression tests.
