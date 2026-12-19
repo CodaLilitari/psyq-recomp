@@ -12,9 +12,11 @@
  * psx_spu_sink unless --mute. Closing the window ends the process, guest thread and all.
  *
  * Keyboard: arrows are the D-pad; Z Cross, X Circle, A Square, S Triangle, Q/E L1/R1, 1/3 L2/R2,
- * C/V L3/R3, right Shift Select, Enter Start, F11 fullscreen, Escape releases the mouse first, then quits. A gamepad, if one is
- * plugged in, drives the same pad including both sticks. --input scripts the pad by frame instead,
- * in headless.c's format, for repeatable runs.
+ * C/V L3/R3, right Shift Select, Enter Start. F11 fullscreen, Escape releases the mouse then quits.
+ * --p2 adds a second keyboard layout and controller. --gamepad-port 2 puts the first pad on P2.
+ * --stick-dpad also drives digital directions with the left stick. --input and --input2 replace
+ * the corresponding port with a script in headless.c's format. Online, the local user always
+ * plays with their primary controls and the session assigns the remote port.
  */
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
@@ -171,8 +173,10 @@ static float mouse_raw_dx, mouse_raw_dy, mouse_raw_wheel;
 static uint32_t mouse_raw_buttons;
 static int mouse_captured;
 static int kb_wasd;
-static SDL_AtomicInt in_buttons;                 /* PSX_PAD_* bits, written by the SDL thread */
-static SDL_AtomicInt in_sticks;                  /* RX | RY<<8 | LX<<16 | LY<<24 */
+/* Publish both ports together. A vblank must not mix buttons and axes from different polls. */
+static psx_net_pad live_pads[2];
+static uint16_t pending_keys[2];
+static int stick_dpad, first_pad_slot, local_p2;
 static SDL_AtomicInt guest_done;
 static SDL_AtomicInt want_quit;
 static SDL_AudioStream *audio;
@@ -224,6 +228,14 @@ static void on_audio(const int16_t *stereo, unsigned pairs) {
 }
 
 static void on_frame(uint64_t frame) {
+    psx_net_pad input[2];
+    SDL_LockMutex(lock);
+    for (int port = 0; port < 2; port++) {
+        input[port] = live_pads[port];
+        input[port].buttons |= pending_keys[port];
+        pending_keys[port] = 0;
+    }
+    SDL_UnlockMutex(lock);
     if (net_session) {
         if (frame % PSX_NET_CHECK_INTERVAL == 0) {
             uint64_t fp = psx_net_state_hash(&guest_cpu);
@@ -238,9 +250,7 @@ static void on_frame(uint64_t frame) {
         if (scripted) {
             local.buttons = script_buttons_at(script, script_count, frame + psx_net_delay(net_session));
         } else {
-            local.buttons = (uint16_t)SDL_GetAtomicInt(&in_buttons);
-            int sticks = SDL_GetAtomicInt(&in_sticks);
-            for (int i = 0; i < 4; i++) local.sticks[i] = (uint8_t)(sticks >> (8 * i));
+            local = input[0];
         }
         psx_net_local(net_session, frame + psx_net_delay(net_session), &local);
         psx_net_poll(net_session, 0);
@@ -257,14 +267,17 @@ static void on_frame(uint64_t frame) {
         memcpy(psx_pad_sticks, pads[0].sticks, 4);
         psx_pad_buttons[1] = pads[1].buttons;
         memcpy(psx_pad_sticks_p2, pads[1].sticks, 4);
-    } else if (scripted) {
-        apply_script(frame);
-        if (scripted2) apply_script2(frame);
     } else {
-        psx_pad_buttons[0] = (uint16_t)SDL_GetAtomicInt(&in_buttons);
-        int sticks = SDL_GetAtomicInt(&in_sticks);
-        for (int i = 0; i < 4; i++) psx_pad_sticks[i] = (uint8_t)(sticks >> (8 * i));
+        if (scripted) apply_script(frame);
+        else {
+            psx_pad_buttons[0] = input[0].buttons;
+            memcpy(psx_pad_sticks, input[0].sticks, 4);
+        }
         if (scripted2) apply_script2(frame);
+        else if (local_p2) {
+            psx_pad_buttons[1] = input[1].buttons;
+            memcpy(psx_pad_sticks_p2, input[1].sticks, 4);
+        }
     }
     if (!net_session && mscript_count > 0) {
         apply_mouse_script(frame);
@@ -434,49 +447,78 @@ static int SDLCALL guest_thread(void *unused) {
 }
 
 /* ---- the SDL thread: window, pad, present ---------------------------------------------------------------- */
-static SDL_Gamepad *gamepad;
+static SDL_Gamepad *gamepads[2];
+static bool keys[SDL_SCANCODE_COUNT];
+static bool taps[SDL_SCANCODE_COUNT];
+
+/* An arrival takes an empty slot. Losing one controller must not reassign its opponent.
+ * Enumerate on removal as well, to pick up a controller already waiting on the bench. */
+static void refresh_gamepads(void) {
+    int end = local_p2 ? 2 : 1;
+    for (int i = first_pad_slot; i < end; i++) {
+        if (gamepads[i] && !SDL_GamepadConnected(gamepads[i])) {
+            SDL_CloseGamepad(gamepads[i]);
+            gamepads[i] = NULL;
+        }
+    }
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&count);
+    for (int j = 0; ids && j < count; j++) {
+        if ((gamepads[0] && SDL_GetGamepadID(gamepads[0]) == ids[j]) ||
+            (gamepads[1] && SDL_GetGamepadID(gamepads[1]) == ids[j])) continue;
+        int port = first_pad_slot;
+        while (port < end && gamepads[port]) port++;
+        if (port == end) break;
+        gamepads[port] = SDL_OpenGamepad(ids[j]);
+        if (!gamepads[port]) fprintf(stderr, "cannot open gamepad: %s\n", SDL_GetError());
+    }
+    SDL_free(ids);
+}
 
 static uint8_t axis_byte(int16_t v) {
     if (v > -8000 && v < 8000) return 0x80;                 /* deadzone */
     return (uint8_t)((v + 32768) >> 8);
 }
 
-static void poll_pad(void) {
-    const bool *keys = SDL_GetKeyboardState(NULL);
+/* In PSX_PAD_* bit order. Bind physical positions independently of the OS text layout. */
+static uint16_t keyboard_buttons(const bool *state, int port) {
+    static const SDL_Scancode classic[16] = {
+        SDL_SCANCODE_RSHIFT, SDL_SCANCODE_C, SDL_SCANCODE_V, SDL_SCANCODE_RETURN,
+        SDL_SCANCODE_UP, SDL_SCANCODE_RIGHT, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT,
+        SDL_SCANCODE_1, SDL_SCANCODE_3, SDL_SCANCODE_Q, SDL_SCANCODE_E,
+        SDL_SCANCODE_S, SDL_SCANCODE_X, SDL_SCANCODE_Z, SDL_SCANCODE_A
+    };
+    static const SDL_Scancode wasd[16] = {
+        SDL_SCANCODE_TAB, SDL_SCANCODE_Z, SDL_SCANCODE_X, SDL_SCANCODE_RETURN,
+        SDL_SCANCODE_W, SDL_SCANCODE_D, SDL_SCANCODE_S, SDL_SCANCODE_A,
+        SDL_SCANCODE_Q, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_LCTRL, SDL_SCANCODE_R,
+        SDL_SCANCODE_C, SDL_SCANCODE_F, SDL_SCANCODE_E, SDL_SCANCODE_V
+    };
+    static const SDL_Scancode second[16] = {
+        SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_B, SDL_SCANCODE_H, SDL_SCANCODE_RCTRL,
+        SDL_SCANCODE_I, SDL_SCANCODE_L, SDL_SCANCODE_K, SDL_SCANCODE_J,
+        SDL_SCANCODE_7, SDL_SCANCODE_9, SDL_SCANCODE_Y, SDL_SCANCODE_P,
+        SDL_SCANCODE_O, SDL_SCANCODE_M, SDL_SCANCODE_N, SDL_SCANCODE_U
+    };
+    const SDL_Scancode *map = port ? second : (kb_wasd ? wasd : classic);
     uint16_t b = 0;
-    if (keys[SDL_SCANCODE_UP]) b |= PSX_PAD_UP;
-    if (keys[SDL_SCANCODE_DOWN]) b |= PSX_PAD_DOWN;
-    if (keys[SDL_SCANCODE_LEFT]) b |= PSX_PAD_LEFT;
-    if (keys[SDL_SCANCODE_RIGHT]) b |= PSX_PAD_RIGHT;
-    if (kb_wasd) {
-        if (keys[SDL_SCANCODE_W]) b |= PSX_PAD_UP;
-        if (keys[SDL_SCANCODE_S]) b |= PSX_PAD_DOWN;
-        if (keys[SDL_SCANCODE_A]) b |= PSX_PAD_LEFT;
-        if (keys[SDL_SCANCODE_D]) b |= PSX_PAD_RIGHT;
-        if (keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_SPACE]) b |= PSX_PAD_CROSS;
-        if (keys[SDL_SCANCODE_F]) b |= PSX_PAD_CIRCLE;
-        if (keys[SDL_SCANCODE_C]) b |= PSX_PAD_TRIANGLE;
-        if (keys[SDL_SCANCODE_Q]) b |= PSX_PAD_L2;
-        if (keys[SDL_SCANCODE_R]) b |= PSX_PAD_R1;
-        if (keys[SDL_SCANCODE_LSHIFT]) b |= PSX_PAD_R2;
-        if (keys[SDL_SCANCODE_TAB] || keys[SDL_SCANCODE_RSHIFT]) b |= PSX_PAD_SELECT;
-        if (keys[SDL_SCANCODE_RETURN]) b |= PSX_PAD_START;
-        if (keys[SDL_SCANCODE_V]) b |= PSX_PAD_SQUARE;
-    } else {
-        if (keys[SDL_SCANCODE_Z]) b |= PSX_PAD_CROSS;
-        if (keys[SDL_SCANCODE_X]) b |= PSX_PAD_CIRCLE;
-        if (keys[SDL_SCANCODE_A]) b |= PSX_PAD_SQUARE;
-        if (keys[SDL_SCANCODE_S]) b |= PSX_PAD_TRIANGLE;
-        if (keys[SDL_SCANCODE_Q]) b |= PSX_PAD_L1;
-        if (keys[SDL_SCANCODE_E]) b |= PSX_PAD_R1;
-        if (keys[SDL_SCANCODE_1]) b |= PSX_PAD_L2;
-        if (keys[SDL_SCANCODE_3]) b |= PSX_PAD_R2;
-        if (keys[SDL_SCANCODE_C]) b |= PSX_PAD_L3;
-        if (keys[SDL_SCANCODE_V]) b |= PSX_PAD_R3;
-        if (keys[SDL_SCANCODE_RSHIFT]) b |= PSX_PAD_SELECT;
-        if (keys[SDL_SCANCODE_RETURN]) b |= PSX_PAD_START;
+    for (int i = 0; i < 16; i++) if (state[map[i]]) b |= (uint16_t)(1u << i);
+    if (!port && kb_wasd) {
+        if (state[SDL_SCANCODE_UP]) b |= PSX_PAD_UP;
+        if (state[SDL_SCANCODE_DOWN]) b |= PSX_PAD_DOWN;
+        if (state[SDL_SCANCODE_LEFT]) b |= PSX_PAD_LEFT;
+        if (state[SDL_SCANCODE_RIGHT]) b |= PSX_PAD_RIGHT;
+        if (state[SDL_SCANCODE_SPACE]) b |= PSX_PAD_CROSS;
+        if (state[SDL_SCANCODE_RSHIFT]) b |= PSX_PAD_SELECT;
     }
-    if (psx_mouse_is_enabled()) {
+    return b;
+}
+
+static psx_net_pad read_pad(int port) {
+    SDL_Gamepad *gamepad = gamepads[port];
+    psx_net_pad pad = {0, {128, 128, 128, 128}};
+    uint16_t b = keyboard_buttons(keys, port);
+    if (!port && psx_mouse_is_enabled()) {
         SDL_MouseButtonFlags mb = SDL_GetMouseState(NULL, NULL);
         uint32_t m = 0;
         if (mb & SDL_BUTTON_LMASK) { m |= PSX_MOUSE_LEFT; b |= PSX_PAD_SQUARE; }
@@ -486,7 +528,6 @@ static void poll_pad(void) {
         mouse_raw_buttons = m;
         SDL_UnlockMutex(lock);
     }
-    int sticks = 0x80808080;
     if (gamepad) {
         if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP)) b |= PSX_PAD_UP;
         if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) b |= PSX_PAD_DOWN;
@@ -504,13 +545,36 @@ static void poll_pad(void) {
         if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) b |= PSX_PAD_R3;
         if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_BACK)) b |= PSX_PAD_SELECT;
         if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_START)) b |= PSX_PAD_START;
-        sticks = axis_byte(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTX)) |
-                 axis_byte(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTY)) << 8 |
-                 axis_byte(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX)) << 16 |
-                 axis_byte(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY)) << 24;
+        int16_t x = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX);
+        int16_t y = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY);
+        pad.sticks[0] = axis_byte(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTX));
+        pad.sticks[1] = axis_byte(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTY));
+        pad.sticks[2] = axis_byte(x);
+        pad.sticks[3] = axis_byte(y);
+        /* Digital games ignore the analog bytes. Physical directions win on each axis. */
+        if (stick_dpad && !(b & (PSX_PAD_LEFT | PSX_PAD_RIGHT))) {
+            if (x <= -16000) b |= PSX_PAD_LEFT;
+            if (x >=  16000) b |= PSX_PAD_RIGHT;
+        }
+        if (stick_dpad && !(b & (PSX_PAD_UP | PSX_PAD_DOWN))) {
+            if (y <= -16000) b |= PSX_PAD_UP;
+            if (y >=  16000) b |= PSX_PAD_DOWN;
+        }
     }
-    SDL_SetAtomicInt(&in_buttons, b);
-    SDL_SetAtomicInt(&in_sticks, sticks);
+    pad.buttons = b;
+    return pad;
+}
+
+static void poll_pad(void) {
+    psx_net_pad pads[2] = {read_pad(0), {0, {128, 128, 128, 128}}};
+    if (local_p2) pads[1] = read_pad(1);
+    SDL_LockMutex(lock);
+    memcpy(live_pads, pads, sizeof pads);
+    /* Retain short button taps until the guest samples this port at vblank. */
+    pending_keys[0] |= keyboard_buttons(taps, 0);
+    if (local_p2) pending_keys[1] |= keyboard_buttons(taps, 1);
+    SDL_UnlockMutex(lock);
+    memset(taps, 0, sizeof taps);
 }
 
 static void update_gpu_title(SDL_Window *window) {
@@ -551,7 +615,7 @@ static void capture_mouse(SDL_Window *window, int enable) {
 }
 
 static int usage(void) {
-    fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--input2 FILE] [--p2] [--mouse-script FILE] "
+    fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--input2 FILE] [--p2] [--gamepad-port 1|2] [--stick-dpad] [--mouse-script FILE] "
                     "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm] [--stack ADDR] "
                     "[--waits N] [--frames N] [--budget CYCLES] [--scale N] [--mute] [--unthrottled] "
                     "[--card FILE.mcd] [--card2 FILE.mcd] [--disable-device NAMES] [--instant-cd] "
@@ -586,6 +650,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) arg_input = argv[++i];
         else if (!strcmp(argv[i], "--input2") && i + 1 < argc) { arg_input2 = argv[++i]; p2_connect = 1; }
         else if (!strcmp(argv[i], "--p2")) p2_connect = 1;
+        else if (!strcmp(argv[i], "--stick-dpad")) stick_dpad = 1;
+        else if (!strcmp(argv[i], "--gamepad-port") && i + 1 < argc) {
+            const char *port = argv[++i];
+            if (strcmp(port, "1") && strcmp(port, "2")) return usage();
+            first_pad_slot = port[0] - '1';
+        }
         else if (!strcmp(argv[i], "--host") && i + 1 < argc) arg_net_host = argv[++i];
         else if (!strcmp(argv[i], "--join") && i + 1 < argc) arg_net_join = argv[++i];
         else if (!strcmp(argv[i], "--relay") && i + 1 < argc) arg_net_relay = argv[++i];
@@ -675,6 +745,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "choose at most one of --host, --join, or --relay\n");
         return PSX_RUN_USAGE;
     }
+    if ((online_req && (arg_input2 || first_pad_slot)) || (arg_input2 && first_pad_slot)) {
+        fprintf(stderr, "choose only one P2 source: network, --input2, or --gamepad-port 2\n");
+        return PSX_RUN_USAGE;
+    }
+    if (first_pad_slot) p2_connect = 1;
+    local_p2 = p2_connect && !online_req;
     if (arg_input) {
         if (load_input_list(arg_input, script, &script_count, sizeof script / sizeof script[0])) return PSX_RUN_ERROR;
         scripted = 1;
@@ -756,6 +832,8 @@ int main(int argc, char **argv) {
         if (gpu_hw) psx_gpu_hw_destroy(gpu_hw);
         return PSX_RUN_ERROR;
     }
+    refresh_gamepads();
+    poll_pad();
     SDL_Thread *guest = SDL_CreateThread(guest_thread, "guest", NULL);
     if (!guest) {
         fprintf(stderr, "SDL_CreateThread: %s\n", SDL_GetError());
@@ -777,6 +855,18 @@ int main(int argc, char **argv) {
         }
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                memset(keys, 0, sizeof keys);
+                memset(taps, 0, sizeof taps);
+                SDL_LockMutex(lock);
+                memset(pending_keys, 0, sizeof pending_keys);
+                SDL_UnlockMutex(lock);
+            } else if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
+                       !event.key.repeat && (unsigned)event.key.scancode < SDL_SCANCODE_COUNT) {
+                bool down = event.type == SDL_EVENT_KEY_DOWN;
+                keys[event.key.scancode] = down;
+                if (down) taps[event.key.scancode] = true;
+            }
             if (event.type == SDL_EVENT_QUIT) running = 0;
             else if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE) {
                 if (event.key.repeat) continue;
@@ -820,15 +910,10 @@ int main(int argc, char **argv) {
             } else if (use_mouse && mouse_captured && event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
                 capture_mouse(window, 0);
             }
-            else if (event.type == SDL_EVENT_GAMEPAD_ADDED && !gamepad)
-                gamepad = SDL_OpenGamepad(event.gdevice.which);
-            else if (event.type == SDL_EVENT_GAMEPAD_REMOVED && gamepad &&
-                     event.gdevice.which == SDL_GetGamepadID(gamepad)) {
-                SDL_CloseGamepad(gamepad);
-                gamepad = NULL;
-            }
+            else if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED ||
+                     event.type == SDL_EVENT_GAMEPAD_REMAPPED) refresh_gamepads();
         }
-        if (!scripted) poll_pad();
+        if (!scripted || (local_p2 && !scripted2)) poll_pad();
 
         int active = 0;
         if (gpu_hw) {
@@ -945,6 +1030,7 @@ int main(int argc, char **argv) {
         if (finish_output(out, report)) result = PSX_RUN_ERROR;
     }
 cleanup:
+    for (int i = 0; i < 2; i++) if (gamepads[i]) SDL_CloseGamepad(gamepads[i]);
     if (net_session) {
         psx_net_close(net_session);
         net_session = NULL;

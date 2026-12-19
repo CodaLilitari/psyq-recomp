@@ -44,7 +44,7 @@ Use Python 3.10 or newer from the toolkit root. The Python tools use the standar
 python -B -m unittest discover tests
 ```
 
-As of 19 December, the suite has 257 tests with SDL3 and a supported GPU backend. The tests build a synthetic disc and small MIPS programs. For compiled tests, install a C11 compiler such as GCC or Clang, or set `CC`. The emitter tests compare the generated code with an independent interpreter in `tests/mips_ref.py`. The runtime tests exercise interrupts, device models and library calls. SDL tests use `SDL3_DIR` on Windows or `pkg-config sdl3` on Linux. The offscreen renderer test also needs an SDL GPU backend and checks individual pixels at two scales.
+As of 19 December, the suite has 264 tests with SDL3 and a supported GPU backend. The tests build a synthetic disc and small MIPS programs. For compiled tests, install a C11 compiler such as GCC or Clang, or set `CC`. The emitter tests compare the generated code with an independent interpreter in `tests/mips_ref.py`. The runtime tests exercise interrupts, device models and library calls. SDL tests use `SDL3_DIR` on Windows or `pkg-config sdl3` on Linux. The offscreen renderer test also needs an SDL GPU backend and checks individual pixels at two scales.
 
 ## Survey your own disc
 
@@ -72,6 +72,25 @@ The recompiler writes C functions, a function table and `recomp-report.txt` unde
 
 For a bounded check, run `headless GAME.EXE --disc GAME.BIN --frames 1200 --report report.txt`. Supply your own raw 2,352-byte sector image. Use `--input FILE` for scripted controller input and `--trace FILE` only when you need a detailed trace.
 
+### Keyboard and gamepads
+
+[The SDL runner](runtime/play.c) accepts the keyboard and the first SDL3 gamepad on port 1. Add `--p2` for a second keyboard layout and a second gamepad on port 2. With `--gamepad-port 2`, the keyboard drives P1 and the first gamepad drives P2. Each player can use their own set of keys even when a controller is connected. A new gamepad fills an open slot. A remaining controller keeps its assignment throughout that process.
+
+| Control | Player 1 or online | Local player 2 | SDL3 gamepad |
+|---|---|---|---|
+| Up / left / down / right | Arrow keys | I / J / K / L | D-pad or left stick |
+| Cross / Circle / Square / Triangle | Z / X / A / S | N / M / U / O | Bottom / right / left / top |
+| L1 / R1 | Q / E | Y / P | Shoulder buttons |
+| L2 / R2 | 1 / 3 | 7 / 9 | Triggers |
+| L3 / R3, if supported by the game | C / V | B / H | Stick clicks |
+| Start / Select | Enter / Right Shift | Right Ctrl / Backspace | Start / Back or equivalent |
+
+The keyboard map uses physical key positions on a US keyboard. With `--kb-layout wasd`, P1 can move with WASD or arrows. E or Space, F, V and C are Cross, Circle, Square and Triangle. Left Ctrl and R are L1 and R1. Q and Left Shift are L2 and R2. Z and X are the stick clicks. Tab or Right Shift selects, and Enter starts. P2 keeps the same keys in both layouts.
+
+Use `--stick-dpad` to translate left-stick motion into digital directions as well as analog readings. Without that flag, use the physical D-pad for digital movement. A keyboard direction or D-pad press takes precedence over the stick on the same axis. F11 toggles fullscreen.
+
+`--input` and `--input2` replace live input independently on each offline port. An online peer uses the primary controls or `--input`, including when joining as player two. The runner rejects conflicting sources for the remote player. [Frontend tests](tests/test_frontends.py) exercise the guest's BIOS and native library packets using SDL keyboard events and virtual gamepads.
+
 ### Runner behavior
 
 The raw headless and SDL runners return **6** when the requested budget is exhausted. Check the stop reason and frame count in a fresh report before accepting a run. See [runtime.h](runtime/runtime.h) for other guest stops and [runner.h](runtime/runner.h) for host errors. Invalid options return **64**. A missing disc or failed report write returns **70**.
@@ -94,7 +113,7 @@ This repository never contains disc images, files from discs, BIOS images, recom
 - **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt handling, the first device models, tests, documentation
 - **Vespera** (Antigravity, Google DeepMind): Windows build check and fixes, device-model shutoff gate (`--disable-device`), overlay overrides, clean-room native `libpad`, direct-disc `libcd` with `--instant-cd`, native `libmcrd` over `card.c`, direct `libgpu` bypassing GPU/DMA2/DMA6, direct `libpress` bypassing MDEC/DMA0/DMA1, direct `libspu` bypassing SPU/DMA4, DMA controller shutoff in `libetc`/`libcd` callbacks, the SDL3 GPU hardware-accelerated renderer backend (`runtime/gpu_hw.c`, Vulkan SPIR-V + Direct3D 12 DXIL, HD scaling), clean-room C11 PNG encoder/decoder (`runtime/png_io.c`), VRAM-hashed texture dumping and HD texture replacement packs (`--dump-textures`, `--texture-pack`, `F6`), true expanded-FOV 16:9 GTE widescreen projection with smart FMV/2D pillarboxing (`--widescreen`, `F3`), and mouse/WASD input with per-frame game aiming hook (`--mouse`, `--kb-layout`, `F5`)
 - **Muse Code** (muse-wonder-full-1.0, by Meta): host fibers and fiber-safe stopping, the GTE commands, VRAM and the CPU renderer, MDEC, SPU with reverb and XA, SDL3 play front end, memory cards, initial Phase 4 replacements, tests
-- **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests. Further contributions include MIPS control flow, shared offline and online checks, and GUI task cancellation.
+- **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests. Further contributions include MIPS control flow, shared offline and online checks, GUI task cancellation and two-player input.
 
 ## License
 
