@@ -232,6 +232,7 @@ def discover_code(image: Image, roots: set[int], tables: dict[int, JumpTable] | 
     """Follow control flow from `roots`. Returns code addresses, function starts, jal counts, calls leaving the
     image; switch tables found on the way go into `tables`."""
     code: set[int] = set()
+    slots: set[int] = set()
     functions: set[int] = {r for r in roots if image.contains(r)}
     jal_counts: collections.Counter[int] = collections.Counter()
     external: collections.Counter[int] = collections.Counter()
@@ -249,7 +250,9 @@ def discover_code(image: Image, roots: set[int], tables: dict[int, JumpTable] | 
 
     def take_delay(address: int) -> None:
         if image.insn(address) is not None:
-            code.add(address)
+            # The slot runs before the transfer, but its fallthrough has not been
+            # walked yet. Another branch can target the slot as ordinary code.
+            slots.add(address)
 
     while work:
         pc = work.pop()
@@ -291,6 +294,7 @@ def discover_code(image: Image, roots: set[int], tables: dict[int, JumpTable] | 
             if kind == isa.BREAK:
                 break
             pc += 4
+    code.update(slots)
     return code, functions, jal_counts, external
 
 

@@ -313,10 +313,7 @@ class FunctionEmitter:
             if table:
                 out.append("switch (t) {")
                 for target in dict.fromkeys(table.targets):
-                    if target != self.func.entry and target in self.entries:
-                        out.append(f"case {imm32(target)}: {self.fname(target)}(c); return;")
-                    else:
-                        out.append(f"case {imm32(target)}: goto {label(target)};")
+                    out.append(f"case {imm32(target)}: {self.goto_or_tail(target, pc)}")
                 out.append(f"default: psx_bad_jump(c, {imm32(pc)}, t);")
                 out.append("} }")
             else:
@@ -399,6 +396,11 @@ class FunctionEmitter:
             units[n][1].insert(0, f"c->cycles += {count};")
         out = io.StringIO()
         out.write(header)
+        if not units:
+            # A root or call may point at an undecodable first word. An empty
+            # C function would silently return success without executing it.
+            why = func.broken.get(entry, "not an instruction")
+            out.write(f'    psx_invalid(c, {imm32(entry)}, "{why}");\n')
         if self.needs_entry_ra:
             out.write("    const uint32_t entry_ra = c->r[31];\n")
         if func.load_hazards:

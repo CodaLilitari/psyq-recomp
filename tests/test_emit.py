@@ -189,6 +189,24 @@ class Emitted(unittest.TestCase):
         a.label("leaf"); a.addiu(V0, V0, 7); a.jr(RA); a.addiu(V1, V1, 1)
         self.compare(a, ["loop", "cond_in_slot", "slot_target", "links"], name="control")
 
+    def test_call_after_directly_entered_slot(self):
+        a = Asm(BASE)
+        a.label("entry"); a.move(S7, RA)
+        a.bne(A0, ZERO, "slot"); a.nop()
+        a.j("exit")
+        a.label("slot"); a.li(V0, 7)    # direct entry continues to jal, the jump skips it
+        a.jal("leaf"); a.nop()
+        a.label("exit"); a.move(RA, S7); a.jr(RA); a.nop()
+        a.label("leaf"); a.jr(RA); a.addiu(V0, V0, 11)
+        self.compare(a, ["entry"], name="slot_call")
+
+    def test_invalid_entry(self):
+        a = Asm(BASE)
+        a.label("entry"); a.move(S7, RA); a.jal("bad"); a.nop()
+        a.move(RA, S7); a.jr(RA); a.li(V0, 1)
+        a.label("bad"); a.word(0xFFFFFFFF)
+        self.compare(a, ["entry", "bad"], name="invalid_entry")
+
     def test_switch(self):
         a = Asm(BASE)
         a.label("switch")
@@ -209,6 +227,21 @@ class Emitted(unittest.TestCase):
         a.items[patch] = (0x0F << 26) | (AT << 16) | (((table + 0x8000) >> 16) & 0xFFFF)
         a.items[patch + 2] = (0x23 << 26) | (AT << 21) | (V0 << 16) | (table & 0xFFFF)
         self.compare(a, ["switch"], name="switch")
+
+    def test_switch_back_edge(self):
+        a = Asm(BASE)
+        a.label("entry"); a.li(T1, 4); a.la(T0, "table")
+        a.label("top"); a.addiu(T1, T1, -1)
+        a.beq(T1, ZERO, "exit"); a.nop()
+        a.lw(T2, 0, T0); a.nop()
+        jump = a.here
+        a.jr(T2); a.nop()
+        a.label("exit"); a.jr(RA); a.nop()
+        a.nop(); a.label("table"); a.data("top")
+        self.compare(a, ["entry"], name="switch_back")
+        # A RAM-only loop can otherwise miss every scheduled event, including the budget.
+        generated = (self.tmp / "switch_back" / "recomp_000.c").read_text()
+        self.assertIn(f"PSX_LOOP(c, 0x{jump:08X}u);", generated)
 
     def test_load_delay(self):
         a = Asm(BASE)
