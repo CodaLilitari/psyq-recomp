@@ -24,6 +24,7 @@
 
 #include "devices.h"
 #include "net.h"
+#include "runner.h"
 
 extern const psx_function recomp_functions[];
 extern const unsigned recomp_function_count;
@@ -175,16 +176,15 @@ static void sound_write(const int16_t *stereo, unsigned pairs) {
 }
 static void put_u16(FILE *f, uint32_t v) { fputc((int)v, f); fputc((int)(v >> 8), f); }
 static void put_u32(FILE *f, uint32_t v) { put_u16(f, v); put_u16(f, v >> 16); }
-static void sound_finish(void) {                 /* RIFF header, filled in once the length is known */
-    if (!sound_file) return;
+static int sound_finish(const char *path) {                 /* RIFF header, filled in once the length is known */
+    if (!sound_file) return 0;
     uint32_t data = (uint32_t)(sound_pairs * 4);
-    fseek(sound_file, 0, SEEK_SET);
+    if (fseek(sound_file, 0, SEEK_SET)) { perror(path); return PSX_RUN_ERROR; }
     fputs("RIFF", sound_file); put_u32(sound_file, 36 + data); fputs("WAVEfmt ", sound_file);
     put_u32(sound_file, 16); put_u16(sound_file, 1); put_u16(sound_file, 2); put_u32(sound_file, 44100);
     put_u32(sound_file, 44100 * 4); put_u16(sound_file, 4); put_u16(sound_file, 16);
     fputs("data", sound_file); put_u32(sound_file, data);
-    fclose(sound_file);
-    sound_file = NULL;
+    return finish_output(sound_file, path);
 }
 
 static int usage(void) {
@@ -194,7 +194,7 @@ static int usage(void) {
                     "[--disable-device NAMES] [--instant-cd] [--host [ADDR:]PORT] [--join HOST[:PORT]] "
                     "[--relay HOST[:PORT] --room CODE [--relay-host]] [--input-delay N] [--net-log FILE] "
                     "[--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
-    return 2;
+    return PSX_RUN_USAGE;
 }
 
 static int parse_host_arg(const char *spec, char *addr_out, size_t addr_cap, unsigned short *port_out) {
@@ -254,7 +254,7 @@ int main(int argc, char **argv) {
             uint32_t mask = 0;
             if (psx_device_parse_mask(argv[++i], &mask)) {
                 fprintf(stderr, "unknown device in --disable-device: %s\n", argv[i]);
-                return 2;
+                return PSX_RUN_USAGE;
             }
             psx_device_disable(mask);
         }
@@ -267,15 +267,15 @@ int main(int argc, char **argv) {
     int online_modes = (net_host_arg != NULL) + (net_join_arg != NULL) + (net_relay_arg != NULL);
     if (online_modes > 1) {
         fprintf(stderr, "choose at most one of --host, --join, or --relay\n");
-        return 2;
+        return PSX_RUN_USAGE;
     }
 
     FILE *f = fopen(exe, "rb");
-    if (!f) { perror(exe); return 1; }
+    if (!f) { perror(exe); return PSX_RUN_ERROR; }
     uint8_t header[0x800];
     if (fread(header, 1, sizeof header, f) != sizeof header || memcmp(header, "PS-X EXE", 8)) {
         fprintf(stderr, "%s: not a PS-X EXE\n", exe);
-        return 1;
+        return PSX_RUN_ERROR;
     }
     uint32_t h[10];
     memcpy(h, header + 0x10, sizeof h);
@@ -286,30 +286,24 @@ int main(int argc, char **argv) {
     uint32_t text = t_addr & (PSX_RAM_SIZE - 1);
     if (text + t_size > PSX_RAM_SIZE || fread(psx_ram + text, 1, t_size, f) != t_size) {
         fprintf(stderr, "%s: text does not fit or is short\n", exe);
-        return 1;
+        return PSX_RUN_ERROR;
     }
     fclose(f);
     if (b_addr && b_size) memset(psx_ram + (b_addr & (PSX_RAM_SIZE - 1)), 0, b_size);
     if (online_modes || p2_connect) psx_pad_connected[1] = 1;
     psx_devices_reset();
-    if (vram_in) {
-        FILE *vf = fopen(vram_in, "rb");
-        if (!vf) { perror(vram_in); return 1; }
-        static uint16_t vram_buf[1024 * 512];
-        if (fread(vram_buf, 1, sizeof vram_buf, vf) == sizeof vram_buf) psx_gpu_load_vram(vram_buf);
-        fclose(vf);
-    }
-    if (disc && psx_cdrom_open(disc)) { perror(disc); return 1; }
+    if (vram_in && transfer_vram(vram_in, 0)) return PSX_RUN_ERROR;
+    if (disc && psx_cdrom_open(disc)) { perror(disc); return PSX_RUN_ERROR; }
     if (!online_modes) {
         for (unsigned slot = 0; slot < 2; slot++)
-            if (cards[slot] && psx_card_open(slot, cards[slot])) { perror(cards[slot]); return 1; }
+            if (cards[slot] && psx_card_open(slot, cards[slot])) { perror(cards[slot]); return PSX_RUN_ERROR; }
     }
     if (input) {
-        if (load_input_list(input, script, &script_count, sizeof script / sizeof script[0])) return 1;
+        if (load_input_list(input, script, &script_count, sizeof script / sizeof script[0])) return PSX_RUN_ERROR;
         watch_input = 1;
     }
     if (input2) {
-        if (load_input_list(input2, script2, &script2_count, sizeof script2 / sizeof script2[0])) return 1;
+        if (load_input_list(input2, script2, &script2_count, sizeof script2 / sizeof script2[0])) return PSX_RUN_ERROR;
         watch_input2 = 1;
     }
     if (online_modes) {
@@ -321,7 +315,7 @@ int main(int argc, char **argv) {
             unsigned short port = PSX_NET_DEFAULT_PORT;
             if (!parse_host_arg(net_host_arg, bind_addr, sizeof bind_addr, &port)) {
                 fprintf(stderr, "invalid --host %s\n", net_host_arg);
-                return 2;
+                return PSX_RUN_USAGE;
             }
             net_session = psx_net_host(bind_addr[0] ? bind_addr : NULL, port, 2, net_delay, identity,
                                        net_err, sizeof net_err);
@@ -333,11 +327,11 @@ int main(int argc, char **argv) {
         }
         if (!net_session) {
             fprintf(stderr, "netplay: %s\n", net_err);
-            return 1;
+            return PSX_RUN_ERROR;
         }
         if (net_log_path) {
             net_log_file = fopen(net_log_path, "w");
-            if (!net_log_file) { perror(net_log_path); psx_net_close(net_session); return 1; }
+            if (!net_log_file) { perror(net_log_path); psx_net_close(net_session); return PSX_RUN_ERROR; }
         }
         fprintf(stderr, "netplay: %s\n", psx_net_status(net_session));
         while (!psx_net_ready(net_session)) {
@@ -345,17 +339,17 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "netplay: %s\n", psx_net_status(net_session));
                 if (net_log_file) fclose(net_log_file);
                 psx_net_close(net_session);
-                return 1;
+                return PSX_RUN_ERROR;
             }
         }
         fprintf(stderr, "netplay: connected (%s)\n", psx_net_status(net_session));
     }
     if (watch) {
         const char *colon = strrchr(watch, ':');   /* last: a Windows path has its own */
-        if (!colon) { fprintf(stderr, "--watch needs FILE:ADDR[,ADDR...]\n"); return 1; }
+        if (!colon) { fprintf(stderr, "--watch needs FILE:ADDR[,ADDR...]\n"); return PSX_RUN_USAGE; }
         char path[1024];
         size_t length = (size_t)(colon - watch);
-        if (length >= sizeof path) { fprintf(stderr, "--watch path too long\n"); return 1; }
+        if (length >= sizeof path) { fprintf(stderr, "--watch path too long\n"); return PSX_RUN_ERROR; }
         memcpy(path, watch, length);
         path[length] = 0;
         for (const char *p = colon + 1; *p && watch_count < 8;) {
@@ -364,13 +358,13 @@ int main(int argc, char **argv) {
             p = *end == ',' ? end + 1 : end;
         }
         watch_file = fopen(path, "w");
-        if (!watch_file) { perror(path); return 1; }
+        if (!watch_file) { perror(path); return PSX_RUN_ERROR; }
     }
     if (watch_input || watch_input2 || watch_file || net_session) psx_frame_hook = on_frame;
 
     if (trace) {
         psx_trace = fopen(trace, "w");
-        if (!psx_trace) { perror(trace); return 1; }
+        if (!psx_trace) { perror(trace); return PSX_RUN_ERROR; }
     }
 
     psx_cpu *c = &headless_cpu;
@@ -389,39 +383,32 @@ int main(int argc, char **argv) {
 
     if (sound) {
         sound_file = fopen(sound, "wb");
-        if (!sound_file) { perror(sound); return 1; }
-        fseek(sound_file, 44, SEEK_SET);             /* header filled in by sound_finish */
+        if (!sound_file) { perror(sound); return PSX_RUN_ERROR; }
+        if (fseek(sound_file, 44, SEEK_SET)) { perror(sound); return PSX_RUN_ERROR; }             /* header filled in by sound_finish */
         psx_spu_sink = sound_write;
     }
     psx_stop_kind stop = psx_run_from(c, pc0);
     if (net_session) psx_net_drain(net_session, 450);
-    sound_finish();
-    if (watch_file) fclose(watch_file);
-    if (net_log_file) { fclose(net_log_file); net_log_file = NULL; }
+    if (sound_finish(sound)) return PSX_RUN_ERROR;
+    if (watch_file && finish_output(watch_file, watch)) return PSX_RUN_ERROR;
+    if (net_log_file && finish_output(net_log_file, net_log_path)) return PSX_RUN_ERROR;
     if (frame) {
         FILE *ppm = fopen(frame, "wb");
-        if (!ppm) { perror(frame); return 1; }
+        if (!ppm) { perror(frame); return PSX_RUN_ERROR; }
         psx_gpu_write_frame(ppm);
-        fclose(ppm);
+        if (finish_output(ppm, frame)) return PSX_RUN_ERROR;
     }
-    if (vram_out) {
-        FILE *vf = fopen(vram_out, "wb");
-        if (!vf) { perror(vram_out); return 1; }
-        static uint16_t vram_buf[1024 * 512];
-        psx_gpu_save_vram(vram_buf);
-        fwrite(vram_buf, 1, sizeof vram_buf, vf);
-        fclose(vf);
-    }
+    if (vram_out && transfer_vram(vram_out, 1)) return PSX_RUN_ERROR;
     if (ram_dump) {
         /* The 2 MB of RAM as the run left it: diff two runs to find what a game keeps where. */
         FILE *bin = fopen(ram_dump, "wb");
-        if (!bin) { perror(ram_dump); return 1; }
+        if (!bin) { perror(ram_dump); return PSX_RUN_ERROR; }
         fwrite(psx_ram, 1, PSX_RAM_SIZE, bin);
-        fclose(bin);
+        if (finish_output(bin, ram_dump)) return PSX_RUN_ERROR;
     }
 
     FILE *out = report ? fopen(report, "w") : stdout;
-    if (!out) out = stdout;
+    if (!out) { perror(report); return PSX_RUN_ERROR; }
     fprintf(out, "stop: %s at %08x (function %08x)\n  %s\n", psx_stop_name(stop), psx_last_run.stop_pc,
             psx_function_owner(psx_last_run.stop_pc), psx_last_run.message);
     if (psx_last_run.chain[0]) fprintf(out, "  called from: %s\n", psx_last_run.chain);
@@ -444,7 +431,7 @@ int main(int argc, char **argv) {
     if (net_session) psx_net_report(net_session, out);
     psx_memory_report(out);
     if (out != stdout) {
-        fclose(out);
+        if (finish_output(out, report)) return PSX_RUN_ERROR;
         printf("stop: %s at %08x: %s\n", psx_stop_name(stop), psx_last_run.stop_pc, psx_last_run.message);
         if (net_session) psx_net_report(net_session, stdout);
         if (psx_last_run.chain[0]) printf("  called from: %s\n", psx_last_run.chain);
@@ -453,6 +440,6 @@ int main(int argc, char **argv) {
                    psx_last_run.exec_stack_base, psx_last_run.exec_stack_off);
     }
     if (net_session) { psx_net_close(net_session); net_session = NULL; }
-    if (psx_trace) fclose(psx_trace);
+    if (psx_trace && finish_output(psx_trace, trace)) return PSX_RUN_ERROR;
     return (int)stop;
 }

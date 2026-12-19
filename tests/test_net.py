@@ -36,21 +36,24 @@ static void fail(const char *msg) {
 
 static int run_pair(int use_relay, uint16_t relay_port, int force_desync, int wrong_ident) {
     char err[256] = "";
-    uint64_t ident = 0x1122334455667788ull;
+    uint64_t ident = psx_net_identity(NULL, 0, NULL, 0, 0x80010000u);
+    if (wrong_ident == 2) psx_gte_set_widescreen(3, 4);
+    uint64_t remote = psx_net_identity(NULL, 0, NULL, 0, 0x80010000u);
+    if (wrong_ident == 1) remote ^= 1ull;
     psx_net *host = NULL, *guest = NULL;
     if (use_relay) {
         char srv[64];
         snprintf(srv, sizeof srv, "127.0.0.1:%u", (unsigned)relay_port);
         host = psx_net_relay(srv, 4242u, 1, 2, 2, ident, err, sizeof err);
         if (!host) fail(err);
-        guest = psx_net_relay(srv, 4242u, 0, 2, 2, wrong_ident ? ident ^ 1ull : ident, err, sizeof err);
+        guest = psx_net_relay(srv, 4242u, 0, 2, 2, remote, err, sizeof err);
         if (!guest) fail(err);
     } else {
         host = psx_net_host("127.0.0.1", 0, 2, 2, ident, err, sizeof err);
         if (!host) fail(err);
         char addr[64];
         snprintf(addr, sizeof addr, "127.0.0.1:%u", (unsigned)psx_net_listening(host));
-        guest = psx_net_join(addr, wrong_ident ? ident ^ 1ull : ident, err, sizeof err);
+        guest = psx_net_join(addr, remote, err, sizeof err);
         if (!guest) fail(err);
     }
 
@@ -171,6 +174,7 @@ int main(int argc, char **argv) {
     if (argc < 2) fail("missing mode");
     if (!strcmp(argv[1], "direct")) return run_pair(0, 0, 0, 0);
     if (!strcmp(argv[1], "desync")) return run_pair(0, 0, 1, 0);
+    if (!strcmp(argv[1], "projection")) return run_pair(0, 0, 0, 2);
     if (!strcmp(argv[1], "refused")) return run_pair(0, 0, 0, 1);
     if (!strcmp(argv[1], "relay") && argc >= 3) return run_pair(1, (uint16_t)atoi(argv[2]), 0, 0);
     if (!strcmp(argv[1], "p2")) return test_p2_libpad();
@@ -224,6 +228,10 @@ class NetplayRuntimeTests(unittest.TestCase):
 
     def test_desync_detection(self):
         r = self._run("desync")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_mismatched_projection_refused_before_first_frame(self):
+        r = self._run("projection")
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_build_identity_refusal(self):

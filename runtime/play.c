@@ -12,7 +12,7 @@
  * psx_spu_sink unless --mute. Closing the window ends the process, guest thread and all.
  *
  * Keyboard: arrows are the D-pad; Z Cross, X Circle, A Square, S Triangle, Q/E L1/R1, 1/3 L2/R2,
- * C/V L3/R3, right Shift Select, Enter Start, F11 fullscreen, Escape quits. A gamepad, if one is
+ * C/V L3/R3, right Shift Select, Enter Start, F11 fullscreen, Escape releases the mouse first, then quits. A gamepad, if one is
  * plugged in, drives the same pad including both sticks. --input scripts the pad by frame instead,
  * in headless.c's format, for repeatable runs.
  */
@@ -25,6 +25,7 @@
 #include "devices.h"
 #include "gpu_hw.h"
 #include "net.h"
+#include "runner.h"
 
 extern const psx_function recomp_functions[];
 extern const unsigned recomp_function_count;
@@ -309,16 +310,14 @@ static void on_frame(uint64_t frame) {
     else if (now - target > 250000000u) pace_epoch = now - frame * frame_ns;   /* too far behind: resync */
 }
 
-static int SDLCALL guest_thread(void *unused) {
-    (void)unused;
+static int run_guest(void) {
     FILE *f = fopen(arg_exe, "rb");
-    if (!f) { perror(arg_exe); SDL_SetAtomicInt(&guest_done, 1); return 1; }
+    if (!f) { perror(arg_exe); return PSX_RUN_ERROR; }
     uint8_t header[0x800];
     if (fread(header, 1, sizeof header, f) != sizeof header || memcmp(header, "PS-X EXE", 8)) {
         fprintf(stderr, "%s: not a PS-X EXE\n", arg_exe);
         fclose(f);
-        SDL_SetAtomicInt(&guest_done, 1);
-        return 1;
+        return PSX_RUN_ERROR;
     }
     uint32_t h[10];
     memcpy(h, header + 0x10, sizeof h);
@@ -330,33 +329,23 @@ static int SDLCALL guest_thread(void *unused) {
     if (text + t_size > PSX_RAM_SIZE || fread(psx_ram + text, 1, t_size, f) != t_size) {
         fprintf(stderr, "%s: text does not fit or is short\n", arg_exe);
         fclose(f);
-        SDL_SetAtomicInt(&guest_done, 1);
-        return 1;
+        return PSX_RUN_ERROR;
     }
     fclose(f);
     if (b_addr && b_size) memset(psx_ram + (b_addr & (PSX_RAM_SIZE - 1)), 0, b_size);
     int online_modes = (arg_net_host != NULL) + (arg_net_join != NULL) + (arg_net_relay != NULL);
     if (online_modes || p2_connect) psx_pad_connected[1] = 1;
     psx_devices_reset();
-    if (arg_vram_in) {
-        FILE *vf = fopen(arg_vram_in, "rb");
-        if (vf) {
-            static uint16_t vram_buf[1024 * 512];
-            if (fread(vram_buf, 1, sizeof vram_buf, vf) == sizeof vram_buf) psx_gpu_load_vram(vram_buf);
-            fclose(vf);
-        }
-    }
+    if (arg_vram_in && transfer_vram(arg_vram_in, 0)) return PSX_RUN_ERROR;
     if (arg_disc && psx_cdrom_open(arg_disc)) {
         perror(arg_disc);
-        SDL_SetAtomicInt(&guest_done, 1);
-        return 1;
+        return PSX_RUN_ERROR;
     }
     if (!online_modes) {
         for (unsigned slot = 0; slot < 2; slot++)
             if (arg_cards[slot] && psx_card_open(slot, arg_cards[slot])) {
                 perror(arg_cards[slot]);
-                SDL_SetAtomicInt(&guest_done, 1);
-                return 1;
+                return PSX_RUN_ERROR;
             }
     }
     if (online_modes) {
@@ -368,8 +357,7 @@ static int SDLCALL guest_thread(void *unused) {
             unsigned short port = PSX_NET_DEFAULT_PORT;
             if (!parse_host_arg(arg_net_host, bind_addr, sizeof bind_addr, &port)) {
                 fprintf(stderr, "invalid --host %s\n", arg_net_host);
-                SDL_SetAtomicInt(&guest_done, 1);
-                return 1;
+                return PSX_RUN_USAGE;
             }
             net_session = psx_net_host(bind_addr[0] ? bind_addr : NULL, port, 2, arg_net_delay, identity,
                                        net_err, sizeof net_err);
@@ -382,8 +370,7 @@ static int SDLCALL guest_thread(void *unused) {
         if (!net_session) {
             fprintf(stderr, "netplay: %s\n", net_err);
             copy_net_status(net_err);
-            SDL_SetAtomicInt(&guest_done, 1);
-            return 1;
+            return PSX_RUN_ERROR;
         }
         if (arg_net_log) {
             net_log_file = fopen(arg_net_log, "w");
@@ -391,8 +378,7 @@ static int SDLCALL guest_thread(void *unused) {
                 perror(arg_net_log);
                 psx_net_close(net_session);
                 net_session = NULL;
-                SDL_SetAtomicInt(&guest_done, 1);
-                return 1;
+                return PSX_RUN_ERROR;
             }
         }
         copy_net_status(psx_net_status(net_session));
@@ -406,15 +392,13 @@ static int SDLCALL guest_thread(void *unused) {
             if (net_log_file) { fclose(net_log_file); net_log_file = NULL; }
             psx_net_close(net_session);
             net_session = NULL;
-            guest_stop = PSX_STOP_EXIT;
-            SDL_SetAtomicInt(&guest_done, 1);
-            return 0;
+            return SDL_GetAtomicInt(&want_quit) ? 0 : PSX_RUN_ERROR;
         }
         fprintf(stderr, "netplay: connected (%s)\n", psx_net_status(net_session));
     }
     if (arg_trace) {
         psx_trace = fopen(arg_trace, "w");
-        if (!psx_trace) { perror(arg_trace); SDL_SetAtomicInt(&guest_done, 1); return 1; }
+        if (!psx_trace) { perror(arg_trace); return PSX_RUN_ERROR; }
     }
     psx_frame_hook = on_frame;
     if (!muted) psx_spu_sink = on_audio;
@@ -438,9 +422,15 @@ static int SDLCALL guest_thread(void *unused) {
         psx_net_drain(net_session, 450);
         copy_net_status(psx_net_status(net_session));
     }
-    if (net_log_file) { fclose(net_log_file); net_log_file = NULL; }
-    SDL_SetAtomicInt(&guest_done, 1);
     return 0;
+}
+
+static int SDLCALL guest_thread(void *unused) {
+    (void)unused;
+    int result = run_guest();
+    if (net_log_file && finish_output(net_log_file, arg_net_log)) result = PSX_RUN_ERROR;
+    SDL_SetAtomicInt(&guest_done, 1);
+    return result;
 }
 
 /* ---- the SDL thread: window, pad, present ---------------------------------------------------------------- */
@@ -549,6 +539,17 @@ static void update_gpu_title(SDL_Window *window) {
     SDL_SetWindowTitle(window, title);
 }
 
+/* Publish the capture change to the guest under its input lock. Discard
+ * queued movement so releasing and recapturing cannot cause a sudden turn. */
+static void capture_mouse(SDL_Window *window, int enable) {
+    if (!SDL_SetWindowRelativeMouseMode(window, enable != 0) && enable) return;
+    SDL_LockMutex(lock);
+    mouse_captured = enable;
+    mouse_raw_dx = mouse_raw_dy = mouse_raw_wheel = 0.0f;
+    SDL_UnlockMutex(lock);
+    update_gpu_title(window);
+}
+
 static int usage(void) {
     fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--input2 FILE] [--p2] [--mouse-script FILE] "
                     "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm] [--stack ADDR] "
@@ -560,7 +561,7 @@ static int usage(void) {
                     "[--widescreen] [--texture-filter nearest|linear] [--dither|--true-color] "
                     "[--gpu-driver NAME] [--dump-textures DIR] [--texture-pack DIR] "
                     "[--mouse] [--mouse-sens FLOAT] [--mouse-invert-y] [--kb-layout classic|wasd]\n");
-    return 2;
+    return PSX_RUN_USAGE;
 }
 
 int main(int argc, char **argv) {
@@ -605,7 +606,7 @@ int main(int argc, char **argv) {
             uint32_t mask = 0;
             if (psx_device_parse_mask(argv[++i], &mask)) {
                 fprintf(stderr, "unknown device in --disable-device: %s\n", argv[i]);
-                return 2;
+                return PSX_RUN_USAGE;
             }
             psx_device_disable(mask);
         }
@@ -672,17 +673,17 @@ int main(int argc, char **argv) {
     int online_req = (arg_net_host != NULL) + (arg_net_join != NULL) + (arg_net_relay != NULL);
     if (online_req > 1) {
         fprintf(stderr, "choose at most one of --host, --join, or --relay\n");
-        return 2;
+        return PSX_RUN_USAGE;
     }
     if (arg_input) {
-        if (load_input_list(arg_input, script, &script_count, sizeof script / sizeof script[0])) return 1;
+        if (load_input_list(arg_input, script, &script_count, sizeof script / sizeof script[0])) return PSX_RUN_ERROR;
         scripted = 1;
     }
     if (arg_input2) {
-        if (load_input_list(arg_input2, script2, &script2_count, sizeof script2 / sizeof script2[0])) return 1;
+        if (load_input_list(arg_input2, script2, &script2_count, sizeof script2 / sizeof script2[0])) return PSX_RUN_ERROR;
         scripted2 = 1;
     }
-    if (arg_mscript && load_mouse_script(arg_mscript)) return 1;
+    if (arg_mscript && load_mouse_script(arg_mscript)) return PSX_RUN_ERROR;
     kb_wasd = (kb_layout_opt >= 0) ? kb_layout_opt : use_mouse;
     if (use_mouse) psx_mouse_set_config(1, mouse_sens, mouse_inv_y);
     if (aspect == PSX_ASPECT_16_9_WIDE) psx_gte_set_widescreen(3, 4);
@@ -690,7 +691,7 @@ int main(int argc, char **argv) {
     SDL_SetMainReady();
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
-        return 1;
+        return PSX_RUN_ERROR;
     }
     const char *vdrv = SDL_GetCurrentVideoDriver();
     int is_dummy_video = vdrv && (!strcmp(vdrv, "dummy") || !strcmp(vdrv, "offscreen"));
@@ -701,7 +702,7 @@ int main(int argc, char **argv) {
     SDL_Window *window = SDL_CreateWindow("psyq-recomp play", win_w, win_h, SDL_WINDOW_RESIZABLE);
     if (!window) {
         fprintf(stderr, "SDL window: %s\n", SDL_GetError());
-        return 1;
+        return PSX_RUN_ERROR;
     }
 
     SDL_Renderer *renderer = NULL;
@@ -721,7 +722,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "SDL GPU backend failed: %s\n", SDL_GetError());
             SDL_DestroyWindow(window);
             SDL_Quit();
-            return 1;
+            return PSX_RUN_ERROR;
         }
         if (gpu_hw) {
             psx_gpu_hw_attach(gpu_hw);
@@ -734,7 +735,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "SDL renderer: %s\n", SDL_GetError());
             SDL_DestroyWindow(window);
             SDL_Quit();
-            return 1;
+            return PSX_RUN_ERROR;
         }
     }
     if (use_mouse && !is_dummy_video && !scripted && !arg_mscript) {
@@ -750,11 +751,16 @@ int main(int argc, char **argv) {
         else fprintf(stderr, "no audio device: %s (continuing muted)\n", SDL_GetError());
     }
     lock = SDL_CreateMutex();
+    if (!lock) {
+        fprintf(stderr, "SDL_CreateMutex: %s\n", SDL_GetError());
+        if (gpu_hw) psx_gpu_hw_destroy(gpu_hw);
+        return PSX_RUN_ERROR;
+    }
     SDL_Thread *guest = SDL_CreateThread(guest_thread, "guest", NULL);
     if (!guest) {
         fprintf(stderr, "SDL_CreateThread: %s\n", SDL_GetError());
         if (gpu_hw) psx_gpu_hw_destroy(gpu_hw);
-        return 1;
+        return PSX_RUN_ERROR;
     }
 
     SDL_Texture *texture = NULL;
@@ -772,7 +778,11 @@ int main(int argc, char **argv) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) running = 0;
-            else if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE) running = 0;
+            else if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE) {
+                if (event.key.repeat) continue;
+                if (mouse_captured) capture_mouse(window, 0);
+                else running = 0;
+            }
             else if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F11)
                 SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
             else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) {
@@ -783,6 +793,8 @@ int main(int argc, char **argv) {
                 psx_gpu_hw_set_filter(gpu_hw, !psx_gpu_hw_filter(gpu_hw));
                 update_gpu_title(window);
             } else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F3) {
+                /* F3 changes the GTE projection negotiated at connect time. */
+                if (online_req) continue;
                 psx_gpu_hw_aspect a = psx_gpu_hw_aspect_mode(gpu_hw);
                 psx_gpu_hw_set_aspect(gpu_hw, (psx_gpu_hw_aspect)((a + 1) % 4));
                 update_gpu_title(window);
@@ -790,17 +802,12 @@ int main(int argc, char **argv) {
                 psx_gpu_hw_set_dither(gpu_hw, !psx_gpu_hw_dither(gpu_hw));
                 update_gpu_title(window);
             } else if (use_mouse && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F5) {
-                mouse_captured = !mouse_captured;
-                SDL_SetWindowRelativeMouseMode(window, mouse_captured != 0);
-                update_gpu_title(window);
+                if (!event.key.repeat) capture_mouse(window, !mouse_captured);
             } else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F6) {
                 psx_gpu_hw_set_texture_pack_enabled(gpu_hw, !psx_gpu_hw_texture_pack_enabled(gpu_hw));
                 update_gpu_title(window);
             } else if (use_mouse && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !mouse_captured && !is_dummy_video) {
-                if (SDL_SetWindowRelativeMouseMode(window, true)) {
-                    mouse_captured = 1;
-                    update_gpu_title(window);
-                }
+                capture_mouse(window, 1);
             } else if (use_mouse && mouse_captured && event.type == SDL_EVENT_MOUSE_MOTION) {
                 SDL_LockMutex(lock);
                 mouse_raw_dx += event.motion.xrel;
@@ -811,9 +818,7 @@ int main(int argc, char **argv) {
                 mouse_raw_wheel += event.wheel.y;
                 SDL_UnlockMutex(lock);
             } else if (use_mouse && mouse_captured && event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
-                mouse_captured = 0;
-                SDL_SetWindowRelativeMouseMode(window, false);
-                update_gpu_title(window);
+                capture_mouse(window, 0);
             }
             else if (event.type == SDL_EVENT_GAMEPAD_ADDED && !gamepad)
                 gamepad = SDL_OpenGamepad(event.gdevice.which);
@@ -864,7 +869,9 @@ int main(int argc, char **argv) {
 
         if (SDL_GetAtomicInt(&guest_done)) {
             if (gpu_hw) while (psx_gpu_hw_step(gpu_hw, 0)) {}
-            if (psx_frame_budget || guest_stop == PSX_STOP_EXEC) break; /* bounded run or exec handoff */
+            /* A failed launch has no final frame to hold on screen. */
+            if (guest_stop == PSX_STOP_NONE || psx_frame_budget || psx_loop_budget || guest_stop == PSX_STOP_EXEC)
+                break;
             if (!announced) {
                 announced = 1;
                 char title[640];
@@ -880,30 +887,31 @@ int main(int argc, char **argv) {
 
     SDL_SetAtomicInt(&want_quit, 1);
     if (gpu_hw) psx_gpu_hw_shutdown(gpu_hw);
-    if (SDL_GetAtomicInt(&guest_done) || online_req) SDL_WaitThread(guest, NULL);
-    /* else the guest is still running and the process is ending anyway (the window was closed). */
-    if (SDL_GetAtomicInt(&guest_done) && arg_vram_out) {
-        FILE *vf = fopen(arg_vram_out, "wb");
-        if (vf) {
-            static uint16_t vram_buf[1024 * 512];
-            psx_gpu_save_vram(vram_buf);
-            fwrite(vram_buf, 1, sizeof vram_buf, vf);
-            fclose(vf);
-        }
-    }
-    if (SDL_GetAtomicInt(&guest_done) && guest_stop == PSX_STOP_EXEC && psx_last_run.exec_path[0])
+    /* An offline user close can interrupt a guest that never reaches vblank.
+     * Let process exit reclaim its resources without destroying them under it. */
+    if (!SDL_GetAtomicInt(&guest_done) && !online_req) return 0;
+    int result = 0;
+    SDL_WaitThread(guest, &result);
+    if (result || guest_stop == PSX_STOP_NONE) goto cleanup;
+    result = (int)guest_stop;
+    if (arg_vram_out && transfer_vram(arg_vram_out, 1)) result = PSX_RUN_ERROR;
+    if (guest_stop == PSX_STOP_EXEC && psx_last_run.exec_path[0])
         printf("exec: %s (stack %08x+%x)\n", psx_last_run.exec_path,
                psx_last_run.exec_stack_base, psx_last_run.exec_stack_off);
-    if (SDL_GetAtomicInt(&guest_done) && frame) {
+    if (frame) {
         FILE *ppm = fopen(frame, "wb");
-        if (!ppm) { perror(frame); return 1; }
-        if (gpu_hw) psx_gpu_hw_write_ppm(gpu_hw, ppm);
-        else psx_gpu_write_frame(ppm);
-        fclose(ppm);
+        if (!ppm) { perror(frame); result = PSX_RUN_ERROR; goto cleanup; }
+        if (gpu_hw) {
+            if (psx_gpu_hw_write_ppm(gpu_hw, ppm)) {
+                fprintf(stderr, "%s: GPU readback failed: %s\n", frame, SDL_GetError());
+                result = PSX_RUN_ERROR;
+            }
+        } else psx_gpu_write_frame(ppm);
+        if (finish_output(ppm, frame)) result = PSX_RUN_ERROR;
     }
-    if (SDL_GetAtomicInt(&guest_done) && report) {
+    if (report) {
         FILE *out = fopen(report, "w");
-        if (!out) out = stdout;
+        if (!out) { perror(report); result = PSX_RUN_ERROR; goto cleanup; }
         psx_cpu *c = &guest_cpu;
         fprintf(out, "stop: %s at %08x (function %08x)\n  %s\n", psx_stop_name(guest_stop), psx_last_run.stop_pc,
                 psx_function_owner(psx_last_run.stop_pc), psx_last_run.message);
@@ -934,8 +942,9 @@ int main(int argc, char **argv) {
         psx_libpad_report(out);
         if (net_session) psx_net_report(net_session, out);
         psx_memory_report(out);
-        if (out != stdout) fclose(out);
+        if (finish_output(out, report)) result = PSX_RUN_ERROR;
     }
+cleanup:
     if (net_session) {
         psx_net_close(net_session);
         net_session = NULL;
@@ -944,8 +953,8 @@ int main(int argc, char **argv) {
         psx_gpu_hw_destroy(gpu_hw);
         gpu_hw = NULL;
     }
-    if (psx_trace) fclose(psx_trace);
-    return (int)guest_stop;
+    if (psx_trace && finish_output(psx_trace, arg_trace)) result = PSX_RUN_ERROR;
+    return result;
 }
 
 

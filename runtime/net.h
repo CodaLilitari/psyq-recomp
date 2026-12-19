@@ -105,7 +105,7 @@ void psx_net_report(const psx_net *n, FILE *out);
 /* Send BYE (3x) and release socket resources. */
 void psx_net_close(psx_net *n);
 
-/* Deterministic 64-bit build identity (code table + overlays + entry point) and full-machine
+/* Deterministic 64-bit build identity (code table + overlays + entry point + GTE projection) and full-machine
  * state hash (2 MB RAM + CPU registers + COP0 + frame counter + 1 MB VRAM + GPU state). */
 uint64_t psx_net_identity(const psx_function *funcs, unsigned func_count,
                           const psx_overlay *const *overlays, unsigned overlay_count,

@@ -749,7 +749,7 @@ static void receive_all(psx_net *n) {
         n->peers[0].heard = now_ms();
         if (type == WELCOME && size >= HEADER + 12 && !n->ready) {
             if (get64(data + HEADER + 4) != n->identity) {
-                end_session(n, "host is running a different build");
+                end_session(n, "host is running a different build or projection mode");
                 continue;
             }
             n->port = data[HEADER];
@@ -771,7 +771,7 @@ static void receive_all(psx_net *n) {
         } else if (type == FULL) {
             end_session(n, "host session is full");
         } else if (type == REFUSED) {
-            end_session(n, "host is running a different build");
+            end_session(n, "host is running a different build or projection mode");
         }
     }
 }
@@ -870,6 +870,11 @@ uint64_t psx_net_identity(const psx_function *funcs, unsigned func_count,
                           const psx_overlay *const *overlays, unsigned overlay_count,
                           uint32_t entry) {
     uint64_t h = 14695981039346656037ull;
+    /* Expanded projection changes guest coordinates and can also change game RAM.
+     * Compare it before frame one, even for builds with identical function tables. */
+    int num, den;
+    psx_gte_get_widescreen(&num, &den);
+    h = fnv_u64(h, ((uint64_t)(uint32_t)num << 32) | (uint32_t)den);
     h = fnv_u64(h, entry);
     h = fnv_u64(h, func_count);
     for (unsigned i = 0; i < func_count; i++) h = fnv_u64(h, funcs[i].address);
