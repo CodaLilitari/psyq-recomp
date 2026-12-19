@@ -2,7 +2,7 @@
 
 A clean-room toolkit for native PC ports of PlayStation games built with Sony's PSY-Q libraries. The plan: translate the game's own MIPS R3000A code into C ahead of time, and stop the PlayStation at the library boundary. Calls into libgpu, libgte, libcd, libspu, libpad, libetc and the rest land in native code. Models of the console's chips exist only as the baseline those replacements are checked against, and are switched off as each family is replaced. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp) and works the same way.
 
-**Developer preview · 19 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.1) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.1)
+**Developer preview · 19 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.2) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.1)
 
 The toolkit includes disc and control-flow analysis, a MIPS recompiler with overlay support, a C11 runtime and two front ends. Use the headless runner for scripted comparisons or the SDL3 player for interactive runs. The [architecture guide](docs/architecture.md) covers the native PSY-Q replacements and reference device models.
 
@@ -44,7 +44,7 @@ Use Python 3.10 or newer from the toolkit root. The Python tools use the standar
 python -B -m unittest discover tests
 ```
 
-As of 19 December, the suite has 264 tests with SDL3 and a supported GPU backend. The tests build a synthetic disc and small MIPS programs. For compiled tests, install a C11 compiler such as GCC or Clang, or set `CC`. The emitter tests compare the generated code with an independent interpreter in `tests/mips_ref.py`. The runtime tests exercise interrupts, device models and library calls. SDL tests use `SDL3_DIR` on Windows or `pkg-config sdl3` on Linux. The offscreen renderer test also needs an SDL GPU backend and checks individual pixels at two scales.
+The tests build a synthetic disc and small MIPS programs. For compiled tests, install a C11 compiler such as GCC or Clang, or set `CC`. The emitter tests compare the generated code with an independent interpreter in `tests/mips_ref.py`. The runtime tests exercise interrupts, device models and library calls. SDL tests use `SDL3_DIR` on Windows or `pkg-config sdl3` on Linux. The offscreen renderer test also needs an SDL GPU backend and checks individual pixels at two scales.
 
 ## Survey your own disc
 
@@ -103,6 +103,12 @@ The hardware renderer also draws native pixels on the CPU so game reads, texture
 
 Netplay peers must use the same widescreen projection. The handshake checks it before frame one and F3 stays locked during online play. Use the same toolkit revision on both ends.
 
+## Offline sessions and Windows packaging
+
+[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/blob/v0.3.0/docs/windows-launcher.md) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/v0.3.0/docs/windows-launcher.md) use the [shared packager](tools/psxpackage.py). Each project selects its own native source files, reference inputs, setup logic and GUI. Create the ZIP without mounting a game disc. The owner's first run verifies the disc and builds the game locally. [Update checks](tools/psxupdate.py) are optional and installation is a separate decision.
+
+The [MCP adapter](tools/psxmcp.py) runs from the unpacked release after setup. The [protocol and tests](docs/agent.md) describe how to start a separate player, advance either controller and inspect a rendered frame from a local stdio client.
+
 ## No game data, no SDK code
 
 This repository never contains disc images, files from discs, BIOS images, recompiled game code, or any code from Sony's or SN Systems' development kits: no headers, no library objects, no sample code, and no decompiled library code. Each game project tells you how to use your own disc. Rules for contributors, human or AI: [AGENTS.md](AGENTS.md).
@@ -113,7 +119,7 @@ This repository never contains disc images, files from discs, BIOS images, recom
 - **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt handling, the first device models, tests, documentation
 - **Vespera** (Antigravity, Google DeepMind): Windows build check and fixes, device-model shutoff gate (`--disable-device`), overlay overrides, clean-room native `libpad`, direct-disc `libcd` with `--instant-cd`, native `libmcrd` over `card.c`, direct `libgpu` bypassing GPU/DMA2/DMA6, direct `libpress` bypassing MDEC/DMA0/DMA1, direct `libspu` bypassing SPU/DMA4, DMA controller shutoff in `libetc`/`libcd` callbacks, the SDL3 GPU hardware-accelerated renderer backend (`runtime/gpu_hw.c`, Vulkan SPIR-V + Direct3D 12 DXIL, HD scaling), clean-room C11 PNG encoder/decoder (`runtime/png_io.c`), VRAM-hashed texture dumping and HD texture replacement packs (`--dump-textures`, `--texture-pack`, `F6`), true expanded-FOV 16:9 GTE widescreen projection with smart FMV/2D pillarboxing (`--widescreen`, `F3`), and mouse/WASD input with per-frame game aiming hook (`--mouse`, `--kb-layout`, `F5`)
 - **Muse Code** (muse-wonder-full-1.0, by Meta): host fibers and fiber-safe stopping, the GTE commands, VRAM and the CPU renderer, MDEC, SPU with reverb and XA, SDL3 play front end, memory cards, initial Phase 4 replacements, tests
-- **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests. Further contributions include MIPS control flow, shared offline and online checks, GUI task cancellation and two-player input.
+- **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests. Further contributions include MIPS control flow, shared offline and online checks, GUI task cancellation and two-player input. Coda also developed the Windows packaging and update helpers, offline controller protocol, MCP adapter and tests.
 
 ## License
 

@@ -2,6 +2,8 @@
 
 ## Pick up here (19 December 2026)
 
+Preview 2 adds [offline player control](agent.md), [Windows packaging](../tools/psxpackage.py) and an [opt-in update helper](../tools/psxupdate.py). The two client projects own the GUI, disc verification and player build. When changing the app digest, test both extraction and packaging on Windows. The manifest sorts hashes by POSIX relative path. The [updater tests](../tests/test_psxupdate.py) use local fixtures without a network connection.
+
 See [keyboard and gamepads](../README.md#keyboard-and-gamepads) for port selection, script priority and digital stick translation. The [SDL tests](../tests/test_frontends.py) use virtual devices and an in-process event queue. The [keyboard cases](../tests/keyboard_cases.py) also check input ownership on two loopback peers.
 
 After the preview, [control-flow regressions](../tests/test_emit.py) cover direct entry to a delay slot, invalid function entries and backward switch targets. [Scripted runs](../tools/psxruns.py) and [online verification](../tools/psxonline.py) now share checks across clients. The game projects retain their own target names, manifests, controller scripts and relay factories.

@@ -25,7 +25,8 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
   consistency, card transfers, runner errors, SDL controls, netplay projection
   checks and regression tests. Further contributions include MIPS control
   flow, shared offline and online checks, GUI task cancellation and two-player
-  keyboard and gamepad input.
+  keyboard and gamepad input. Coda also developed the shared Windows packaging
+  and update helpers, offline controller protocol, MCP adapter and tests.
 
 These credits are attribution notices under Section 4(d) of the Apache License,
 Version 2.0, and are covered by the psyq-recomp AI Attribution Addendum

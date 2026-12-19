@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+from agent_cases import AgentCases
 from asm import Asm, V0
 from cc import CC, EXE, EXTRA_FLAGS, WINDOWS
 from keyboard_cases import KeyboardCases
@@ -18,10 +19,26 @@ from test_emit import BASE, ROOT, RUNTIME
 SDL_GAME = r"""
 #include <SDL3/SDL.h>
 #include <stdlib.h>
-#include "runtime.h"
+#include "devices.h"
 void gamepad_probe(psx_cpu *c);
 void keyboard_probe(psx_cpu *c);
+static void agent_probe(psx_cpu *c, uint64_t frame) {
+    fprintf(stderr, "pads %llu %04x %04x\n", (unsigned long long)frame, psx_pad_buttons[0], psx_pad_buttons[1]);
+    /* Paint a red or green stripe according to port one. */
+    psx_gpu_gp0(psx_pad_buttons[0] ? 0x020000ff : 0x0200ff00);
+    psx_gpu_gp0(0);
+    psx_gpu_gp0(0x00010010);
+    if (frame == 2 && getenv("TEST_AGENT_EXIT")) psx_stop(PSX_STOP_EXIT, c->pc, "end of test");
+}
 void psx_game_init(psx_cpu *c) {
+    if (getenv("TEST_AGENT")) {
+        if (SDL_WasInit(0) || psx_spu_sink || psx_gpu_hw || !psx_pad_connected[1] ||
+            strcmp(SDL_GetHint(SDL_HINT_AUDIO_DRIVER), "dummy") ||
+            strcmp(SDL_GetHint(SDL_HINT_VIDEO_DRIVER), "dummy")) exit(97);
+        puts("guest log on stdout");
+        fflush(stdout);
+        psx_game_frame_hook = agent_probe;
+    }
     if (getenv("TEST_GAMEPADS")) gamepad_probe(c);
     if (getenv("TEST_KEYBOARD")) keyboard_probe(c);
     const char *keys = getenv("TEST_MOUSE_KEYS");
@@ -39,7 +56,7 @@ void psx_game_init(psx_cpu *c) {
 
 
 @unittest.skipUnless(CC, "needs a C11 compiler")
-class Frontends(KeyboardCases, unittest.TestCase):
+class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory(prefix="psyq-runners-")

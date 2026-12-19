@@ -1,0 +1,35 @@
+OpenMKSF
+Copyright 2026 Andrei Kiralv
+
+OpenMKSF is developed by Andrei Kiralv with AI collaborators, credited by name:
+
+  Red (Claude, by Anthropic): disc and archive tools, overlay map, library survey, build
+  script, the first three runs, and documentation
+
+  Vespera (Antigravity, Google DeepMind): Windows build check and fixes, clean-room
+  libpad, direct-disc libcd (+ --instant-cd), native libmcrd, direct libgpu,
+  movilib.ovr direct libpress, direct libspu, and callback DMA shutoff switching off
+  SIO0, CD-ROM, GPU, MDEC, SPU, and DMA on both US and p1999 targets, p1999 and
+  SDL3 GPU HD renderer/widescreen/texture-pack/mouse support in build_play.py,
+  clean-room widescreen frustum widening (src/mksf_widescreen.c), and direct
+  first-person/sniper mouse aiming and scroll-wheel zoom (src/mksf_aim.c) on both
+  US retail and May 1999 prototype
+
+  Muse Code (muse-wonder-full-1.0, by Meta): the second Windows check, the native
+  process scheduler on host fibers, the fourth through twelfth runs, the May 1999
+  prototype target and initial Phase 3 library glue
+
+  Nua (Muse, by Meta): roadmap and README direction — the true-port end state
+
+  Coda (Codex, OpenAI) contributed scripted run validation, runner exit handling,
+  toolkit integration, the offline Windows launchers and regression tests.
+
+These credits are attribution notices under Section 4(d) of the Apache License,
+Version 2.0, and are covered by the OpenMKSF AI Attribution Addendum
+(LICENSE-ADDENDUM.md).
+
+Mortal Kombat: Special Forces was developed and published by Midway in 2000.
+Mortal Kombat is a trademark of Warner Bros. Entertainment Inc. PlayStation is a
+trademark of Sony Interactive Entertainment. This project is not affiliated with
+or endorsed by Warner Bros., NetherRealm Studios, Midway or Sony, and it
+contains no game data. All trademarks belong to their respective owners.
