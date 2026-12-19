@@ -30,6 +30,53 @@ static uint16_t *vram_at(uint32_t x, uint32_t y) { return &vram[(y & (VRAM_H - 1
 
 const psx_gpu_hw_sink *psx_gpu_hw;
 
+/* The guest always draws into native VRAM. The renderer also draws HD primitives, so
+ * only refresh its raw sampler when a later draw needs these words or a frame ends.
+ * Coalesce adjacent dirty tiles (32 words x 16 lines) into a single upload. */
+enum { TILE_W = 32, TILE_H = 16, TILE_ROWS = VRAM_H / TILE_H };
+static uint32_t dirty[TILE_ROWS];
+
+static void flush_tiles(unsigned row, unsigned end, uint32_t columns) {
+    for (; row < end; row++) {
+        uint32_t bits = dirty[row] & columns;
+        unsigned x = 0;
+        while (bits) {
+            while (!(bits & (1u << x))) x++;
+            unsigned first = x;
+            while (x < 32 && (bits & (1u << x))) x++;
+            uint32_t run = (UINT32_MAX << first) & (UINT32_MAX >> (32 - x));
+            bits &= ~run;
+            unsigned bottom = row;
+            do { dirty[bottom++] &= ~run; } while (bottom < end && (dirty[bottom] & run) == run);
+            psx_gpu_hw->on_raw_upload(first * TILE_W, row * TILE_H, (x - first) * TILE_W,
+                                       (bottom - row) * TILE_H, vram);
+        }
+    }
+}
+
+void psx_gpu_flush_draws(void) {
+    if (psx_gpu_hw && psx_gpu_hw->on_raw_upload) flush_tiles(0, TILE_ROWS, UINT32_MAX);
+}
+
+/* A texture page or CLUT is at most 256 words and can wrap at the right edge. */
+static uint32_t tile_columns(unsigned x, unsigned w) {
+    unsigned first = x / TILE_W, last = (x + w - 1) / TILE_W;
+    uint64_t bits = ((1ull << (last - first + 1)) - 1) << first;
+    return (uint32_t)(bits | (bits >> 32));
+}
+
+static void flush_texture(uint32_t page, uint32_t clut) {
+    if (!psx_gpu_hw->on_raw_upload) return;
+    unsigned depth = (page >> 7) & 3;
+    unsigned row = ((page >> 4) & 1) * (256 / TILE_H);
+    unsigned w = depth == 0 ? 64 : depth == 1 ? 128 : 256;
+    flush_tiles(row, row + 256 / TILE_H, tile_columns((page & 15) * 64, w));
+    if (depth < 2) {
+        row = ((clut >> 6) & 511) / TILE_H;
+        flush_tiles(row, row + 1, tile_columns((clut & 63) * 16, depth ? 256 : 16));
+    }
+}
+
 /* One of the two halfword streams (in or out): left counts halfwords, the position walks rows. */
 typedef struct xfer {
     uint32_t x, y;        /* where the next halfword goes */
@@ -52,6 +99,31 @@ static void xfer_next(xfer *t) {
 
 static int mask_set(void) { return (stat_bits >> 11) & 1; }     /* GP0(E6h) bit 0, via GPUSTAT */
 static int mask_check(void) { return (stat_bits >> 12) & 1; }   /* GP0(E6h) bit 1 */
+
+/* Destination-mask draws need the exact native bit 15 at each pixel. Send only the
+ * runs that passed the test, leaving protected HD pixels and transparent holes alone. */
+static int run_x, run_y, run_w;
+
+static void flush_masked_run(void) {
+    if (!run_w) return;
+    psx_gpu_hw->on_vram_upload(run_x, run_y, run_w, 1, vram);
+    run_w = 0;
+}
+
+static void masked_pixel(int x, int y) {
+    if (run_w && y == run_y) {
+        if (x == run_x + run_w) { run_w++; return; }
+        if (x == run_x - 1) { run_x--; run_w++; return; }
+    }
+    flush_masked_run();
+    run_x = x;
+    run_y = y;
+    run_w = 1;
+}
+
+static int emit_hd(void) {
+    return psx_gpu_hw && psx_gpu_hw->on_tri && !(mask_check() && psx_gpu_hw->on_vram_upload);
+}
 
 /* A transferred halfword, under the mask rules transfers obey (the quick fill does not). */
 static void put_halfword(uint32_t x, uint32_t y, uint16_t value) {
@@ -79,6 +151,8 @@ void psx_gpu_reset(void) {
     memset(&xfer_in, 0, sizeof xfer_in);
     memset(&xfer_out, 0, sizeof xfer_out);
     memset(vram, 0, sizeof vram);
+    memset(dirty, 0, sizeof dirty);
+    run_w = 0;
     memset(counts, 0, sizeof counts);
     if (psx_gpu_hw && psx_gpu_hw->on_reset) psx_gpu_hw->on_reset();
     psx_schedule(PSX_EVENT_VBLANK, (uint64_t)PSX_VBLANK_FIRST_LINE * PSX_CYCLES_PER_LINE);
@@ -211,6 +285,10 @@ static void plot(int x, int y, col f, int semi, int abr, int dither, int tex_bit
                                 ((clamp255(f.b + off) >> 3) << 10));
     if (mask_set() || tex_bit15) pixel |= 0x8000;
     *at = pixel;
+    if (psx_gpu_hw) {
+        if (mask_check() && psx_gpu_hw->on_vram_upload) masked_pixel(x, y);
+        else if (psx_gpu_hw->on_raw_upload) dirty[y / TILE_H] |= 1u << (x / TILE_W);
+    }
 }
 
 /* A texel through the texture window and page; 0 returned for the fully transparent colour. */
@@ -269,8 +347,10 @@ static int too_big(const vtx *vs, int n) {
     return maxx - minx > 1023 || maxy - miny > 511;
 }
 
-static long long edge2(int ax, int ay, int bx, int by, int px, int py) {
-    return (long long)(bx - ax) * (py - ay) - (long long)(by - ay) * (px - ax);
+/* too_big limits deltas to 1023 x 511 before doubling. Even a weighted 8-bit
+ * channel fits a signed int (the three nonnegative weights sum to area). */
+static int edge2(int ax, int ay, int bx, int by, int px, int py) {
+    return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
 }
 
 static int top_left(int ax, int ay, int bx, int by) { return by < ay || (by == ay && bx > ax); }
@@ -280,14 +360,13 @@ static void draw_triangle(vtx a, vtx b, vtx c, int textured, int raw, int abe, i
     vtx vs[3] = {a, b, c};
     if (too_big(vs, 3)) return;
     int ax = 2 * a.x, ay = 2 * a.y, bx = 2 * b.x, by = 2 * b.y, cx = 2 * c.x, cy = 2 * c.y;
-    long long area = edge2(ax, ay, bx, by, cx, cy);
+    int area = edge2(ax, ay, bx, by, cx, cy);
     if (!area) return;
     if (area < 0) {   /* walk every triangle in the same (positive) winding */
         vtx tv = vs[1]; vs[1] = vs[2]; vs[2] = tv;
         int ti = bx; bx = cx; cx = ti; ti = by; by = cy; cy = ti;
         area = -area;
     }
-    int xs[3] = {ax, bx, cx}, ys[3] = {ay, by, cy};
     int minx = vs[0].x, maxx = vs[0].x, miny = vs[0].y, maxy = vs[0].y;
     for (int i = 1; i < 3; i++) {
         if (vs[i].x < minx) minx = vs[i].x;
@@ -301,25 +380,29 @@ static void draw_triangle(vtx a, vtx b, vtx c, int textured, int raw, int abe, i
     if (maxy > draw_y2()) maxy = draw_y2();
     int dither = ((draw_env[1] >> 9) & 1) && (gouraud || (textured && !raw));
     int abr = (tpage >> 5) & 3;
+    /* Increment the edge equations by one pixel at a time. The top-left bias
+     * only affects coverage, never interpolation. */
+    int px = 2 * minx + 1, py = 2 * miny + 1;
+    int row0 = edge2(bx, by, cx, cy, px, py), bias0 = !top_left(bx, by, cx, cy);
+    int row1 = edge2(cx, cy, ax, ay, px, py), bias1 = !top_left(cx, cy, ax, ay);
+    int row2 = edge2(ax, ay, bx, by, px, py), bias2 = !top_left(ax, ay, bx, by);
     for (int y = miny; y <= maxy; y++) {
-        for (int x = minx; x <= maxx; x++) {
-            int px = 2 * x + 1, py = 2 * y + 1;
-            long long w[3];
-            int inside = 1;
-            for (int i = 0; i < 3; i++) {
-                int s = (i + 1) % 3, e = (i + 2) % 3;
-                w[i] = edge2(xs[s], ys[s], xs[e], ys[e], px, py);
-                if (w[i] < 0 || (w[i] == 0 && !top_left(xs[s], ys[s], xs[e], ys[e]))) inside = 0;
+        int w0 = row0, w1 = row1, w2 = row2;
+        row0 += 2 * (cx - bx);
+        row1 += 2 * (ax - cx);
+        row2 += 2 * (bx - ax);
+        for (int x = minx; x <= maxx; x++, w0 += 2 * (by - cy), w1 += 2 * (cy - ay), w2 += 2 * (ay - by)) {
+            if (w0 < bias0 || w1 < bias1 || w2 < bias2) continue;
+            col f = vs[0].c;
+            if (gouraud) {
+                f.r = (vs[0].c.r * w0 + vs[1].c.r * w1 + vs[2].c.r * w2) / area;
+                f.g = (vs[0].c.g * w0 + vs[1].c.g * w1 + vs[2].c.g * w2) / area;
+                f.b = (vs[0].c.b * w0 + vs[1].c.b * w1 + vs[2].c.b * w2) / area;
             }
-            if (!inside) continue;
-            col f;
-            f.r = (int)((vs[0].c.r * w[0] + vs[1].c.r * w[1] + vs[2].c.r * w[2]) / area);
-            f.g = (int)((vs[0].c.g * w[0] + vs[1].c.g * w[1] + vs[2].c.g * w[2]) / area);
-            f.b = (int)((vs[0].c.b * w[0] + vs[1].c.b * w[1] + vs[2].c.b * w[2]) / area);
             int semi = abe, tex15 = 0;
             if (textured) {
-                int u = (int)((vs[0].u * w[0] + vs[1].u * w[1] + vs[2].u * w[2]) / area);
-                int v = (int)((vs[0].v * w[0] + vs[1].v * w[1] + vs[2].v * w[2]) / area);
+                int u = (vs[0].u * w0 + vs[1].u * w1 + vs[2].u * w2) / area;
+                int v = (vs[0].v * w0 + vs[1].v * w1 + vs[2].v * w2) / area;
                 uint16_t tex;
                 if (!fetch_texel(u, v, tpage, clut, &tex)) continue;
                 tex15 = (tex >> 15) & 1;
@@ -400,10 +483,7 @@ static void hw_emit_segment(vtx a, vtx b, int abe) {
 
 static void draw_segment(vtx a, vtx b, int abe) {
     if (too_big((vtx[]){a, b}, 2)) return;
-    if (psx_gpu_hw && psx_gpu_hw->on_tri) {
-        hw_emit_segment(a, b, abe);
-        return;
-    }
+    if (emit_hd()) hw_emit_segment(a, b, abe);
     int dx = b.x - a.x, dy = b.y - a.y;
     int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
     int steps = adx > ady ? adx : ady;
@@ -425,6 +505,7 @@ static void draw_segment(vtx a, vtx b, int abe) {
         if (e2 > -ady) { err -= ady; x += sx; }
         if (e2 < adx) { err += adx; y += sy; }
     }
+    flush_masked_run();
 }
 
 /* Poly-lines stream past their first segment: the parser keeps the previous vertex here. */
@@ -457,11 +538,12 @@ static void draw_polygon(void) {
         }
     }
     if (too_big(vs, n)) return;
-    if (psx_gpu_hw && psx_gpu_hw->on_tri) {
+    if (emit_hd()) {
         int dither = ((draw_env[1] >> 9) & 1) && (gouraud || (textured && !raw));
         psx_gpu_hw_draw_state st;
         hw_fill_state(&st, textured, raw, abe, dither, 0, tpage, clut);
         if (st.clip_x2 < st.clip_x1 || st.clip_y2 < st.clip_y1) return;
+        if (textured) flush_texture(tpage, clut);
         psx_gpu_hw_vtx hv[4];
         for (int i = 0; i < n; i++)
             hv[i] = hw_make_vtx((float)vs[i].x, (float)vs[i].y, (float)vs[i].u, (float)vs[i].v, vs[i].c);
@@ -471,10 +553,10 @@ static void draw_polygon(void) {
             psx_gpu_hw_vtx t1[3] = {hv[1], hv[2], hv[3]};
             psx_gpu_hw->on_tri(t1, &st);
         }
-        return;
     }
     draw_triangle(vs[0], vs[1], vs[2], textured, raw, abe, gouraud, tpage, clut);
     if (quad) draw_triangle(vs[1], vs[2], vs[3], textured, raw, abe, gouraud, tpage, clut);
+    flush_masked_run();
 }
 
 static void draw_line_command(void) {
@@ -521,10 +603,11 @@ static void draw_rect_command(void) {
         w = h = siz == 1 ? 1 : siz == 2 ? 8 : 16;
     }
     int ustep = (draw_env[1] >> 12) & 1 ? -1 : 1, vstep = (draw_env[1] >> 13) & 1 ? -1 : 1;
-    if (psx_gpu_hw && psx_gpu_hw->on_tri) {
+    if (emit_hd()) {
         psx_gpu_hw_draw_state st;
         hw_fill_state(&st, textured, raw, abe, 0, 1, draw_env[1], clut);
         if (st.clip_x2 < st.clip_x1 || st.clip_y2 < st.clip_y1) return;
+        if (textured) flush_texture(draw_env[1], clut);
         float fu0 = ustep > 0 ? (float)u0 : (float)u0 + 1.0f;
         float fu1 = fu0 + (float)(ustep * w);
         float fv0 = vstep > 0 ? (float)v0 : (float)v0 + 1.0f;
@@ -540,7 +623,6 @@ static void draw_rect_command(void) {
         psx_gpu_hw_vtx t1[3] = {q[1], q[2], q[3]};
         psx_gpu_hw->on_tri(t0, &st);
         psx_gpu_hw->on_tri(t1, &st);
-        return;
     }
     int abr = (draw_env[1] >> 5) & 3;
     for (int row = 0; row < h; row++) {
@@ -557,6 +639,7 @@ static void draw_rect_command(void) {
             plot(at.x + column, at.y + row, f, semi, abr, 0, tex15);   /* rectangles never dither */
         }
     }
+    flush_masked_run();
 }
 
 static void execute(void) {

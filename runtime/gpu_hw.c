@@ -4,9 +4,11 @@
  * - Guest thread records compact per-frame commands via psx_gpu_hw_sink (zero SDL_GPU calls on guest).
  * - At vblank, psx_gpu_hw_submit_frame() swaps the recorded command list to the main thread under a
  *   mutex+condition (preserving every VRAM upload and draw order, even when --unthrottled).
- * - Main thread uploads raw VRAM rects into vram_raw (1024x512 R16_UINT), rasterizes all primitives
- *   natively at HD scale into vram_color (1024*S x 512*S R8G8B8A8_UNORM), and presents the active
+ * - Main thread uploads raw VRAM rects into vram_raw (1024x512 R16_UINT), rasterizes normal primitives
+ *   at HD scale into vram_color (1024*S x 512*S R8G8B8A8_UNORM), and presents the active
  *   display area (15-bit HD vram_color or 24-bit byte-stream from vram_raw) to the swapchain.
+ *   Destination-mask checks use native spans from gpu.c. Raw-only updates keep the sampler in
+ *   sync with native drawing without flattening the HD presentation into 15-bit pixels.
  */
 #include <stddef.h>
 #include <stdlib.h>
@@ -58,6 +60,7 @@ typedef struct hw_op {
     hw_op_kind kind;
     uint32_t x, y, w, h;
     uint32_t pix_off;            /* OP_UPLOAD: offset in frame->pixels (in uint16_t units) */
+    uint8_t raw_only;            /* OP_UPLOAD: sampler refresh, no display blit or new texture bounds */
     uint8_t r, g, b;             /* OP_FILL */
     uint16_t fill_hw;            /* OP_FILL */
     int16_t clip_x1, clip_y1, clip_x2, clip_y2; /* OP_DRAW */
@@ -276,7 +279,7 @@ static void rec_reset(void) {
     op->kind = OP_RESET;
 }
 
-static void rec_vram_upload(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *vram) {
+static void record_pixels(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *vram, int raw_only) {
     psx_gpu_hw_ctx *ctx = active_ctx;
     if (!ctx || !w || !h) return;
     if (w > HW_VRAM_W) w = HW_VRAM_W;
@@ -311,8 +314,17 @@ static void rec_vram_upload(uint32_t x, uint32_t y, uint32_t w, uint32_t h, cons
     hw_op *op = &f->ops[f->op_count++];
     memset(op, 0, sizeof *op);
     op->kind = OP_UPLOAD;
+    op->raw_only = (uint8_t)raw_only;
     op->x = x0; op->y = y0; op->w = w; op->h = h;
     op->pix_off = off;
+}
+
+static void rec_vram_upload(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *vram) {
+    record_pixels(x, y, w, h, vram, 0);
+}
+
+static void rec_raw_upload(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *vram) {
+    record_pixels(x, y, w, h, vram, 1);
 }
 
 static void rec_vram_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
@@ -403,6 +415,7 @@ static const psx_gpu_hw_sink hw_sink_table = {
     rec_vram_fill,
     rec_vram_copy,
     rec_tri,
+    rec_raw_upload,
 };
 
 /* ---- SDL_GPU shader & pipeline creation ------------------------------------------------------- */
@@ -1211,6 +1224,7 @@ void psx_gpu_hw_shutdown(psx_gpu_hw_ctx *ctx) {
 
 void psx_gpu_hw_submit_frame(psx_gpu_hw_ctx *ctx) {
     if (!ctx) return;
+    psx_gpu_flush_draws();
     psx_gpu_hw_display_info disp;
     psx_gpu_get_display_info(&disp);
     uint64_t rtps_now = psx_gte_rtps_count();
@@ -1342,7 +1356,7 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
             need_zero_vram = 1;
         } else if (op->kind == OP_UPLOAD) {
             pix_bytes += op->w * op->h * 2u + 64u; /* up to 4 sub-rects aligned to 16 bytes */
-            extra_verts += 24u; /* up to 4 wrapped quads */
+            if (!op->raw_only) extra_verts += 24u; /* up to 4 wrapped quads */
         } else if (op->kind == OP_FILL) {
             pix_bytes += op->w * op->h * 2u + 64u;
             extra_verts += 24u;
@@ -1412,6 +1426,7 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
                            (size_t)sr.w * 2u);
                 }
                 pcur = (pcur + sr.w * sr.h * 2u + 15u) & ~15u;
+                if (op->raw_only) continue;
                 append_quad(vmap, &vcur,
                             (float)sr.dx, (float)sr.dy, (float)(sr.dx + sr.w), (float)(sr.dy + sr.h),
                             (float)sr.dx, (float)sr.dy, (float)(sr.dx + sr.w), (float)(sr.dy + sr.h),
@@ -1468,7 +1483,7 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
                                src + (size_t)(sr.sy + row) * op->w + sr.sx,
                                (size_t)sr.w * 2u);
                     }
-                    regions_add(ctx, sr.dx, sr.dy, sr.w, sr.h);
+                    if (!op->raw_only) regions_add(ctx, sr.dx, sr.dy, sr.w, sr.h);
                 }
                 ctx->vram_gen++;
             } else if (op->kind == OP_FILL) {

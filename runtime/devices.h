@@ -160,9 +160,12 @@ typedef struct psx_gpu_hw_sink {
     void (*on_vram_copy)(uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h,
                          uint8_t mask_set, uint8_t mask_check, const uint16_t *vram);
     void (*on_tri)(const psx_gpu_hw_vtx v[3], const psx_gpu_hw_draw_state *st);
+    /* Update texture/CLUT source words without painting over HD geometry. Optional. */
+    void (*on_raw_upload)(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *vram);
 } psx_gpu_hw_sink;
 
 extern const psx_gpu_hw_sink *psx_gpu_hw;
+void psx_gpu_flush_draws(void);  /* guest thread only, before handing off a recorded frame */
 void psx_gpu_get_display_info(psx_gpu_hw_display_info *out);
 uint32_t psx_dma_read(psx_cpu *c, uint32_t physical, int size);
 void psx_dma_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);

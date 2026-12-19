@@ -9450,7 +9450,7 @@ class Runtime(unittest.TestCase):
     def test_gpu_hw_sink_records_uploads_fills_and_primitives(self):
         """psx_gpu_hw_sink receives reset, upload, fill, copy, and triangle/quad/line/rect callbacks with gpu disabled."""
         a = Asm(BASE)
-        for s in ("g_reset", "g_putdraw", "g_load", "g_move", "g_clear", "g_drawprim", "hw_stats"):
+        for s in ("g_reset", "g_putdraw", "g_load", "g_move", "g_clear", "g_drawprim", "hw_stats", "g_store"):
             a.label(s); a.jr(RA); a.nop()
 
         a.label("main")
@@ -9463,6 +9463,7 @@ class Runtime(unittest.TestCase):
         a.li(T0, (240 << 16) | 320); a.sw(T0, 0x04, S0)
         a.sw(ZERO, 0x08, S0); a.sw(ZERO, 0x0C, S0); a.sw(ZERO, 0x10, S0)
         a.li(T0, 0x0025); a.sh(T0, 0x14, S0)
+        a.li(T0, 1); a.sb(T0, 0x17, S0)                     # allow drawing into the display area
         a.li(T0, 1); a.sb(T0, 0x18, S0)
         a.addu(A0, S0, ZERO); a.jal("g_putdraw"); a.nop()
         # LoadImage 4x2 at (64,0) from DATA+0x60 + MoveImage to (128,0) + ClearImage
@@ -9492,6 +9493,15 @@ class Runtime(unittest.TestCase):
         a.addiu(A0, S0, 0xB0); a.jal("g_drawprim"); a.nop()
         # Read back recorded sink stats to DATA+0x100
         a.addiu(A0, S0, 0x100); a.jal("hw_stats"); a.nop()
+        # The hardware sink must leave StoreImage seeing the same pixels as the CPU renderer.
+        a.li(T0, 0x02000000); a.sw(T0, 0x80, S0)
+        a.li(T0, 0x680000FF); a.sw(T0, 0x84, S0)            # 1x1 red rectangle
+        a.li(T0, (8 << 16) | 8); a.sw(T0, 0x88, S0)
+        a.addiu(A0, S0, 0x80); a.jal("g_drawprim"); a.nop()
+        a.li(T0, 0x00010001); a.sw(T0, 0x24, S0)
+        for x, y, off in [(16, 16, 0x130), (5, 5, 0x134), (8, 8, 0x138)]:
+            a.li(T0, (y << 16) | x); a.sw(T0, 0x20, S0)
+            a.addiu(A0, S0, 0x20); a.addiu(A1, S0, off); a.jal("g_store"); a.nop()
         a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
 
         overrides = {
@@ -9502,6 +9512,7 @@ class Runtime(unittest.TestCase):
             "g_clear": "harness_gpu_direct_clear_image",
             "g_drawprim": "harness_gpu_direct_draw_prim",
             "hw_stats": "harness_gpu_hw_stats",
+            "g_store": "harness_gpu_direct_store_image",
         }
         stop, _, ram = self.run_program(
             a, "main", "gpu-hw-sink", overrides=overrides,
@@ -9518,6 +9529,9 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x118) & 0xFF, 0x25)            # tpage preserved
         self.assertEqual(word(0x11C), 0x7)                    # textured=1 | abe=1 | is_rect=1
         self.assertEqual(word(0x120), (32 << 16) | 46)        # rect bottom-right vertex (30+16, 20+12)
+        self.assertEqual(word(0x130), 0x7FFF)                # white quad
+        self.assertEqual(word(0x134), 0x03E0)                # green line
+        self.assertEqual(word(0x138), 0x001F)                # red rectangle
 
     def test_bios_load_and_execute(self):
         """BIOS A(51h) LoadAndExecute stops cleanly with PSX_STOP_EXEC (7) and records the target path."""
