@@ -83,15 +83,20 @@ class Insn:
         return self.kind in (BRANCH, JUMP, CALL, JR, JALR)
 
     @property
+    def register_jump(self) -> bool:
+        """A non-linking register jump. jalr zero,rs discards its link just like jr rs."""
+        return self.kind == JR or (self.kind == JALR and self.rd == 0)
+
+    @property
     def ends_block(self) -> bool:
         """Control never falls through past the delay slot."""
-        if self.kind in (JUMP, JR):
+        if self.kind == JUMP or self.register_jump:
             return True
         return self.op == "beq" and self.rs == 0 and self.rt == 0
 
     @property
     def links(self) -> bool:
-        return self.kind in (CALL, JALR) or self.op in ("bltzal", "bgezal")
+        return self.kind == CALL or (self.kind == JALR and self.rd != 0) or self.op in ("bltzal", "bgezal")
 
     def text(self) -> str:
         """A short disassembly, for comments in generated code and for logs."""

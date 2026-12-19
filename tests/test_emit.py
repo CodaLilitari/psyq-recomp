@@ -234,6 +234,68 @@ class Emitted(unittest.TestCase):
         a.addiu(A0, ZERO, 0); a.b("delay_branch_target"); a.nop()
         self.compare(a, ["delay", "delay_branch_target", "delay_branch_fallthrough"], name="delay")
 
+    def test_chained_load_delays(self):
+        a = Asm(BASE)
+        a.label("chain")
+        a.sw(ZERO, 0, K1); a.move(T0, K1); a.li(T1, 7)
+        a.lw(T0, 0, K1); a.lw(T1, 0, T0); a.move(V0, T1)
+        a.jr(RA); a.move(V1, T1)
+
+        a.label("same_reg")
+        a.move(T0, K1); a.sw(A0, 0, K1); a.sw(A1, 4, K1)
+        a.lw(T0, 0, K1); a.lw(T0, 4, T0); a.move(V0, T0)
+        a.jr(RA); a.move(V1, T0)
+
+        a.label("merge")
+        a.move(T0, K1); a.sw(A0, 0, K1)
+        # The second load uses old t0 as its base and the first load as its merge operand.
+        a.lw(T0, 0, K1); a.lwl(T0, 4, T0); a.move(V0, T0)
+        a.jr(RA); a.move(V1, T0)
+        self.compare(a, ["chain", "same_reg", "merge"], name="chained_loads")
+
+    def test_branch_slot_load_delays(self):
+        a = Asm(BASE)
+        a.label("unconditional")
+        a.sw(ZERO, 0, K1); a.li(T1, 7)
+        a.b("target"); a.lw(T1, 0, K1)
+        a.nop()  # unreachable, so target is the only possible delay consumer
+        a.label("target"); a.move(V0, T1)
+        a.jr(RA); a.move(V1, T1)
+
+        # Reach the same target either immediately or one instruction later.
+        a.label("taken"); a.li(T0, 1); a.b("test"); a.nop()
+        a.label("untaken"); a.li(T0, 0)
+        a.label("test"); a.li(T1, 7)
+        a.bne(T0, ZERO, "both"); a.lw(T1, 0, K1)
+        a.move(S0, T1)
+        a.label("both"); a.move(V0, T1)
+        a.jr(RA); a.move(V1, T1)
+
+        a.label("loop")
+        a.li(T0, 2); a.li(T1, 7)
+        a.label("top"); a.addu(V0, V0, T1); a.addiu(T0, T0, -1)
+        a.bne(T0, ZERO, "top"); a.lw(T1, 0, K1)
+        a.jr(RA); a.move(V1, T1)
+        self.compare(a, ["unconditional", "taken", "untaken", "loop"], name="branch_slot_loads")
+
+    def test_jalr_zero_tail_call(self):
+        a = Asm(BASE)
+        a.label("entry")
+        a.la(T9, "leaf")
+        a.jalr(T9, ZERO); a.li(T9, 0)  # jump uses t9 before the slot, keeps original ra
+        a.label("unreachable"); a.li(V0, 0); a.jr(RA); a.nop()
+        a.label("leaf"); a.li(V0, 7); a.jr(RA); a.nop()
+        a.label("via_ra")
+        a.move(S0, RA); a.la(RA, "leaf")
+        a.jalr(RA, ZERO); a.move(RA, S0)  # restore the caller's ra in the slot, after reading the target
+        a.jr(RA); a.nop()
+        a.label("return_ra")
+        a.jalr(RA, ZERO); a.li(V0, 9)     # true return through the incoming ra
+        prog = analysis.analyse(analysis.Image(BASE, a.assemble()), {BASE, a.labels["leaf"]})
+        self.assertNotIn(a.labels["unreachable"], prog.code)
+        self.assertNotIn(a.labels["unreachable"], prog.functions[BASE].body)
+        self.compare(a, ["entry", "leaf", "via_ra", "return_ra"], name="jalr_zero")
+
     def test_overflow_traps(self):
         a = Asm(BASE)
         a.label("ovf"); a.addiu(T1, ZERO, 1); a.add(T0, S7, S7); a.addiu(T1, ZERO, 2); a.jr(RA); a.nop()

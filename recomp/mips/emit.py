@@ -83,6 +83,7 @@ class FunctionEmitter:
         self.body = set(func.body)
         self.labels = set(func.labels)
         self.notes: list[str] = []
+        self.needs_entry_ra = False
 
     # ---- helpers -------------------------------------------------------------------------------
     def fname(self, address: int) -> str:
@@ -189,7 +190,9 @@ class FunctionEmitter:
             return {"mfhi": dest(rd, "c->hi"), "mflo": dest(rd, "c->lo"),
                     "mthi": [f"c->hi = {R(rs)};"], "mtlo": [f"c->lo = {R(rs)};"]}[op]
         if k == isa.LOAD:
-            return dest(rt, self.load_expr(insn, override))
+            # A discarded result still performs the bus read (including MMIO side effects).
+            expr = self.load_expr(insn, override)
+            return dest(rt, expr) if rt else [f"(void){expr};"]
         if k == isa.STORE:
             address = f"{R(rs)} + {imm32(insn.imm)}"
             return [f"psx_{op}(c, {address}, {R(rt)}, {pc});"]
@@ -225,28 +228,38 @@ class FunctionEmitter:
         address = f"{R(insn.rs)} + {imm32(insn.imm)}"
         pc = imm32(insn.address)
         if insn.op in ("lwl", "lwr"):
-            return f"psx_{insn.op}(c, {address}, {R(insn.rt)}, {pc})"
+            # The merge operand forwards a just-loaded value, unlike the base register.
+            return f"psx_{insn.op}(c, {address}, {reg(insn.rt)}, {pc})"
         return f"psx_{insn.op}(c, {address}, {pc})"
 
-    def delayed_value(self, insn: isa.Insn) -> str:
-        """The value a delayed load (or coprocessor read) produces, as a C expression."""
-        if insn.kind == isa.LOAD:
-            return self.load_expr(insn)
-        if insn.op == "mfc0":
-            return f"psx_mfc0(c, {insn.rd}, {imm32(insn.address)})"
-        if insn.op == "mfc2":
-            return f"gte_read_data(c, {insn.rd})"
-        return f"gte_read_ctrl(c, {insn.rd})"
+    def save_load(self, insn: isa.Insn) -> list[str]:
+        """Keep the previous value for one instruction, only at known hazards."""
+        if insn.address not in self.func.load_hazards:
+            return []
+        register = insn.writes[0]
+        return [f"ld_old = c->r[{register}]; ld_reg = {register};"]
+
+    def read_delayed(self, insn: isa.Insn, lines: list[str]) -> dict[int, str]:
+        """Snapshot operands before this instruction can start another delay. ld_reg is zero
+        on ordinary paths into a shared target. Each possible successor consumes the delay."""
+        inputs = self.func.delay_inputs.get(insn.address)
+        override = {}
+        if inputs is not None:
+            for r in sorted(inputs):
+                temp = f"src_{insn.address:08X}_{r}"
+                lines.append(f"uint32_t {temp} = ld_reg == {r} ? ld_old : c->r[{r}];")
+                override[r] = temp
+            lines.append("ld_reg = 0;")
+        return override
 
     # ---- control transfers -------------------------------------------------------------------
-    def control(self, insn: isa.Insn, slot: isa.Insn, pending: tuple[int, str] | None = None) -> list[str]:
-        """C for a branch or jump at `insn` with its delay slot `slot`. `pending`: a delayed load from
-        the instruction before (register, temp) that lands after this instruction reads its operands."""
+    def control(self, insn: isa.Insn, slot: isa.Insn, override: dict[int, str]) -> list[str]:
+        """Read branch operands before the delay slot. The slot itself sees committed loads."""
         pc = insn.address
-        override = {pending[0]: f"c->r[{pending[0]}]"} if pending else None
         R = lambda n: reg(n, override)  # noqa: E731
-        commit = [f"c->r[{pending[0]}] = {pending[1]};"] if pending and pending[0] not in insn.writes else []
         slot_c = self.simple(slot)
+        if insn.kind not in (isa.CALL, isa.JALR) or insn.register_jump:
+            slot_c = self.save_load(slot) + slot_c
         out: list[str] = []
         k, op = insn.kind, insn.op
         if k == isa.BRANCH:
@@ -259,39 +272,44 @@ class FunctionEmitter:
             always = op in ("beq", "bgez", "bgezal") and insn.rs == 0 and (op != "beq" or insn.rt == 0)
             if insn.links:
                 out.append(f"{{ int t = {cond};" if not always else "{")
-                out += commit
                 out.append(f"c->r[31] = {imm32(pc + 8)};")
                 out += slot_c
                 call = self.call_target(insn.target, pc)
+                if slot.address in self.func.load_hazards:
+                    # The taken path executes a callee before returning to the fallthrough.
+                    call = f"{{ ld_reg = 0; {call} }}"
                 out.append(call if always else f"if (t) {call}")
                 out.append("}")
                 return out
             if always:
-                out += commit + slot_c
+                out += slot_c
                 out.append(self.goto_or_tail(insn.target, pc))
                 return out
             out.append(f"{{ int t = {cond};")
-            out += commit + slot_c
+            out += slot_c
             out.append(f"if (t) {self.goto_or_tail(insn.target, pc)} }}")
             return out
         if k == isa.JUMP:
-            return commit + slot_c + [self.goto_or_tail(insn.target, pc)]
+            return slot_c + [self.goto_or_tail(insn.target, pc)]
         if k == isa.CALL:
-            return commit + [f"c->r[31] = {imm32(pc + 8)};"] + slot_c + [self.call_target(insn.target, pc)]
-        if k == isa.JALR:
+            return [f"c->r[31] = {imm32(pc + 8)};"] + slot_c + [self.call_target(insn.target, pc)]
+        if k == isa.JALR and insn.links:
             out.append(f"{{ uint32_t t = {R(insn.rs)};")
-            out += commit
-            if insn.rd:
-                out.append(f"c->r[{insn.rd}] = {imm32(pc + 8)};")
+            out.append(f"c->r[{insn.rd}] = {imm32(pc + 8)};")
             out += slot_c
             out.append(f"psx_call(c, t, {imm32(pc)}); }}")
             return out
-        if k == isa.JR:
-            if insn.rs == isa.RA:
-                return commit + slot_c + ["return;"]
+        if insn.register_jump:
+            if k == isa.JR and insn.rs == isa.RA:
+                return slot_c + ["return;"]
             table = self.func.jump_tables.get(pc)
             out.append(f"{{ uint32_t t = {R(insn.rs)};")
-            out += commit + slot_c
+            out += slot_c
+            if insn.rs == isa.RA:
+                # jalr zero,ra may use ra as a temporary target, restoring the original
+                # return address in the slot. Only the incoming address is a host return.
+                self.needs_entry_ra = True
+                out.append("if (t == entry_ra) return;")
             if table:
                 out.append("switch (t) {")
                 for target in dict.fromkeys(table.targets):
@@ -305,7 +323,7 @@ class FunctionEmitter:
                 out.append(f"psx_call(c, t, {imm32(pc)}); return; }}")
                 known = _constant(self.image, pc, insn.rs)
                 if known not in (0xA0, 0xB0, 0xC0):     # BIOS stubs jump to a vector: nothing to report
-                    self.notes.append(f"{pc:#010x}: jr {isa.GPR_NAMES[insn.rs]} without a table: indirect tail call")
+                    self.notes.append(f"{pc:#010x}: {insn.text()} without a table: indirect tail call")
             return out
         raise ValueError(f"{pc:#010x}: not a control transfer")
 
@@ -333,95 +351,34 @@ class FunctionEmitter:
         # Units: (address, C lines, successor or None, cycles, ends a block). Delay slots go with their
         # branch; a delay slot that is also a branch target gets a unit of its own as well.
         units: list[tuple[int, list[str], int | None, int, bool]] = []
-        consumed: set[int] = set()
-        i = 0
-        while i < len(body):
-            a = body[i]
+        for a in body:
             insn = image.insn(a)
-            if a in slot_of:
-                if a in self.labels:
-                    lines = ([self.comment(insn) + " /* delay slot, entered directly */"] if self.options.comments else [])
-                    units.append((a, lines + self.simple(insn), a + 4, insn_cycles(insn), False))
-                else:
-                    consumed.add(a)
-                i += 1
+            if a in slot_of and a not in self.labels:
                 continue
             lines = []
+            if self.options.comments:
+                lines.append(self.comment(insn) + (" /* delay slot, entered directly */" if a in slot_of else ""))
+            override = self.read_delayed(insn, lines)
             if insn.has_delay_slot:
                 slot = image.insn(a + 4)
                 if slot is None:
                     why = func.broken.get(a + 4, "delay slot is not an instruction")
-                    if self.options.comments:
-                        lines.append(self.comment(insn))
                     lines.append(f'psx_invalid(c, {imm32(a + 4)}, "{why}");')
                     units.append((a, lines, None, insn_cycles(insn), True))
-                    i += 1
                     continue
                 if self.options.comments:
-                    lines += [self.comment(insn), self.comment(slot) + " /* delay slot */"]
-                lines += self.control(insn, slot)
-                falls = not (insn.ends_block or insn.kind == isa.JR)
-                units.append((a, lines, a + 8 if falls else None, insn_cycles(insn) + insn_cycles(slot), True))
-                i += 1
+                    lines.append(self.comment(slot) + " /* delay slot */")
+                lines += self.control(insn, slot, override)
+                units.append((a, lines, None if insn.ends_block else a + 8, insn_cycles(insn) + insn_cycles(slot), True))
                 continue
-            hazard = func.load_hazards.get(a)
-            if self.options.comments:
-                lines.append(self.comment(insn))
-            if hazard == "next instruction":
-                register = insn.writes[0]
-                nxt = image.insn(a + 4)
-                temp = f"ld_{a:08X}"
-                lines.append(f"uint32_t {temp} = {self.delayed_value(insn)}; /* load delay slot: the next instruction reads the old value */")
-                direct_target = (a + 4) in self.labels
-                if nxt.has_delay_slot:
-                    slot = image.insn(a + 8)
-                    if slot is None:
-                        why = func.broken.get(a + 8, "delay slot is not an instruction")
-                        if self.options.comments:
-                            lines.append(self.comment(nxt))
-                        lines.append(f"c->r[{register}] = {temp};")
-                        lines.append(f'psx_invalid(c, {imm32(a + 8)}, "{why}");')
-                        if not direct_target:
-                            consumed.add(a + 4)
-                        units.append((a, lines, None, insn_cycles(insn) + insn_cycles(nxt), True))
-                        i += 1
-                        continue
-                    if self.options.comments:
-                        lines += [self.comment(nxt), self.comment(slot) + " /* delay slot */"]
-                    lines += self.control(nxt, slot, (register, temp))
-                    falls = not (nxt.ends_block or nxt.kind == isa.JR)
-                    if not direct_target:
-                        consumed.add(a + 4)
-                    units.append((a, lines, a + 12 if falls else None,
-                                  insn_cycles(insn) + insn_cycles(nxt) + insn_cycles(slot), True))
-                    i += 1 if direct_target else 2
-                    continue
-                if self.options.comments:
-                    lines.append(self.comment(nxt))
-                lines += self.simple(nxt)
-                if register not in nxt.writes:
-                    lines.append(f"c->r[{register}] = {temp};")
-                if direct_target:
-                    if func.load_hazards.get(a + 4) == "next instruction":
-                        self.labels.add(a + 8)
-                else:
-                    consumed.add(a + 4)
-                stops = nxt.kind == isa.BREAK
-                units.append((a, lines, None if stops else a + 8, insn_cycles(insn) + insn_cycles(nxt), stops))
-                i += 1 if direct_target else 2
-                continue
-            if hazard:
-                self.notes.append(f"{a:#010x}: load delay slot across a branch ({hazard}); emitted in program order")
-            lines += self.simple(insn)
+            lines += self.save_load(insn)
+            lines += self.simple(insn, override)
             stops = insn.kind == isa.BREAK
             units.append((a, lines, None if stops else a + 4, insn_cycles(insn), stops))
-            i += 1
         # Successors that are not the next unit need an explicit jump; work them out, then print.
         for n, (a, lines, succ, _, _) in enumerate(units):
             following = units[n + 1][0] if n + 1 < len(units) else None
             if succ is not None and succ != following:
-                if succ in consumed:
-                    raise ValueError(f"{a:#010x}: falls into {succ:#010x}, which was emitted with another instruction")
                 lines.append(self.continuation(succ, need))
         if units and units[0][0] != entry:
             need.add(entry)
@@ -442,6 +399,10 @@ class FunctionEmitter:
             units[n][1].insert(0, f"c->cycles += {count};")
         out = io.StringIO()
         out.write(header)
+        if self.needs_entry_ra:
+            out.write("    const uint32_t entry_ra = c->r[31];\n")
+        if func.load_hazards:
+            out.write("    uint32_t ld_reg = 0, ld_old = 0;\n")
         if units and units[0][0] != entry:
             out.write(f"    goto {label(entry)};\n")
         for a, lines, *_ in units:

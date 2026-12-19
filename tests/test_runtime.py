@@ -8450,6 +8450,21 @@ class Runtime(unittest.TestCase):
         word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
         self.assertEqual([word(0), word(4)], [0x80028001, 0x55554444])
 
+    def test_discarded_load_still_reads_device(self):
+        """Loading JOY_STAT into zero must hit the same disabled-device check as loading v0."""
+        for dest in (V0, ZERO):
+            with self.subTest(dest=dest):
+                a = Asm(BASE)
+                a.label("main")
+                a.li(T0, 0x1F801044)
+                a.lhu(dest, 0, T0)
+                a.jr(RA)
+                a.nop()
+                stop, _, _ = self.run_program(a, "main", f"discard-{dest}", env={"HARNESS_DISABLE_DEVICE": "sio0"})
+                self.assertEqual(stop, 4, self.last_stderr)
+                self.assertIn("disabled device sio0", self.last_stderr)
+                self.assertIn("JOY_STAT", self.last_stderr)
+
     def test_disabled_device_stops_on_mmio_and_dedicated_dma(self):
         """Disabling a device family traps both its I/O registers and its dedicated DMA channel."""
         a = Asm(BASE)

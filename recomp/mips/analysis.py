@@ -94,7 +94,7 @@ def _constant(image: Image, address: int, register: int, depth: int = 0) -> int 
     for back in range(1, 16):
         at = address - 4 * back
         insn = image.insn(at)
-        if insn is None or insn.kind in (isa.JR, isa.JUMP) or (insn.kind == isa.BRANCH and insn.ends_block):
+        if insn is None or insn.ends_block:
             return None
         if register not in insn.writes:
             continue
@@ -118,7 +118,7 @@ def _constant_in_function(image: Image, address: int, register: int, limit: int 
     for _ in range(limit):
         at -= 4
         insn = image.insn(at)
-        if insn is None or (insn.kind == isa.JR and insn.rs == isa.RA):
+        if insn is None or (insn.register_jump and insn.rs == isa.RA):
             return None
         if register not in insn.writes:
             continue
@@ -196,7 +196,7 @@ def jump_table(image: Image, jr_address: int, register: int) -> JumpTable | None
     for back in range(1, 20):
         at = jr_address - 4 * back
         insn = image.insn(at)
-        if insn is None or insn.kind in (isa.JR, isa.JUMP, isa.CALL):
+        if insn is None or insn.register_jump or insn.kind in (isa.JUMP, isa.CALL):
             break
         if insn.op == "sltiu" and insn.rt:
             between = [image.insn(a) for a in range(at + 4, jr_address, 4)]
@@ -278,7 +278,7 @@ def discover_code(image: Image, roots: set[int], tables: dict[int, JumpTable] | 
                     break
                 pc += 4
                 continue
-            if kind == isa.JR:
+            if insn.register_jump:
                 take_delay(pc + 4)
                 if insn.rs != isa.RA:
                     table = _switch_table(image, pc, insn.rs, extra_switches)
@@ -331,7 +331,7 @@ def address_roots(image: Image, code: set[int], known: set[int]) -> set[int]:
             continue
         for at in range(pc + 4, pc + 36, 4):
             follow = image.insn(at)
-            if follow is None or at not in code or follow.kind in (isa.JR, isa.JUMP):
+            if follow is None or at not in code or follow.register_jump or follow.kind == isa.JUMP:
                 break
             if follow.op in ("addiu", "ori") and follow.rs == insn.rt:
                 low = follow.imm if follow.op == "addiu" else follow.uimm
@@ -361,6 +361,7 @@ class Function:
     indirect_jumps: list[int] = field(default_factory=list)   # jr reg (not ra) with no table found
     broken: dict[int, str] = field(default_factory=dict)      # address -> why the path stops there
     load_hazards: dict[int, str] = field(default_factory=dict)  # load address -> where its delay slot reads it
+    delay_inputs: dict[int, set[int]] = field(default_factory=dict)  # successor -> possible old register reads
 
 
 @dataclass
@@ -428,7 +429,7 @@ def _walk_function(image: Image, entry: int, entries: set[int],
                         func.external_calls.add(insn.target)
                     pc += 8
                     continue
-                if kind == isa.JALR:
+                if kind == isa.JALR and insn.links:
                     pc += 8
                     continue
                 if kind == isa.BRANCH:
@@ -440,7 +441,7 @@ def _walk_function(image: Image, entry: int, entries: set[int],
                 if kind == isa.JUMP:
                     goto(insn.target)
                     break
-                if kind == isa.JR:
+                if insn.register_jump:
                     if insn.rs != isa.RA:
                         table = _switch_table(image, pc, insn.rs, extra_switches)
                         if table:
@@ -468,25 +469,38 @@ def _find_load_hazards(image: Image, func: Function, body: set[int]) -> None:
         if load is None or load.op not in _DELAYED or not load.writes:
             continue
         register = load.writes[0]
-        nxt = image.insn(pc + 4)
-        if nxt is None or pc + 4 not in body:
-            continue
         previous = image.insn(pc - 4)
         in_delay_slot = previous is not None and previous.has_delay_slot and pc - 4 in body
+        successors = set()
+        if not in_delay_slot or pc in func.labels:
+            # A branch delay slot can also be reached as an ordinary instruction.
+            successors.add(pc + 4)
         if in_delay_slot:
-            # The load's own delay slot is wherever the branch goes; recorded, emitted in program order.
-            successors = []
-            if previous.kind in (isa.BRANCH, isa.JUMP) and previous.target is not None:
-                successors.append(previous.target)
-            if not previous.ends_block and previous.kind not in (isa.JR,):
-                successors.append(pc + 4)
-            for succ in successors:
-                s = image.insn(succ)
-                if s is not None and register in s.reads and not (load.op in ("lwl", "lwr") and s.op in ("lwl", "lwr")):
-                    func.load_hazards[pc] = f"read at {succ:#010x} after the branch"
+            # The next executed instruction may be nowhere near the load. A call's return
+            # address is not the next instruction, except for a conditional link not taken.
+            if previous.kind in (isa.BRANCH, isa.JUMP) and not previous.links:
+                successors.add(previous.target)
+            if previous.kind == isa.BRANCH and not previous.ends_block:
+                successors.add(pc + 4)
+            if previous.address in func.jump_tables:
+                successors.update(func.jump_tables[previous.address].targets)
+
+        successors.intersection_update(body)
+        readers = set()
+        for succ in successors:
+            s = image.insn(succ)
+            # LWL/LWR forward a pending merge value, but their address still uses the old base.
+            if register in s.reads and (s.op not in ("lwl", "lwr") or s.rs == register):
+                readers.add(succ)
+        if not readers:
             continue
-        if register in nxt.reads and not (load.op in ("lwl", "lwr") and nxt.op in ("lwl", "lwr") and nxt.rt == register):
-            func.load_hazards[pc] = "next instruction"
+        func.load_hazards[pc] = ("read after the branch at " + ", ".join(f"{s:#010x}" for s in sorted(readers))
+                                 if in_delay_slot else "next instruction")
+        # Even a successor that doesn't read this register must end its delay.
+        for succ in successors:
+            inputs = func.delay_inputs.setdefault(succ, set())
+            if succ in readers:
+                inputs.add(register)
 
 
 def analyse(image: Image, extra_roots: set[int] | None = None, use_pointers: bool = True,
