@@ -1,6 +1,6 @@
 # Offline player protocol
 
-The [SDL player](../runtime/play.c) accepts a dedicated --agent mode for deterministic controller tests. Its [MCP adapter](../tools/psxmcp.py) supplies fixed local paths, a temporary working directory and project-specific presets. The client projects package the adapter with their own installation check, reference scripts and preset list. Run their launcher once with an original supported disc before using the adapter.
+The [SDL player](../runtime/play.c) accepts a dedicated --agent mode for deterministic controller tests. Its [MCP adapter](../tools/psxmcp.py) supplies fixed local paths, a temporary working directory and project-specific presets. The client projects package the adapter with their own installation check, reference scripts and preset list. Complete [one-time Windows setup](../README.md#play-on-windows) with your original disc. Once the launcher shows **Ready to play**, close it before starting a separate MCP session.
 
 ## Use from an MCP client
 

@@ -2,7 +2,20 @@
 
 A clean-room toolkit for native PC ports of PlayStation games built with Sony's PSY-Q libraries. The plan: translate the game's own MIPS R3000A code into C ahead of time, and stop the PlayStation at the library boundary. Calls into libgpu, libgte, libcd, libspu, libpad, libetc and the rest land in native code. Models of the console's chips exist only as the baseline those replacements are checked against, and are switched off as each family is replaced. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp) and works the same way.
 
-**Developer preview · 19 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.2) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.1)
+**Developer preview v0.1.0-preview.2 · 19 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.2) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.1)
+
+## Play on Windows
+
+The [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/tag/v0.3.0) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/releases/tag/v0.3.0) v0.3.0 releases bundle this toolkit. Each Windows x64 ZIP includes its own graphical launcher, compiler, Python and SDL3. No separate toolkit download is needed.
+
+| [OpenEhrgeiz · Windows ZIP](https://github.com/CodaLilitari/OpenEhrgeiz/releases/download/v0.3.0/OpenEhrgeiz-US-win64.zip) | [OpenTerasKasi · Windows ZIP](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.0/OpenTerasKasi-US-win64.zip) |
+| --- | --- |
+| [![OpenEhrgeiz one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenEhrgeiz/v0.3.0/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) | [![OpenTerasKasi one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenTerasKasi/v0.3.0/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) |
+| [US SLUS-00809 · CUE or raw BIN with XA music](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/docs/screenshots) | [US SLUS-00562 · CUE with all 17 tracks](https://github.com/CodaLilitari/OpenTerasKasi/tree/main/docs/screenshots) |
+
+Extract the entire ZIP, open the game’s EXE and select your original US disc image. Choose **Set up and play** for the offline build. Later, open the same EXE and choose **Play**. The **Controls** page lists keyboard and SDL3 gamepad mappings. Update checks and [MCP control](docs/agent.md) are optional.
+
+## Toolkit overview
 
 The toolkit includes disc and control-flow analysis, a MIPS recompiler with overlay support, a C11 runtime and two front ends. Use the headless runner for scripted comparisons or the SDL3 player for interactive runs. The [architecture guide](docs/architecture.md) covers the native PSY-Q replacements and reference device models.
 
@@ -105,7 +118,7 @@ Netplay peers must use the same widescreen projection. The handshake checks it b
 
 ## Offline sessions and Windows packaging
 
-[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/blob/v0.3.0/docs/windows-launcher.md) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/v0.3.0/docs/windows-launcher.md) use the [shared packager](tools/psxpackage.py). Each project selects its own native source files, reference inputs, setup logic and GUI. Create the ZIP without mounting a game disc. The owner's first run verifies the disc and builds the game locally. [Update checks](tools/psxupdate.py) are optional and installation is a separate decision.
+[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) use the [shared packager](tools/psxpackage.py). Each project selects its own native source files, reference inputs, setup logic and GUI. Create the ZIP without mounting a game disc. The owner's first run verifies the disc and builds the game locally. [Update checks](tools/psxupdate.py) are optional and installation is a separate decision.
 
 The [MCP adapter](tools/psxmcp.py) runs from the unpacked release after setup. The [protocol and tests](docs/agent.md) describe how to start a separate player, advance either controller and inspect a rendered frame from a local stdio client.
 
