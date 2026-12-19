@@ -1,4 +1,5 @@
 """Run the actual command-line front ends with a synthetic guest and SDL dummy drivers."""
+import json
 import os
 from pathlib import Path
 import shlex
@@ -17,9 +18,21 @@ from test_emit import BASE, ROOT, RUNTIME
 SDL_GAME = r"""
 #include <SDL3/SDL.h>
 #include <stdlib.h>
-#include "runtime.h"
+#include "devices.h"
+static void observe(psx_cpu *c, uint64_t frame) {
+    /* Guest output must not become protocol replies. Also verify the inputs the game sees. */
+    printf("input %llu %u\n", (unsigned long long)frame, (unsigned)psx_pad_buttons[0]);
+    if (getenv("TEST_AGENT_STOP")) psx_stop(PSX_STOP_EXIT, c->pc, "synthetic guest exit");
+}
 void psx_game_init(psx_cpu *c) {
-    (void)c;
+    static uint16_t pixels[1024 * 512];
+    pixels[0] = 31;
+    psx_gpu_load_vram(pixels);
+    psx_gpu_write(c, 0x1f801814u, 0x03000000u, 4);
+    if (getenv("TEST_AGENT")) {
+        psx_game_frame_hook = observe;
+        return;
+    }
     const char *keys = getenv("TEST_MOUSE_KEYS");
     if (!keys) return;
     for (; *keys; keys++) {
@@ -106,3 +119,64 @@ class Frontends(unittest.TestCase):
         result, report = self.launch(self.play, "--frames", "60", "--mouse", keys="CEE")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(report.exists())
+
+    def agent(self, commands, *options, stop=False):
+        if self.play is None:
+            self.skipTest("SDL3 development files unavailable")
+        # The controller uses ASCII relative names even under a Unicode profile on Windows.
+        work = self.work / (self._testMethodName + "-遊")
+        work.mkdir(exist_ok=True)
+        shutil.copyfile(self.work / "loop.exe", work / "boot")
+        if "--disc" in options and "disc.bin" in options:
+            (work / "disc.bin").write_bytes(bytes(2352))
+        env = dict(os.environ, TEST_AGENT="1", SDL_VIDEO_DRIVER="no-video", SDL_AUDIO_DRIVER="no-audio")
+        if stop:
+            env["TEST_AGENT_STOP"] = "1"
+        result = subprocess.run([self.play, "boot", *options, "--agent-stdio"], cwd=work,
+                                input=commands, env=env, timeout=12, capture_output=True)
+        return result, [json.loads(line) for line in result.stdout.splitlines()], work
+
+    def test_agent_pauses_at_vblank_and_holds_input(self):
+        result, replies, work = self.agent(
+            b"state\r\nstep 2 0\nstep 3 16384\nstep 1 0\nstate\nshot\nquit\nstate\n",
+            "--disc", "disc.bin", "--renderer", "cpu", "--stack", "0x801fff00")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([s["frame"] for s in replies], [1, 3, 6, 7, 7, 7])
+        self.assertEqual([s["buttons"] for s in replies], [0, 0, 16384, 0, 0, 0])
+        self.assertEqual(replies[3:], [replies[3]] * 3)
+        self.assertEqual(result.stderr.splitlines(), [b"input 1 0", b"input 2 0", b"input 3 16384",
+                                                     b"input 4 16384", b"input 5 16384", b"input 6 0"])
+        reference = self.work / "reference.ppm"
+        run, report = self.launch(self.play, "--frames", "7", "--frame", reference, "--unthrottled")
+        self.assertEqual(run.returncode, 6, run.stderr)
+        self.assertIn(f'{replies[-1]["cycles"]} cycles, 7 frames', report.read_text())
+        self.assertEqual((work / "agent.ppm").read_bytes(), reference.read_bytes())
+        self.assertTrue(reference.read_bytes().split(b"\n", 3)[3].startswith(b"\xff\x00\x00"))
+
+    def test_agent_invalid_commands_never_step_and_eof_exits(self):
+        invalid = [b"step 0 0", b"step 7201 0", b"step 1 65536", b"step 1 -1", b"step 1 0x10",
+                   b"step 1 1 extra", b"step 1 0\0", b"X" * 126 + b"step 1 0", b"quit now", b"shot file"]
+        result, replies, work = self.agent(b"\n".join(invalid) + b"\nstate\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(replies), len(invalid) + 1)
+        self.assertTrue(all("error" in r for r in replies[:-1]))
+        self.assertEqual(replies[-1]["frame"], 1)
+        self.assertEqual(list(work.iterdir()), [work / "boot"])
+
+    def test_agent_reports_capture_conflict_and_interrupted_step(self):
+        result, replies, work = self.agent(b"shot\nshot\nstep 2 65535\n", stop=True)
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertEqual(replies[0]["frame"], 1)
+        self.assertIn("error", replies[1])
+        self.assertIn("error", replies[2])
+        self.assertTrue((work / "agent.ppm").read_bytes().startswith(b"P6\n"))
+
+    def test_agent_rejects_other_modes_before_io(self):
+        forbidden = ["--input", "--card", "--trace", "--report", "--frame", "--vram-out", "--host",
+                     "--join", "--relay", "--mouse-script", "--dump-textures", "--frames"]
+        for args in [(opt, "1") for opt in forbidden] + [("--renderer", "gpu"), ("--disc",), ("--card",)]:
+            with self.subTest(args=args):
+                result, replies, work = self.agent(b"", *args)
+                self.assertEqual(result.returncode, 64, result.stderr)
+                self.assertEqual(replies, [])
+                self.assertEqual(list(work.iterdir()), [work / "boot"])

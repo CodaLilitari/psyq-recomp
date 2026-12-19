@@ -93,6 +93,8 @@ Updated 19 December 2026.
 
 ## Determinism, save states and features
 
+The [offline control protocol](agent.md) runs the play front end on the calling thread. At a virtual vblank the player can block on a command without advancing guest time. It updates the port-one pad before the game hook and library poll. A screenshot reads the same native display as the scripted CPU frame check. See [play.c](../runtime/play.c) and [the front-end tests](../tests/test_frontends.py).
+
 The runtime stays deterministic for a given input stream: frames advance on VSync, and nothing host-specific reaches game-visible state. A safe point after each VSync is where save states and rewinds hook in, as in katana-recomp. Much of katana-recomp's front end does not depend on the console (the window, controls and bindings, the texture-pack format, save-state plumbing, the mixer); it is our own Apache-2.0 code and can come across.
 
 ## What the runtime does without

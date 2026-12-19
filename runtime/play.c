@@ -3,6 +3,7 @@
  *     play GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] [--report FILE]
  *                   [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]
  *                   [--scale N] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd]
+ *     play GAME.EXE --agent-stdio [--disc GAME.BIN] [--stack ADDR] [--disable-device NAMES]
  *
  * The guest runs on its own thread (the same load and start as headless.c); the SDL thread owns the
  * window and the pad. Each vblank the guest thread snapshots the display area for the window, takes
@@ -16,11 +17,19 @@
  * plugged in, drives the same pad including both sticks. --input scripts the pad by frame instead,
  * in headless.c's format, for repeatable runs.
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>          /* SDL_SetMainReady, with our own main() kept */
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "devices.h"
 #include "gpu_hw.h"
@@ -310,6 +319,113 @@ static void on_frame(uint64_t frame) {
     else if (now - target > 250000000u) pace_epoch = now - frame * frame_ns;   /* too far behind: resync */
 }
 
+/* ---- --agent-stdio: offline control at the same vblank boundary as --input ------------------- */
+static FILE *agent_out;
+static int agent_quit, agent_pending;
+
+/* Agent sessions have no card, network, script, display, trace, or output options. */
+static int agent_option(const char *arg, const char *value) {
+    if (!strcmp(arg, "--mute") || !strcmp(arg, "--unthrottled")) return 1;
+    if (!value || !strcmp(value, "--agent-stdio")) return 0;
+    return !strcmp(arg, "--disc") || !strcmp(arg, "--stack") || !strcmp(arg, "--disable-device") ||
+           (!strcmp(arg, "--renderer") && !strcmp(value, "cpu"));
+}
+
+/* Reserve the original stdout pipe for replies. BIOS output and game-specific printf calls
+ * go to stderr, where they cannot be mistaken for protocol messages. */
+static FILE *agent_pipe(void) {
+#ifdef _WIN32
+    int fd = _dup(_fileno(stdout));
+    if (fd < 0) return NULL;
+    if (_dup2(_fileno(stderr), _fileno(stdout)) == 0) {
+        FILE *out = _fdopen(fd, "w");
+        if (out) return out;
+    }
+    _close(fd);
+#else
+    int fd = dup(STDOUT_FILENO);
+    if (fd < 0) return NULL;
+    if (dup2(STDERR_FILENO, STDOUT_FILENO) >= 0) {
+        FILE *out = fdopen(fd, "w");
+        if (out) return out;
+    }
+    close(fd);
+#endif
+    return NULL;
+}
+
+static void agent_reply(const char *error) {
+    if (error) fprintf(agent_out, "{\"error\":\"%s\"}\n", error);  /* fixed literals only */
+    else fprintf(agent_out, "{\"frame\":%llu,\"cycles\":%llu,\"buttons\":%u}\n",
+                 (unsigned long long)psx_frames, (unsigned long long)guest_cpu.cycles,
+                 (unsigned)psx_pad_buttons[0]);
+    if (fflush(agent_out) != 0 || ferror(agent_out))
+        psx_stop(PSX_STOP_ERROR, guest_cpu.pc, "could not write agent reply");
+}
+
+/* Consume the entire command even if it contains a NUL or is too long. Never interpret a
+ * suffix of a bad line as another command. */
+static int agent_read(char *line, size_t cap) {
+    size_t n = 0;
+    int ch, bad = 0;
+    while ((ch = getchar()) != '\n') {
+        if (ch == EOF) return 0;
+        if (n + 1 >= cap || !ch) bad = 1;
+        else line[n++] = (char)ch;
+    }
+    if (n && line[n - 1] == '\r') n--;
+    line[bad ? 0 : n] = 0;
+    return 1;
+}
+
+static void agent_frame(uint64_t frame) {
+    static uint64_t pause_at = 1;
+    static uint16_t held_buttons;
+    if (frame == pause_at) {
+        if (agent_pending) {
+            agent_pending = 0;
+            agent_reply(NULL);
+        }
+        for (;;) {
+            char line[64];
+            if (!agent_read(line, sizeof line) || !strcmp(line, "quit")) {
+                if (ferror(stdin)) psx_stop(PSX_STOP_ERROR, guest_cpu.pc, "could not read agent pipe");
+                agent_quit = 1;
+                psx_stop(PSX_STOP_EXIT, guest_cpu.pc, "agent closed");
+            }
+            if (!strcmp(line, "state")) {
+                agent_reply(NULL);
+            } else if (!strcmp(line, "shot")) {
+                /* The controller owns a private working directory and removes each capture. */
+                FILE *ppm = fopen("agent.ppm", "wbx");
+                if (!ppm) {
+                    agent_reply("could not create agent.ppm");
+                    continue;
+                }
+                psx_gpu_write_frame(ppm);
+                agent_reply(finish_output(ppm, "agent.ppm") ? "could not write agent.ppm" : NULL);
+            } else if (!strncmp(line, "step ", 5) && line[5] >= '0' && line[5] <= '9') {
+                char *sep, *end;
+                unsigned long count = strtoul(line + 5, &sep, 10);
+                if (count && count <= 7200 && *sep == ' ' && sep[1] >= '0' && sep[1] <= '9') {
+                    unsigned long mask = strtoul(sep + 1, &end, 10);
+                    if (!*end && mask <= UINT16_MAX) {
+                        held_buttons = (uint16_t)mask;
+                        pause_at = frame + count;
+                        agent_pending = 1;
+                        break;
+                    }
+                }
+                agent_reply("expected step FRAMES(1..7200) MASK(0..65535)");
+            } else {
+                agent_reply("expected state, step, shot or quit");
+            }
+        }
+    }
+    /* Release or press before this vblank's game hook and libpad update. */
+    psx_pad_buttons[0] = held_buttons;
+}
+
 static int run_guest(void) {
     FILE *f = fopen(arg_exe, "rb");
     if (!f) { perror(arg_exe); return PSX_RUN_ERROR; }
@@ -400,7 +516,7 @@ static int run_guest(void) {
         psx_trace = fopen(arg_trace, "w");
         if (!psx_trace) { perror(arg_trace); return PSX_RUN_ERROR; }
     }
-    psx_frame_hook = on_frame;
+    psx_frame_hook = agent_out ? agent_frame : on_frame;
     if (!muted) psx_spu_sink = on_audio;
 
     psx_cpu *c = &guest_cpu;
@@ -560,7 +676,8 @@ static int usage(void) {
                     "[--renderer auto|gpu|cpu] [--res-scale N] [--aspect 4:3|16:9-wide|16:9|native] "
                     "[--widescreen] [--texture-filter nearest|linear] [--dither|--true-color] "
                     "[--gpu-driver NAME] [--dump-textures DIR] [--texture-pack DIR] "
-                    "[--mouse] [--mouse-sens FLOAT] [--mouse-invert-y] [--kb-layout classic|wasd]\n");
+                    "[--mouse] [--mouse-sens FLOAT] [--mouse-invert-y] [--kb-layout classic|wasd]\n"
+                    "   or: play GAME.EXE --agent-stdio [--disc GAME.BIN] [--stack ADDR] [--disable-device NAMES]\n");
     return PSX_RUN_USAGE;
 }
 
@@ -575,7 +692,18 @@ int main(int argc, char **argv) {
     int use_mouse = 0, mouse_inv_y = 0, kb_layout_opt = -1;
     float mouse_sens = 1.0f;
     psx_gpu_hw_aspect aspect = PSX_ASPECT_4_3;
+    /* Select the mode first so a missing option value cannot swallow --agent-stdio
+     * and accidentally start interactive play or open a file. */
+    int agent = 0;
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--agent-stdio")) agent = 1;
     for (int i = 1; i < argc; i++) {
+        if (agent) {
+            if (!strcmp(argv[i], "--agent-stdio")) continue;
+            if (argv[i][0] == '-') {
+                if (!agent_option(argv[i], argv[i + 1])) return usage();
+            } else if (arg_exe) return usage();
+        }
         if (!strcmp(argv[i], "--trace") && i + 1 < argc) arg_trace = argv[++i];
         else if (!strcmp(argv[i], "--report") && i + 1 < argc) report = argv[++i];
         else if (!strcmp(argv[i], "--stack") && i + 1 < argc) arg_stack = number(argv[++i]);
@@ -670,6 +798,17 @@ int main(int argc, char **argv) {
         else arg_exe = argv[i];
     }
     if (!arg_exe || scale < 1) return usage();
+    if (agent) {
+        /* Stay on the main thread. No SDL initialization, physical input or host pacing. */
+        agent_out = agent_pipe();
+        if (!agent_out) { perror("agent stdout"); return PSX_RUN_ERROR; }
+        muted = 1;
+        int result = run_guest();
+        if (agent_pending) fputs("{\"error\":\"guest stopped during step\"}\n", agent_out);
+        if (finish_output(agent_out, "agent stdout")) return PSX_RUN_ERROR;
+        if (result) return result;
+        return agent_quit ? 0 : (int)guest_stop;
+    }
     int online_req = (arg_net_host != NULL) + (arg_net_join != NULL) + (arg_net_relay != NULL);
     if (online_req > 1) {
         fprintf(stderr, "choose at most one of --host, --join, or --relay\n");
