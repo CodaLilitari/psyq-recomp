@@ -2,7 +2,13 @@
 
 A clean-room toolkit for native PC ports of PlayStation games built with Sony's PSY-Q libraries. The plan: translate the game's own MIPS R3000A code into C ahead of time, and stop the PlayStation at the library boundary. Calls into libgpu, libgte, libcd, libspu, libpad, libetc and the rest land in native code. Models of the console's chips exist only as the baseline those replacements are checked against, and are switched off as each family is replaced. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp) and works the same way.
 
-**Status, 17 December 2026.** The disc reader, survey tool, recompiler (overlays and overlay overrides included), runtime core, baseline device models (timers, IRQ, DMA, CD-ROM + XA, GPU + CPU renderer, GTE, MDEC, SPU + reverb, SIO0 analog pad, memory cards), and SDL3 play front end (`runtime/play.c` + hardware-accelerated SDL3 GPU renderer `runtime/gpu_hw.c` with embedded Vulkan SPIR-V and Direct3D 12 DXIL shaders, clean-room zero-dependency PNG I/O `runtime/png_io.c`, `--res-scale 1..8`, true expanded-FOV `--widescreen` / `--aspect 4:3|16:9-wide|16:9|native` with smart 4:3 pillarboxing on FMVs & 2D screens, `--dump-textures` & recursive `--texture-pack` HD texture replacement, `--mouse` / `--kb-layout wasd|classic` + mouse aiming hook, `--texture-filter nearest|linear`, and `--dither`/`--true-color`) are complete and tested (`python -B -m unittest discover tests`, 224 tests on that date). Phase 4 clean-room boundary replacements now switch off six of the eight PlayStation hardware device models through the `--disable-device` shutoff gate (`runtime/memory.c`): native `libpad` (`runtime/libpad.c`) switches off SIO0, direct-disc `libcd` (`runtime/libcd_direct.c`, with optional `--instant-cd`) switches off the CD-ROM controller and DMA3, native `libmcrd` (`runtime/libmcrd.c`) routes saves directly over `runtime/card.c`, direct `libgpu` (`runtime/libgpu_direct.c`) switches off GPU MMIO, DMA2, and DMA6 OTC, direct `libpress` (`runtime/libpress.c`) switches off MDEC, DMA0, and DMA1, direct `libspu` (`runtime/libspu.c`) switches off SPU MMIO and DMA4, and `libetc`/`libcd` callback init skips `DPCR`/`DICR` when `dma` is disabled. Both targets in OpenMKSF (retail US and the May 1999 prototype) run through intro FMVs, title, and 4x HD widescreen gameplay with HD texture packs and keyboard/mouse aiming on Linux Vulkan and Windows Direct3D 12/Vulkan with `--disable-device sio0,cdrom,gpu,mdec,spu,dma`, leaving only VBlank IRQ and timers active. [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
+**Developer preview · 19 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.1) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.1)
+
+The toolkit includes disc and control-flow analysis, a MIPS recompiler with overlay support, a C11 runtime and two front ends. Use the headless runner for scripted comparisons or the SDL3 player for interactive runs. The [architecture guide](docs/architecture.md) covers the native PSY-Q replacements and reference device models.
+
+Both OpenMKSF editions can run through movies, title and gameplay with `--disable-device sio0,cdrom,gpu,mdec,spu,dma`. Only the interrupt controller and timers remain enabled. The SDL3 GPU renderer supports Vulkan and Direct3D 12, internal scaling from 1× to 8×, expanded widescreen, texture replacement and mouse aiming.
+
+[Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
 
 **First project** · [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) ([screenshots](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/screenshots/README.md)), a native PC port of *Mortal Kombat: Special Forces* supporting both the June 2000 US retail release (`SLUS-00824`) and Midway's May 11, 1999 prototype (playable Jax & Sonya). It uses this toolkit as a submodule.
 
@@ -32,7 +38,7 @@ A clean-room toolkit for native PC ports of PlayStation games built with Sony's 
 
 ## Try the tools without a disc
 
-Run these from the toolkit root with Python 3.10 or newer. They need only the standard library.
+Use Python 3.10 or newer from the toolkit root. The Python tools use the standard library. Install a C11 compiler and SDL3 for the compiled and graphics tests.
 
 ```sh
 python -B -m unittest discover tests
@@ -62,11 +68,15 @@ Keep reports and extracted files local. Only publish names, addresses and hashes
 python -B recomp/psxrecomp.py ../psx-work/extracted/SLUS_000.00 --out ../psx-work/generated --config game.json
 ```
 
-This writes one C function per guest function, a function table and `recomp-report.txt` into `generated/`, which is derived from the game and stays out of every repository. Add `--overlay NAME=FILE@BASE` for each overlay the game loads. Compile it with the C files in `runtime/` (with the game's own `psx_game_init`, or `game_none.c`), then run `headless GAME.EXE --disc GAME.BIN --trace trace.txt`, where `GAME.BIN` is the user's disc image with raw 2,352-byte sectors; `--input FILE` holds pad buttons by frame. gcc and clang build it on Linux; on Windows, LLVM's clang built the first run (before the device models) and gave the same results. Each game's repository has a script that does all of this; OpenMKSF's is `tools/build_headless.py`.
+The recompiler writes C functions, a function table and `recomp-report.txt` under the chosen output directory. Keep that directory outside version control. Add `--overlay NAME=FILE@BASE` for each overlay. Link the generated code to the runtime, one front end and your game's `psx_game_init` or the default in `game_none.c`. [OpenMKSF's build script](https://github.com/CodaLilitari/OpenMKSF/blob/main/tools/build_headless.py) shows how to select the sources.
+
+For a bounded check, run `headless GAME.EXE --disc GAME.BIN --frames 1200 --report report.txt`. Supply your own raw 2,352-byte sector image. Use `--input FILE` for scripted controller input and `--trace FILE` only when you need a detailed trace.
 
 ### Runner behavior
 
-The headless and SDL runners reserve exit 64 for invalid options and 70 for host failures such as a missing disc or a failed report write. Guest stops retain the codes in [runtime.h](runtime/runtime.h). A frame or cycle budget ends an SDL run automatically. Escape releases a captured mouse. A second press quits.
+The raw headless and SDL runners return **6** when the requested budget is exhausted. Check the stop reason and frame count in a fresh report before accepting a run. See [runtime.h](runtime/runtime.h) for other guest stops and [runner.h](runtime/runner.h) for host errors. Invalid options return **64**. A missing disc or failed report write returns **70**.
+
+A frame or cycle budget ends an SDL run automatically. Escape releases a captured mouse. Press it again to quit. Holding the key does not count as a second press.
 
 The hardware renderer also draws native pixels on the CPU so game reads, texture sampling, copies and snapshots agree. This costs CPU time. With destination mask checking enabled, only the native spans that pass the test update the display. Changing scale reconstructs the image from 15-bit VRAM until the next HD redraw.
 

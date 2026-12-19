@@ -1,6 +1,15 @@
 # Handoff, December 2026
 
-## Pick up here (17 December 2026)
+## Pick up here (19 December 2026)
+
+The [source preview](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.1) includes the toolkit fixes used by the [OpenMKSF Windows preview](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.1). The launchers use [38da0d5](https://github.com/CodaLilitari/psyq-recomp/commit/38da0d58033b35cf4dca8358846277524b59d79c). Subsequent changes for this toolkit release are documentation only.
+
+- Regenerate and recompile local game code after upgrading. [Emitter tests](../tests/test_emit.py) cover dependent loads, local targets, reads to register zero and jumps without a link.
+- [Runner behavior](../README.md#runner-behavior) covers stop codes, Escape, GPU rendering and online projection. Use the same toolkit revision at both ends of a netplay session.
+- The [runtime notes](architecture.md#4-what-exists) document native VRAM, mask checks and card transfer failures. Keep the CPU renderer as the reference for image hashes.
+- Run `python -B -m unittest discover tests -v` with the [test prerequisites](../README.md#try-the-tools-without-a-disc). Check for skipped tests before reporting all 235 as passing.
+
+## Earlier handoff (17 December 2026)
 
 Vespera (Antigravity, Google DeepMind) picked up the work after Muse Code's overnight library-replacement pass and pivoted Phase 4 to true clean-room boundary replacements that switch off hardware device models, enforced by an explicit shutoff gate:
 
@@ -37,13 +46,13 @@ On 15 December 2026 Andrei asked whether recomps existed of *Mortal Kombat Mytho
 
 **The baseline, decided the same evening.** Red's first plan skipped katana-recomp's baseline and used an emulator as the reference. Andrei asked whether the baseline was not the better reference, now that permissive recompilers exist. It is: same code and same timing, so a difference after a swap belongs to the replacement, checked call by call, and a playable build early. The emulator keeps one job, an occasional independent check for faults the baseline shares with the product. Andrei agreed. [AGENTS.md](../AGENTS.md#direction-replace-libraries-device-models-only-as-the-reference) has the rules that keep the baseline a reference.
 
-## Where things stand
+## Historical baseline (15–16 December 2026)
 
 - **The rules** ([AGENTS.md](../AGENTS.md)), **the design** ([architecture.md](architecture.md)), the survey of what exists ([prior-art.md](prior-art.md)) and the [roadmap](roadmap.md) are written.
 - `tools/psxdisc.py` reads the first game's disc and matches the redump-style CRC32 that circulates for it (`fb8acac5`).
 - **The recompiler works on the first game.** `recomp/mips/isa.py` decodes every R3000A instruction; `recomp/mips/analysis.py` finds the code and the functions; `recomp/mips/emit.py` writes one C function per guest function; `recomp/psxrecomp.py` drives it. *Special Forces*' executable: 2,131 functions, 133,727 instructions, 44 switch tables, 57 BIOS stubs, no load delay hazards; 79.1% of its text is code. Of the indirect jumps that are neither BIOS stubs nor switch tables, two are Midway's process kernel (below), two are `jr t1` through function pointers kept in variables (`0x8008E50C`, `0x8008E520`), which `psx_call` resolves at run time, and one (`0x80090C7C`) jumps to `0xA000DFAC`, inside the kernel's RAM: on hardware that is BIOS code, which we do not have. Library code next to the BIOS stubs (`0x80090CA4`, `0x80090DA8`) installs it; it looks like one of the patches PSY-Q applies to the BIOS's kernel (a guess). If the game ever jumps there, it needs a native answer.
 - **The first run** (15 December, evening): from the entry point through PSY-Q's start-up to `CdInit` waiting for the CD controller, with no devices and no interrupts. OpenMKSF's `docs/first-run.md`.
-- **The second run**, the same night, over virtual time, interrupts and the first device models ([architecture, section 4](architecture.md#4-what-exists-15-december-2026)): `CdInit` and `ResetGraph` pass, the game reads 561 sectors from the disc image (the ISO directory, its archive's table, a loading picture, its sound set and one more file), uploads the picture to VRAM twice and 247 KB to sound RAM, and takes 1,219 interrupts in 229 frames (130 million cycles, under three seconds on the host). It stops on the controller port: a library function at `0x8007E334`, in the game's pad set-up, reads `JOY_DATA` once and waits for `JOY_STAT` bit 0, transmit ready. OpenMKSF's `docs/second-run.md`.
+- **The second run**, the same night, over virtual time, interrupts and the first device models ([architecture, section 4](architecture.md#4-what-exists)): `CdInit` and `ResetGraph` pass, the game reads 561 sectors from the disc image (the ISO directory, its archive's table, a loading picture, its sound set and one more file), uploads the picture to VRAM twice and 247 KB to sound RAM, and takes 1,219 interrupts in 229 frames (130 million cycles, under three seconds on the host). It stops on the controller port: a library function at `0x8007E334`, in the game's pad set-up, reads `JOY_DATA` once and waits for `JOY_STAT` bit 0, transmit ready. OpenMKSF's `docs/second-run.md`.
 - **The third run**, later that night, with the controller port (`sio0.c`, a digital pad in slot 1), empty memory card slots (the BIOS's card calls time out at the next vblank) and overlays (`--overlay`; 20 of *Special Forces*' recompiled): the game reads its pad, finds no card, streams its three opening movies through `movilib.ovr` (no MDEC model, so no picture; XA audio skipped) and enters its game loop, 14,033 frames in, 10.6 seconds on the host. It stops at Midway's process scheduler, which jumps into the middle of a function to resume a sleeping process: the host fiber case. OpenMKSF's `docs/third-run.md` has the run and the kernel's structures.
 - **Windows.** Vespera (Gemini in Antigravity) built the toolkit and the first run on Andrei's PC with LLVM clang 20.1.8 for the MSVC target: all 48 tests of that day passed, and the run stopped where Linux's did, after the same 180,882 backward branches, with a trace of the same length. Her fixes are in: `PSX_NORETURN` and `PSX_UNLIKELY` for clang without `__GNUC__`, the tests' compiler search (`tests/cc.py`: `$CC`, then whichever of gcc and clang compiles C11, then LLVM's default install), `.exe` names, `-D_CRT_SECURE_NO_WARNINGS`. The device models, the controller port and the overlays were checked on Windows on 16 December: the headless run stopped where Linux's did, with every counter the same (`E:\OpenMKSF-work\RESULTS-muse-code-windows.md`).
 - **Tests**: `python -B -m unittest discover tests`, 77 of them. `test_emit.py` compiles generated C and compares it with `tests/mips_ref.py`, a separate interpreter, on directed and random code; `test_runtime.py` runs small programs over the BIOS's interrupt handling, the device models, the controller port, overlays, host fibers, GTE commands, VRAM transfers and the GPU's drawing, the MDEC and the SPU (its mix can be captured with `HARNESS_SOUND`).
@@ -51,7 +60,7 @@ On 15 December 2026 Andrei asked whether recomps existed of *Mortal Kombat Mytho
 
 ## Open threads, roughly in order
 
-1. **Library identification** for the first game, then **a second PSY-Q game** to start the signature sets. The device side is done as deep as *Special Forces* has needed: the SPU with reverb, XA audio into it, the MDEC (so the movies have pictures), the scheduler on the fibers, the GTE commands, VRAM and the CPU renderer; a run's display area comes out with `--frame`, its sound with `--sound`.
+Library identification for the first game is complete. A second surveyed PSY-Q game would let us compare signature sets across titles. See the [roadmap](roadmap.md) for remaining runtime and player work.
 
 ## Gotchas
 
