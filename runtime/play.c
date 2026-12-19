@@ -17,7 +17,7 @@
  * --stick-dpad also drives digital directions with the left stick. --input and --input2 replace
  * the corresponding port with a script in headless.c's format. Online, the local user always
  * plays with their primary controls and the session assigns the remote port.
- * --agent is an offline, synchronous VBlank protocol with no SDL window, audio or input devices.
+ * --agent and --agent-stdio control a paused offline player. See docs/agent.md for wire formats.
  */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -334,56 +334,125 @@ static void on_frame(uint64_t frame) {
 
 /* ---- --agent: offline control from the parent process, on the guest thread only ---------------- */
 static FILE *agent_output;
-static int agent_result = -1;
+static int agent_result = -1, agent_json, agent_pending;
 
 static PSX_NORETURN void agent_stop(int code) {
     agent_result = code;
-    if (code == PSX_RUN_USAGE) fprintf(stderr, "expected STEP 1..7200 0..65535 0..65535, SHOT or STOP\n");
+    if (code == PSX_RUN_USAGE && !agent_json) fprintf(stderr, "expected STEP 1..7200 0..65535 0..65535, SHOT or STOP\n");
     psx_stop(PSX_STOP_EXIT, guest_cpu.pc, "agent stopped");
 }
 
-/* The protocol accepts only unsigned decimal fields. Check the bound before the next multiply. */
-static unsigned agent_field(const char **cursor, unsigned limit, char delimiter) {
-    const char *p = *cursor;
-    unsigned value = 0;
-    if (*p < '0' || *p > '9') agent_stop(PSX_RUN_USAGE);
-    do {
-        value = value * 10 + (unsigned)(*p++ - '0');
-        if (value > limit) agent_stop(PSX_RUN_USAGE);
-    } while (*p >= '0' && *p <= '9');
-    if (*p != delimiter) agent_stop(PSX_RUN_USAGE);
-    *cursor = p + 1;
-    return value;
+static FILE *agent_pipe(void) {
+#ifdef _WIN32
+    int fd = _dup(_fileno(stdout));
+    if (fd < 0) return NULL;
+    if (_dup2(_fileno(stderr), _fileno(stdout)) == 0) {
+        FILE *out = _fdopen(fd, "w");
+        if (out) return out;
+    }
+    _close(fd);
+#else
+    int fd = dup(STDOUT_FILENO);
+    if (fd < 0) return NULL;
+    if (dup2(STDERR_FILENO, STDOUT_FILENO) >= 0) {
+        FILE *out = fdopen(fd, "w");
+        if (out) return out;
+    }
+    close(fd);
+#endif
+    return NULL;
 }
 
+static void agent_reply(const char *error) {
+    if (error) fprintf(agent_output, "{\"error\":\"%s\"}\n", error);  /* fixed literals only */
+    else fprintf(agent_output, "{\"frame\":%llu,\"cycles\":%llu,\"buttons\":%u}\n",
+                 (unsigned long long)psx_frames, (unsigned long long)guest_cpu.cycles,
+                 (unsigned)psx_pad_buttons[0]);
+    if (fflush(agent_output) != 0 || ferror(agent_output))
+        psx_stop(PSX_STOP_ERROR, guest_cpu.pc, "could not write agent reply");
+}
+
+/* Consume the entire command even if it contains a NUL or is too long. Never interpret a
+ * suffix of a bad line as another command. */
+static int agent_read(char *line, size_t cap) {
+    size_t n = 0;
+    int ch, bad = 0;
+    while ((ch = getchar()) != '\n') {
+        if (ch == EOF) return (n || bad) ? -1 : 0;
+        if (n + 1 >= cap || !ch) bad = 1;
+        else line[n++] = (char)ch;
+    }
+    if (n && line[n - 1] == '\r') n--;
+    line[bad ? 0 : n] = 0;
+    return 1;
+}
+
+/* Both protocols use unsigned decimal fields. Check the bound before the next multiply. */
+static int agent_field(const char **cursor, unsigned limit, char delimiter, unsigned *out) {
+    const char *p = *cursor;
+    unsigned value = 0;
+    if (*p < '0' || *p > '9') return 0;
+    do {
+        value = value * 10 + (unsigned)(*p++ - '0');
+        if (value > limit) return 0;
+    } while (*p >= '0' && *p <= '9');
+    if (*p != delimiter) return 0;
+    *out = value;
+    *cursor = p + 1;
+    return 1;
+}
+
+/* Keep the two-pad READY protocol unchanged. Single-pad JSON is request driven
+ * and reports recoverable errors without advancing the current frame. */
 static void agent_frame(uint64_t frame) {
     static unsigned remaining;
     static uint16_t buttons[2];
     if (!remaining) {
-        fprintf(agent_output, "READY %llu %llu\n", (unsigned long long)frame, (unsigned long long)guest_cpu.cycles);
+        if (!agent_json)
+            fprintf(agent_output, "READY %llu %llu\n", (unsigned long long)frame, (unsigned long long)guest_cpu.cycles);
+        else if (agent_pending) {
+            agent_pending = 0;
+            agent_reply(NULL);
+        }
         while (!remaining) {
             if (fflush(agent_output) || ferror(agent_output)) agent_stop(PSX_RUN_ERROR);
             char line[64];
-            if (!fgets(line, sizeof line, stdin)) agent_stop(ferror(stdin) ? PSX_RUN_ERROR : 0);
-            char *end = strchr(line, '\n');
-            if (!end) agent_stop(PSX_RUN_USAGE);    /* incomplete, too long or contains NUL */
-            if (end != line && end[-1] == '\r') end--;
-            *end = 0;
-            if (!strcmp(line, "STOP")) agent_stop(0);
-            if (!strcmp(line, "SHOT")) {
-                FILE *out = fopen("agent.ppm", "wb");
-                if (!out) { perror("agent.ppm"); agent_stop(PSX_RUN_ERROR); }
-                psx_gpu_write_frame(out);
-                if (finish_output(out, "agent.ppm")) agent_stop(PSX_RUN_ERROR);
-                fputs("SHOT\n", agent_output);
+            int input = agent_read(line, sizeof line);
+            if (ferror(stdin)) agent_stop(PSX_RUN_ERROR);
+            if (input < 0) agent_stop(PSX_RUN_USAGE);
+            if (!input || !strcmp(line, agent_json ? "quit" : "STOP")) agent_stop(0);
+            if (agent_json && !strcmp(line, "state")) {
+                agent_reply(NULL);
                 continue;
             }
-            if (strncmp(line, "STEP ", 5)) agent_stop(PSX_RUN_USAGE);
+            if (!strcmp(line, agent_json ? "shot" : "SHOT")) {
+                FILE *out = fopen("agent.ppm", agent_json ? "wbx" : "wb");
+                if (!out) {
+                    if (agent_json) { agent_reply("could not create agent.ppm"); continue; }
+                    perror("agent.ppm");
+                    agent_stop(PSX_RUN_ERROR);
+                }
+                psx_gpu_write_frame(out);
+                int error = finish_output(out, "agent.ppm");
+                if (agent_json) agent_reply(error ? "could not write agent.ppm" : NULL);
+                else if (error) agent_stop(PSX_RUN_ERROR);
+                else fputs("SHOT\n", agent_output);
+                continue;
+            }
             const char *p = line + 5;
-            remaining = agent_field(&p, 7200, ' ');
-            if (!remaining) agent_stop(PSX_RUN_USAGE);
-            buttons[0] = (uint16_t)agent_field(&p, UINT16_MAX, ' ');
-            buttons[1] = (uint16_t)agent_field(&p, UINT16_MAX, 0);
+            unsigned count, p1, p2 = 0;
+            if (strncmp(line, agent_json ? "step " : "STEP ", 5) ||
+                !agent_field(&p, 7200, ' ', &count) || !count ||
+                !agent_field(&p, UINT16_MAX, agent_json ? 0 : ' ', &p1) ||
+                (!agent_json && !agent_field(&p, UINT16_MAX, 0, &p2))) {
+                if (!agent_json) agent_stop(PSX_RUN_USAGE);
+                agent_reply("expected state, step FRAMES(1..7200) MASK(0..65535), shot or quit");
+                continue;
+            }
+            remaining = count;
+            buttons[0] = (uint16_t)p1;
+            buttons[1] = (uint16_t)p2;
+            agent_pending = agent_json;
         }
     }
     psx_pad_buttons[0] = buttons[0];
@@ -693,16 +762,19 @@ static int usage(void) {
                     "[--widescreen] [--texture-filter nearest|linear] [--dither|--true-color] "
                     "[--gpu-driver NAME] [--dump-textures DIR] [--texture-pack DIR] "
                     "[--mouse] [--mouse-sens FLOAT] [--mouse-invert-y] [--kb-layout classic|wasd]\n"
-                    "       play GAME.EXE --agent [--disc FILE] [--stack ADDR] [--disable-device NAMES]\n");
+                    "       play GAME.EXE (--agent | --agent-stdio) [--disc FILE] [--stack ADDR] [--disable-device NAMES]\n");
     return PSX_RUN_USAGE;
 }
 
 /* Keep the allowlist independent of interactive switches, including any added in the future. */
-static int run_agent(int argc, char **argv) {
+static int run_agent(int argc, char **argv, int json_mode) {
+    agent_json = json_mode;
     int requested = 0, disabled = 0;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
-        if (!strcmp(arg, "--agent") && !requested) requested = 1;
+        if (!strcmp(arg, agent_json ? "--agent-stdio" : "--agent") && !requested) requested = 1;
+        else if (agent_json && (!strcmp(arg, "--mute") || !strcmp(arg, "--unthrottled"))) continue;
+        else if (agent_json && !strcmp(arg, "--renderer") && i + 1 < argc && !strcmp(argv[i + 1], "cpu")) i++;
         else if (!strcmp(arg, "--disc") && !arg_disc && i + 1 < argc) {
             arg_disc = argv[++i];
             if (!*arg_disc || *arg_disc == '-') return usage();
@@ -723,21 +795,28 @@ static int run_agent(int argc, char **argv) {
     if (!requested || !arg_exe) return usage();
 
     /* The BIOS and game code may print arbitrary text. Reserve the original pipe for replies. */
+    if (agent_json) {
+        agent_output = agent_pipe();
+        if (!agent_output) return PSX_RUN_ERROR;
+    } else {
 #ifdef _WIN32
-    int fd = _dup(_fileno(stdout));
-    if (fd < 0 || !(agent_output = _fdopen(fd, "w")) || !freopen("NUL", "w", stdout)) return PSX_RUN_ERROR;
+        int fd = _dup(_fileno(stdout));
+        if (fd < 0 || !(agent_output = _fdopen(fd, "w")) || !freopen("NUL", "w", stdout)) return PSX_RUN_ERROR;
 #else
-    int fd = dup(fileno(stdout));
-    if (fd < 0 || !(agent_output = fdopen(fd, "w")) || !freopen("/dev/null", "w", stdout)) return PSX_RUN_ERROR;
+        int fd = dup(fileno(stdout));
+        if (fd < 0 || !(agent_output = fdopen(fd, "w")) || !freopen("/dev/null", "w", stdout)) return PSX_RUN_ERROR;
 #endif
+    }
     SDL_SetMainReady();
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
     SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
     /* No SDL_Init, input polling, audio sink, GPU backend or presentation thread. */
-    muted = p2_connect = 1;
+    muted = 1;
+    p2_connect = !agent_json;
     int result = run_guest();
     if (!result) result = agent_result >= 0 ? agent_result : (int)guest_stop;
-    if (guest_stop == PSX_STOP_EXEC && psx_last_run.exec_path[0])
+    if (agent_pending) fputs("{\"error\":\"guest stopped during step\"}\n", agent_output);
+    if (!agent_json && guest_stop == PSX_STOP_EXEC && psx_last_run.exec_path[0])
         fprintf(agent_output, "exec: %s (stack %08x+%x)\n", psx_last_run.exec_path,
                 psx_last_run.exec_stack_base, psx_last_run.exec_stack_off);
     if (finish_output(agent_output, "agent output")) return PSX_RUN_ERROR;
@@ -745,8 +824,10 @@ static int run_agent(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-    for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--agent")) return run_agent(argc, argv);
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--agent")) return run_agent(argc, argv, 0);
+        if (!strcmp(argv[i], "--agent-stdio")) return run_agent(argc, argv, 1);
+    }
     const char *report = NULL, *frame = NULL, *gpu_driver = NULL;
     const char *dump_tex_dir = NULL, *tex_pack_dir = NULL;
     int scale = 3;
