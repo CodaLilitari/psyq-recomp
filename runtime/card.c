@@ -31,13 +31,11 @@ static uint8_t frame_checksum(const uint8_t *frame) {
     return sum;
 }
 
-static void flush_frame(unsigned slot, unsigned frame) {
+static int flush_frame(unsigned slot, unsigned frame) {
     card_slot *card = &cards[slot & 1u];
-    if (!card->file) return;
-    if (fseek(card->file, (long)(frame * FRAME), SEEK_SET) == 0) {
-        fwrite(card->image + frame * FRAME, 1, FRAME, card->file);
-        fflush(card->file);
-    }
+    return card->file && fseek(card->file, (long)(frame * FRAME), SEEK_SET) == 0 &&
+           fwrite(card->image + frame * FRAME, 1, FRAME, card->file) == FRAME &&
+           fflush(card->file) == 0;
 }
 
 static uint8_t *frame_at(unsigned slot, unsigned frame) {
@@ -85,8 +83,10 @@ int psx_card_open(unsigned slot, const char *path) {
         f = fopen(path, "w+b");
         if (!f) return 1;
         format_image(card->image);
-        fwrite(card->image, 1, CARD_BYTES, f);
-        fflush(f);
+        if (fwrite(card->image, 1, CARD_BYTES, f) != CARD_BYTES || fflush(f) != 0) {
+            fclose(f);
+            return 1;
+        }
     } else {
         fseek(f, 0, SEEK_END);
         long size = ftell(f);
@@ -271,7 +271,7 @@ static unsigned file_frame(unsigned slot, const psx_card_entry *file, uint32_t o
 
 uint32_t psx_card_file_read(unsigned slot, const psx_card_entry *file, uint32_t pos, uint8_t *dst, uint32_t length) {
     if (pos >= file->size) return 0;
-    if (pos + length > file->size) length = file->size - pos;
+    if (length > file->size - pos) length = file->size - pos;
     uint32_t done = 0;
     while (done < length) {
         unsigned at = (pos + done) % FRAME;
@@ -285,15 +285,21 @@ uint32_t psx_card_file_read(unsigned slot, const psx_card_entry *file, uint32_t 
 
 uint32_t psx_card_file_write(unsigned slot, const psx_card_entry *file, uint32_t pos, const uint8_t *src, uint32_t length) {
     if (pos >= file->size) return 0;
-    if (pos + length > file->size) length = file->size - pos;
+    if (length > file->size - pos) length = file->size - pos;
     uint32_t done = 0;
     while (done < length) {
         unsigned at = (pos + done) % FRAME;
         unsigned step = FRAME - at;
         if (step > length - done) step = length - done;
         unsigned frame = file_frame(slot, file, pos + done);
-        memcpy(frame_at(slot, frame) + at, src + done, step);
-        flush_frame(slot, frame);
+        uint8_t *dest = frame_at(slot, frame) + at;
+        uint8_t original[FRAME];
+        memcpy(original, dest, step);
+        memcpy(dest, src + done, step);
+        if (!flush_frame(slot, frame)) {
+            memcpy(dest, original, step);
+            break;
+        }
         done += step;
     }
     return done;

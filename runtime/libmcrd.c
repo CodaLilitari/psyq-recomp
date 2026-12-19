@@ -116,75 +116,48 @@ void psx_libmcrd_accept(psx_cpu *c, uint32_t pc) {
     c->r[2] = 1u;
 }
 
-void psx_libmcrd_read_file(psx_cpu *c, uint32_t pc) {
-    unsigned slot = 0;
-    uint32_t chan = c->r[4], fnam_addr = c->r[5], dst = c->r[6], ofs = c->r[7];
+/* MemCardSync has no byte-count result. Reject an invalid range before changing
+ * either the save or the caller's buffer. A short transfer is never success. */
+static uint32_t transfer_file(psx_cpu *c, uint32_t pc, int writing) {
+    unsigned slot;
+    uint32_t buf = c->r[6], ofs = c->r[7];
     uint32_t size = psx_lw(c, c->r[29] + 16u, pc);
-    uint32_t rslt = MC_ERR_CARD_NOT_EXIST;
-    if (chan_to_slot(chan, &slot) && psx_card_present(slot)) {
-        if (!psx_card_formatted(slot)) {
-            rslt = MC_ERR_NOT_FORMAT;
+    if (!chan_to_slot(c->r[4], &slot) || !psx_card_present(slot)) return MC_ERR_CARD_NOT_EXIST;
+    if (!psx_card_formatted(slot)) return MC_ERR_NOT_FORMAT;
+    char raw[64];
+    psx_guest_string(c->r[5], raw, sizeof raw);
+    psx_card_entry entry;
+    if (!psx_card_lookup(slot, strip_bu_prefix(raw), &entry) || entry.deleted) return MC_ERR_FILE_NOT_EXIST;
+    if (ofs > entry.size || size > entry.size - ofs) return MC_ERR_CARD_INVALID;
+
+    uint8_t chunk[256];
+    for (uint32_t done = 0; done < size;) {
+        uint32_t step = size - done;
+        if (step > sizeof chunk) step = (uint32_t)sizeof chunk;
+        if (writing) {
+            psx_guest_read(buf + done, chunk, step);
+            if (psx_card_file_write(slot, &entry, ofs + done, chunk, step) != step) return MC_ERR_CARD_INVALID;
         } else {
-            char raw[64];
-            psx_guest_string(fnam_addr, raw, sizeof raw);
-            psx_card_entry entry;
-            if (!psx_card_lookup(slot, strip_bu_prefix(raw), &entry) || entry.deleted) {
-                rslt = MC_ERR_FILE_NOT_EXIST;
-            } else {
-                uint8_t chunk[256];
-                uint32_t done = 0;
-                while (done < size) {
-                    uint32_t step = size - done;
-                    if (step > sizeof chunk) step = (uint32_t)sizeof chunk;
-                    uint32_t got = psx_card_file_read(slot, &entry, ofs + done, chunk, step);
-                    if (got == 0) break;
-                    psx_guest_write(dst + done, chunk, got);
-                    done += got;
-                }
-                psx_note_progress();
-                rslt = MC_ERR_NONE;
-            }
+            if (psx_card_file_read(slot, &entry, ofs + done, chunk, step) != step) return MC_ERR_CARD_INVALID;
+            psx_guest_write(buf + done, chunk, step);
         }
+        done += step;
     }
+    psx_note_progress();
+    return MC_ERR_NONE;
+}
+
+void psx_libmcrd_read_file(psx_cpu *c, uint32_t pc) {
+    last_rslt = transfer_file(c, pc, 0);
     has_pending = 1;
     last_cmd = MC_FUNC_READ_FILE;
-    last_rslt = rslt;
     c->r[2] = 1u;
 }
 
 void psx_libmcrd_write_file(psx_cpu *c, uint32_t pc) {
-    unsigned slot = 0;
-    uint32_t chan = c->r[4], fnam_addr = c->r[5], src = c->r[6], ofs = c->r[7];
-    uint32_t size = psx_lw(c, c->r[29] + 16u, pc);
-    uint32_t rslt = MC_ERR_CARD_NOT_EXIST;
-    if (chan_to_slot(chan, &slot) && psx_card_present(slot)) {
-        if (!psx_card_formatted(slot)) {
-            rslt = MC_ERR_NOT_FORMAT;
-        } else {
-            char raw[64];
-            psx_guest_string(fnam_addr, raw, sizeof raw);
-            psx_card_entry entry;
-            if (!psx_card_lookup(slot, strip_bu_prefix(raw), &entry) || entry.deleted) {
-                rslt = MC_ERR_FILE_NOT_EXIST;
-            } else {
-                uint8_t chunk[256];
-                uint32_t done = 0;
-                while (done < size) {
-                    uint32_t step = size - done;
-                    if (step > sizeof chunk) step = (uint32_t)sizeof chunk;
-                    psx_guest_read(src + done, chunk, step);
-                    uint32_t put = psx_card_file_write(slot, &entry, ofs + done, chunk, step);
-                    if (put == 0) break;
-                    done += put;
-                }
-                psx_note_progress();
-                rslt = MC_ERR_NONE;
-            }
-        }
-    }
+    last_rslt = transfer_file(c, pc, 1);
     has_pending = 1;
     last_cmd = MC_FUNC_WRITE_FILE;
-    last_rslt = rslt;
     c->r[2] = 1u;
 }
 

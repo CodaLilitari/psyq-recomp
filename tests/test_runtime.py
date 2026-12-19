@@ -8904,6 +8904,38 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x60), 0)           # format ok
         self.assertEqual(word(0x64), 5)           # read after format -> FileNotExist
 
+    def test_libmcrd_rejects_incomplete_transfers_before_modifying_data(self):
+        """A request past the last byte must fail at Sync without a partial write or read."""
+        a = Asm(BASE)
+        overrides = {"create": "harness_mcrd_create_file", "read": "harness_mcrd_read_file",
+                     "write": "harness_mcrd_write_file", "sync": "harness_mcrd_sync"}
+        for name in overrides:
+            a.label(name); a.jr(RA); a.nop()
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        a.li(S0, DATA)
+        a.li(T0, 0x41); a.sw(T0, 0, S0)
+        a.li(A0, 0); a.move(A1, S0); a.li(A2, 1); a.jal("create"); a.nop()
+        a.sw(V0, 4, S0)
+        for offset in range(0x100, 0x160, 4):
+            a.li(T0, 0x11111111 if offset < 0x120 else 0x22222222)
+            a.sw(T0, offset, S0)
+        cases = [("write", 8160, 32, 0x100), ("write", 8176, 32, 0x120), ("write", 8192, 32, 0x120),
+                 ("read", 8176, 32, 0x140), ("read", 8192, 32, 0x140), ("read", 8160, 32, 0x160),
+                 ("read", 8192, 0, 0x140)]
+        for index, (op, pos, size, buf) in enumerate(cases):
+            a.li(A0, 0); a.move(A1, S0); a.addiu(A2, S0, buf); a.li(A3, pos)
+            a.li(T0, size); a.sw(T0, 16, SP); a.jal(op); a.nop()
+            a.li(A0, 0); a.li(A1, 0); a.addiu(A2, S0, 8 + index * 4); a.jal("sync"); a.nop()
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(a, "main", "card-range", overrides=overrides,
+                                        env={"HARNESS_CARD": str(self.tmp / "card-range.mcd")})
+        self.assertEqual(stop, 5, self.last_stderr)
+        self.assertEqual([int.from_bytes(ram[o:o+4], "little") for o in range(4, 36, 4)],
+                         [0, 0, 2, 2, 2, 2, 0, 0])
+        self.assertEqual(ram[0x140:0x160], bytes([0x22]) * 32)
+        self.assertEqual(ram[0x160:0x180], bytes([0x11]) * 32)
+
     def test_direct_libgpu_runs_with_gpu_disabled(self):
         """Direct libgpu renders ClearImage, LoadImage, MoveImage, ClearOTagR+DrawOTag, StoreImage with gpu disabled."""
         a = Asm(BASE)
