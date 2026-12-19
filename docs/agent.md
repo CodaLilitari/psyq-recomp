@@ -9,7 +9,7 @@ The [SDL player](../runtime/play.c) has two protocols for deterministic offline 
 
 ## Use from an MCP client
 
-In the unpacked OpenEhrgeiz or OpenTerasKasi release folder, print the installation-specific stdio entry.
+For OpenEhrgeiz and OpenTerasKasi, complete [one-time Windows setup](../README.md#play-on-windows) with your original disc. Once the launcher shows **Ready to play**, close it before starting a separate MCP session. In the unpacked release folder, print the installation-specific stdio entry.
 
 ~~~powershell
 .\app\python\python.exe -I -B -X utf8 .\app\psxmcp.py --print-config
@@ -70,4 +70,4 @@ Successful replies have integer `frame`, `cycles` and `buttons` fields. An `erro
 
 Step counts are decimal integers from 1 through 7,200. Button masks are decimal integers from 0 through 65,535, with set bits denoting presses in [PSX_PAD order](../runtime/devices.h). For example, Up plus Cross is `16400`. The mask supplied at paused frame F is applied before that frame's game input poll and held through F + count − 1. Pausing and inspecting the result consumes no guest time.
 
-[Front-end tests](../tests/test_frontends.py) compare scripted and stepped input, CPU frames, malformed commands, guest logging and shutdown. The [OpenMKGold agent workflow](https://github.com/CodaLilitari/OpenMKGold/blob/548f171bd0fad78d36c53b8451c3b70ea8171d72/docs/agent.md) informed the choice of an isolated, frame-stepped process. MCP framing, installed game paths, presets and updates stay in the game project.
+[Front-end tests](../tests/test_frontends.py) compare scripted and stepped input, CPU frames, malformed commands, guest logging and shutdown. The [OpenMKGold agent workflow](https://github.com/CodaLilitari/OpenMKGold/blob/548f171bd0fad78d36c53b8451c3b70ea8171d72/docs/agent.md) informed the choice of an isolated, frame-stepped process. OpenMKSF supplies its own MCP adapter, installed game paths, presets and updates.

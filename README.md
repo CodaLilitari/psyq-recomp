@@ -2,17 +2,22 @@
 
 A clean-room toolkit for native PC ports of PlayStation games built with Sony's PSY-Q libraries. The plan: translate the game's own MIPS R3000A code into C ahead of time, and stop the PlayStation at the library boundary. Calls into libgpu, libgte, libcd, libspu, libpad, libetc and the rest land in native code. Models of the console's chips exist only as the baseline those replacements are checked against, and are switched off as each family is replaced. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp) and works the same way.
 
-**Developer Preview 3 · 19 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.3) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.2)
+**Developer Preview 3 · v0.1.0-preview.3 · 19 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.3) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.2)
 
-The toolkit includes disc and control-flow analysis, a MIPS recompiler with overlay support, a C11 runtime and two front ends. Use the headless runner for scripted comparisons or the SDL3 player for interactive runs. The [architecture guide](docs/architecture.md) covers the native PSY-Q replacements and reference device models.
+## Play on Windows
 
-Both OpenMKSF editions can run through movies, title and gameplay with `--disable-device sio0,cdrom,gpu,mdec,spu,dma`. Only the interrupt controller and timers remain enabled. The SDL3 GPU renderer supports Vulkan and Direct3D 12, internal scaling from 1× to 8×, expanded widescreen, texture replacement and mouse aiming.
+### OpenEhrgeiz and OpenTerasKasi
 
-[Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
+The [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/tag/v0.3.0) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/releases/tag/v0.3.0) v0.3.0 releases bundle toolkit Preview 2. Each Windows x64 ZIP includes its own graphical launcher, compiler, Python and SDL3. No separate toolkit download is needed.
 
-**First project** · [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) ([screenshots](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/screenshots/README.md)), a native PC port of *Mortal Kombat: Special Forces* supporting both the June 2000 US retail release (`SLUS-00824`) and Midway's May 11, 1999 prototype (playable Jax & Sonya). It uses this toolkit as a submodule.
+| [OpenEhrgeiz · Windows ZIP](https://github.com/CodaLilitari/OpenEhrgeiz/releases/download/v0.3.0/OpenEhrgeiz-US-win64.zip) | [OpenTerasKasi · Windows ZIP](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.0/OpenTerasKasi-US-win64.zip) |
+| --- | --- |
+| [![OpenEhrgeiz one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenEhrgeiz/v0.3.0/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) | [![OpenTerasKasi one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenTerasKasi/v0.3.0/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) |
+| [US SLUS-00809 · CUE or raw BIN with XA music](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/docs/screenshots) | [US SLUS-00562 · CUE with all 17 tracks](https://github.com/CodaLilitari/OpenTerasKasi/tree/main/docs/screenshots) |
 
-## Play OpenMKSF on Windows
+Extract the entire ZIP, open the game’s EXE and select your original US disc image. Choose **Set up and play** for the offline build. Later, open the same EXE and choose **Play**. The **Controls** page lists keyboard and SDL3 gamepad mappings. Update checks and [MCP control](docs/agent.md) are optional.
+
+### OpenMKSF
 
 [OpenMKSF Preview 2](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.2) includes a one-time graphical setup for each disc. Players can use these Windows x64 ZIPs without installing the toolkit, Python or a compiler separately.
 
@@ -22,6 +27,16 @@ Both OpenMKSF editions can run through movies, title and gameplay with `--disabl
 | [Download retail](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.2/OpenMKSF-US-win64.zip) · `OpenMKSF-US.exe` | [Download prototype](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.2/OpenMKSF-Prototype-win64.zip) · `OpenMKSF-Prototype.exe` |
 
 Extract the whole ZIP and double-click the EXE beside `app`. Browse for your own matching BIN or single-track CUE with its BIN, then click **Set up and play**. The launcher verifies and builds locally. Open the same EXE to play next time. Both editions keep their own disc copy and save. [Illustrated setup and controls](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.2/docs/windows-launcher.md) · [ZIP checksums](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.2/SHA256SUMS.txt)
+
+## Toolkit overview
+
+The toolkit includes disc and control-flow analysis, a MIPS recompiler with overlay support, a C11 runtime and two front ends. Use the headless runner for scripted comparisons or the SDL3 player for interactive runs. The [architecture guide](docs/architecture.md) covers the native PSY-Q replacements and reference device models.
+
+Both OpenMKSF editions can run through movies, title and gameplay with `--disable-device sio0,cdrom,gpu,mdec,spu,dma`. Only the interrupt controller and timers remain enabled. The SDL3 GPU renderer supports Vulkan and Direct3D 12, internal scaling from 1× to 8×, expanded widescreen, texture replacement and mouse aiming.
+
+[Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
+
+**First project** · [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) ([screenshots](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/screenshots/README.md)), a native PC port of *Mortal Kombat: Special Forces* supporting both the June 2000 US retail release (`SLUS-00824`) and Midway's May 11, 1999 prototype (playable Jax & Sonya). It uses this toolkit as a submodule.
 
 ## Screenshots
 
@@ -118,7 +133,7 @@ Netplay peers must use the same widescreen projection. The handshake checks it b
 
 ## Offline sessions and Windows packaging
 
-[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/blob/v0.3.0/docs/windows-launcher.md) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/v0.3.0/docs/windows-launcher.md) use the [shared packager](tools/psxpackage.py). Each project selects its own native source files, reference inputs, setup logic and GUI. Create the ZIP without mounting a game disc. The owner's first run verifies the disc and builds the game locally. [Update checks](tools/psxupdate.py) are optional and installation is a separate decision.
+[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) use the [shared packager](tools/psxpackage.py). Each project selects its own native source files, reference inputs, setup logic and GUI. Create the ZIP without mounting a game disc. The owner's first run verifies the disc and builds the game locally. [Update checks](tools/psxupdate.py) are optional and installation is a separate decision.
 
 For those two games, the [MCP adapter](tools/psxmcp.py) uses `--agent` after setup. The [protocol and tests](docs/agent.md) describe how to start a separate player, advance either controller and inspect a rendered frame from a local stdio client.
 
