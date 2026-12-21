@@ -8,7 +8,8 @@ The generated code works on a `psx_cpu` (runtime/psx.h). Per instruction:
 - `jal` sets ra, runs the delay slot and calls the target's C function; a call
   that leaves the image, `jalr` and `jr` to a register go through `psx_call`,
   which finds the function at run time (overlays, callbacks, BIOS vectors);
-- `jr ra` returns; `jr` through a switch table becomes a C `switch`;
+- `jr ra` returns, and so does a `jr` to a register that holds the function's own return address;
+  `jr` through a switch table becomes a C `switch`;
 - a load whose next instruction reads the loaded register (the R3000A's load
   delay slot) is emitted so that instruction sees the old value;
 - r0 is never written; `add`, `addi` and `sub` check for overflow;
@@ -317,10 +318,14 @@ class FunctionEmitter:
                 out.append(f"default: psx_bad_jump(c, {imm32(pc)}, t);")
                 out.append("} }")
             else:
-                out.append(f"psx_call(c, t, {imm32(pc)}); return; }}")
                 known = _constant(self.image, pc, insn.rs)
                 if known not in (0xA0, 0xB0, 0xC0):     # BIOS stubs jump to a vector: nothing to report
-                    self.notes.append(f"{pc:#010x}: {insn.text()} without a table: indirect tail call")
+                    if insn.rs != isa.RA:
+                        # Hand-written code can keep ra in another register and return through that.
+                        self.needs_entry_ra = True
+                        out.append("if (t == entry_ra) return;")
+                    self.notes.append(f"{pc:#010x}: {insn.text()} without a table: indirect tail call, or a return")
+                out.append(f"psx_call(c, t, {imm32(pc)}); return; }}")
             return out
         raise ValueError(f"{pc:#010x}: not a control transfer")
 

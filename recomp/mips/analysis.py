@@ -309,25 +309,36 @@ def prologue_roots(image: Image) -> set[int]:
     return roots
 
 
-def pointer_roots(image: Image, code: set[int], skip: set[int] | None = None) -> set[int]:
-    """Code addresses kept in data words (callbacks, handler tables) that look like function starts:
-    a prologue, or the word right after a `jr ra` and its delay slot. `skip`: data words already
-    explained, such as switch tables."""
+def starts_like_function(image: Image, address: int) -> bool:
+    """A prologue, or an instruction right after a `jr ra` and its delay slot."""
+    if image.insn(address) is None:
+        return False
+    word = image.word(address)
+    prologue = (word >> 16) == 0x27BD and bool(word & 0x8000)
+    return prologue or (image.contains(address - 8) and image.word(address - 8) == JR_RA)
+
+
+def pointer_roots(image: Image, code: set[int], skip: set[int] | None = None,
+                  target: Image | None = None, target_code: set[int] | None = None) -> set[int]:
+    """Code addresses kept in data words (callbacks, handler tables) that look like function starts. `skip`:
+    data words already explained, such as switch tables. `target`, `target_code`: the image the addresses
+    point into and its known code, when that is not `image` itself."""
+    target = target or image
+    target_code = code if target_code is None else target_code
     roots = set()
     for i, word in enumerate(image.words):
         address = image.base + 4 * i
-        if address in code or (skip and address in skip) or not image.contains(word) or word in code:
+        if address in code or (skip and address in skip) or not target.contains(word) or word in target_code:
             continue
-        target = image.word(word)
-        after_return = image.contains(word - 8) and image.word(word - 8) == JR_RA
-        if ((target >> 16) == 0x27BD and target & 0x8000) or (after_return and image.insn(word) is not None):
+        if starts_like_function(target, word):
             roots.add(word)
     return roots
 
 
-def address_roots(image: Image, code: set[int], known: set[int]) -> set[int]:
+def address_roots(image: Image, code: set[int], known: set[int], target: Image | None = None) -> set[int]:
     """Function addresses built in code with `lui` + `addiu`/`ori` (a callback being installed), where the
-    target starts like a function: a prologue, or right after a `jr ra` and its delay slot."""
+    address starts like a function in `target` (default: `image` itself) and is not `known`."""
+    target = target or image
     roots = set()
     for pc in sorted(code):
         insn = image.insn(pc)
@@ -339,13 +350,9 @@ def address_roots(image: Image, code: set[int], known: set[int]) -> set[int]:
                 break
             if follow.op in ("addiu", "ori") and follow.rs == insn.rt:
                 low = follow.imm if follow.op == "addiu" else follow.uimm
-                target = ((insn.uimm << 16) + low) & 0xFFFFFFFF
-                if target not in known and image.contains(target) and image.insn(target) is not None:
-                    word = image.word(target)
-                    prologue = (word >> 16) == 0x27BD and word & 0x8000
-                    after_return = image.contains(target - 8) and image.word(target - 8) == JR_RA
-                    if prologue or after_return:
-                        roots.add(target)
+                address = ((insn.uimm << 16) + low) & 0xFFFFFFFF
+                if address not in known and starts_like_function(target, address):
+                    roots.add(address)
                 break
             if insn.rt in follow.writes:
                 break
@@ -547,3 +554,13 @@ def analyse(image: Image, extra_roots: set[int] | None = None, use_pointers: boo
     entry_set = set(entries)
     built = {entry: _walk_function(image, entry, entry_set, extra_switches) for entry in entries}
     return Program(image, entries, built, code, stubs, jal_counts, external, from_pointers, tables)
+
+
+def roots_into(program: Program, other: Program) -> set[int]:
+    """Functions of `other`, loaded beside `program`, that `program` uses and `other`'s own analysis did not
+    find: the ones it calls, and the ones whose address it builds in code or keeps in data. An overlay is
+    often the only user of a function in the main program."""
+    known = set(other.functions)
+    called = {t for f in program.functions.values() for t in f.external_calls if other.image.contains(t)}
+    return ((called - known) | address_roots(program.image, program.code, known, other.image)
+            | pointer_roots(program.image, program.code, None, other.image, other.code))

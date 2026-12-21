@@ -329,6 +329,21 @@ class Emitted(unittest.TestCase):
         self.assertNotIn(a.labels["unreachable"], prog.functions[BASE].body)
         self.compare(a, ["entry", "leaf", "via_ra", "return_ra"], name="jalr_zero")
 
+    def test_return_through_another_register(self):
+        """Hand-written code that keeps ra in a register across its calls and returns through that one."""
+        a = Asm(BASE)
+        a.label("entry")
+        a.move(S7, RA); a.li(V0, 1); a.jal("keeps"); a.li(T0, 3)
+        a.move(RA, S7); a.jr(RA); a.addiu(V1, V0, 1)     # still runs after the call
+        a.label("keeps")
+        a.move(S2, RA); a.la(S1, "leaf")
+        a.label("again"); a.jalr(S1); a.addiu(T0, T0, -1)
+        a.bgtz(T0, "again"); a.nop()
+        a.jr(S2); a.addiu(V0, V0, 1)
+        a.label("tail"); a.la(T9, "leaf"); a.jr(T9); a.nop()     # the same instruction, a real tail call
+        a.label("leaf"); a.jr(RA); a.addiu(V0, V0, 7)
+        self.compare(a, ["entry", "keeps", "tail", "leaf"], name="return_register")
+
     def test_overflow_traps(self):
         a = Asm(BASE)
         a.label("ovf"); a.addiu(T1, ZERO, 1); a.add(T0, S7, S7); a.addiu(T1, ZERO, 2); a.jr(RA); a.nop()
