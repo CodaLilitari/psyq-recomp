@@ -1,0 +1,2 @@
+# Text files are LF everywhere, on Windows checkouts too: whole-file line-ending changes hide real ones.
+* text=auto eol=lf
