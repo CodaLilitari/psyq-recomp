@@ -9,7 +9,7 @@ The [SDL player](../runtime/play.c) has two protocols for deterministic offline 
 
 ## Use from an MCP client
 
-For OpenEhrgeiz and OpenTerasKasi, complete the one-time setup of the [Windows](../README.md#play-on-windows) or [Linux package](packaging.md) with your original disc. Once the launcher shows **Ready to play**, close it before starting a separate MCP session. In the unpacked release folder, print the installation-specific stdio entry.
+For OpenEhrgeiz and OpenTerasKasi, complete the one-time setup of the [Windows](../README.md#play-on-windows-or-linux) or [Linux package](packaging.md) with your original disc. Once the launcher shows **Ready to play**, close it before starting a separate MCP session. In the unpacked release folder, print the installation-specific stdio entry.
 
 ~~~powershell
 .\app\python\python.exe -I -B -X utf8 .\app\psxmcp.py --print-config

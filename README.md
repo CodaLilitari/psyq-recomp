@@ -4,18 +4,20 @@ A clean-room toolkit for native PC ports of PlayStation games built with Sony's 
 
 **Developer Preview 4 · v0.1.0-preview.4 · 22 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.4) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.3)
 
-## Play on Windows
+## Play on Windows or Linux
 
 ### OpenEhrgeiz and OpenTerasKasi
 
-The [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/tag/v0.3.0) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/releases/tag/v0.3.0) v0.3.0 releases bundle toolkit Preview 2, from before [translated library code was taken out](docs/handoff.md#library-code-taken-out). Each Windows x64 ZIP includes its own graphical launcher, compiler, Python and SDL3. No separate toolkit download is needed.
+[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/tag/v0.3.1) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/releases/tag/v0.3.1) v0.3.1 run on Windows 10 and 11 and on Linux, both x64. Each package includes its own graphical launcher, compiler, Python and SDL3. No separate toolkit download is needed.
 
-| [OpenEhrgeiz · Windows ZIP](https://github.com/CodaLilitari/OpenEhrgeiz/releases/download/v0.3.0/OpenEhrgeiz-US-win64.zip) | [OpenTerasKasi · Windows ZIP](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.0/OpenTerasKasi-US-win64.zip) |
+| OpenEhrgeiz | OpenTerasKasi |
 | --- | --- |
-| [![OpenEhrgeiz one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenEhrgeiz/v0.3.0/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) | [![OpenTerasKasi one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenTerasKasi/v0.3.0/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) |
-| [US SLUS-00809 · CUE or raw BIN with XA music](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/docs/screenshots) | [US SLUS-00562 · CUE with all 17 tracks](https://github.com/CodaLilitari/OpenTerasKasi/tree/main/docs/screenshots) |
+| [Windows ZIP](https://github.com/CodaLilitari/OpenEhrgeiz/releases/download/v0.3.1/OpenEhrgeiz-US-win64.zip) · [Linux tar.gz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/download/v0.3.1/OpenEhrgeiz-US-linux-x64.tar.gz) | [Windows ZIP](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.1/OpenTerasKasi-US-win64.zip) · [Linux tar.gz](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.1/OpenTerasKasi-US-linux-x64.tar.gz) |
+| [![OpenEhrgeiz one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenEhrgeiz/v0.3.1/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/docs/screenshots) | [![OpenTerasKasi one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenTerasKasi/v0.3.1/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenTerasKasi/tree/main/docs/screenshots) |
+| US SLUS-00809 · CUE or raw BIN with XA music | US SLUS-00562 · CUE with all 17 tracks |
+| Guides: [Windows](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) · [Linux](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/linux-launcher.md) | Guides: [Windows](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) · [Linux](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/linux-launcher.md) |
 
-Extract the entire ZIP, open the game’s EXE and select your original US disc image. Choose **Set up and play** for the offline build. Later, open the same EXE and choose **Play**. The **Controls** page lists keyboard and SDL3 gamepad mappings. Update checks and [MCP control](docs/agent.md) are optional.
+Extract the entire package, open the game’s launcher and select your original US disc image. Choose **Set up and play** for the offline build. Later, open the same file and choose **Play**. The **Controls** page lists keyboard and SDL3 gamepad mappings. Update checks and [MCP control](docs/agent.md) are optional.
 
 ### OpenMKSF
 
