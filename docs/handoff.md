@@ -2,7 +2,7 @@
 
 ## Pick up here (22 December 2026)
 
-**The cancelled *Urban Assault* prototypes run**, from the 7 May 1999 build on, on the baseline. They needed two things here, both with tests: switch tables an overlay keeps in the main program, and a BIOS `WaitEvent` that waits ([architecture](architecture.md#4-what-exists)). Their addresses, probes and findings are in a repository of their own.
+**The cancelled *Urban Assault* prototypes run** on the baseline: eleven of thirteen builds get into the game, and the others stop for reasons of their own. They needed four things here, all with tests: switch tables an overlay keeps in the main program, a function that follows a call which never returns, calls into what a smaller overlay left of a larger one, and a BIOS `WaitEvent` that waits ([architecture](architecture.md#4-what-exists)). The builds, their addresses and the findings are in [OpenUrbanAssaultPSX](https://github.com/CodaLilitari/OpenUrbanAssaultPSX). Its [build script](https://github.com/CodaLilitari/OpenUrbanAssaultPSX/blob/main/tools/build.py) takes a disc image, tells which build it is and does the rest. Only one of the thirteen needs a config.
 
 Red reviewed everything added since 15 December. The toolkit is now free of translated library code, and each replacement has been compared with the function it stands in for. The same evening OpenEhrgeiz and OpenTerasKasi moved to this version, and playing them turned up [more faults here](#faults-the-two-games-found). The recompiler finds functions [it used to miss](#functions-the-recompiler-missed), and there are [new tools](#getting-to-any-part-of-a-game) for going through a game. No release has been cut from this state yet; Preview 3 is older.
 
