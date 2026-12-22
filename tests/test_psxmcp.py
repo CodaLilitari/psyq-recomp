@@ -127,6 +127,21 @@ class Protocol(unittest.TestCase):
     def state(self, name="state", **args):
         return json.loads(self.tool(name, args)[0]["text"])
 
+    def test_stop_waits_while_windows_still_holds_the_folder(self):
+        self.player()
+        self.state("start")
+        folder, cleanup, held = self.session.temp, self.session.temp.cleanup, [PermissionError(13, "in use")] * 2
+
+        def busy():
+            if held:
+                raise held.pop()
+            cleanup()
+
+        with patch.object(folder, "cleanup", busy), patch.object(mcp.time, "sleep") as wait:
+            self.assertEqual(self.state("stop"), {"running": False})
+        self.assertEqual(wait.call_args_list, [call(0.1), call(0.4)])
+        self.assertFalse(Path(folder.name).exists())
+
     def test_negotiation_and_tool_discovery(self):
         for requested, accepted in (("2024-11-05", "2024-11-05"), ("unknown", mcp.VERSIONS[0])):
             info = self.rpc("initialize", protocolVersion=requested)["result"]

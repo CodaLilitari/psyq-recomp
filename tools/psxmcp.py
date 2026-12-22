@@ -151,7 +151,15 @@ class Session:
             p.stdout.close()
             self.child = None
         if self.temp:
-            self.temp.cleanup()
+            # Windows can hold the folder for a moment after the player has left it.
+            for wait in (0.1, 0.4, 1.5, None):
+                try:
+                    self.temp.cleanup()
+                    break
+                except PermissionError:
+                    if wait is None:
+                        raise
+                    time.sleep(wait)
             self.temp = None
         self.state = {"running": False}
 
