@@ -78,6 +78,7 @@ void psx_guest_string(uint32_t address, char *out, size_t size);
 
 /* ---- wait detection ------------------------------------------------------------------------------ */
 extern unsigned psx_waits_allowed;   /* waits to log and run past before stopping */
+extern int psx_quiet_allowed;        /* a second with nothing new does not end the run: somebody is watching */
 extern uint64_t psx_poll_threshold;  /* identical register reads that make a wait */
 extern uint64_t psx_loop_budget;     /* backward branches before PSX_STOP_BUDGET; 0 = none */
 void psx_io_read_seen(uint32_t physical, uint32_t value, int size, uint32_t pc);

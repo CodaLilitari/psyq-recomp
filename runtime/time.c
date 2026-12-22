@@ -77,6 +77,7 @@ void psx_events_reset(void) {
 extern uint64_t psx_progress_generation(void);
 static uint64_t checked_generation;
 static unsigned quiet_checks;
+int psx_quiet_allowed;
 
 static void check(psx_cpu *c, uint32_t pc) {
     if (psx_loop_budget && c->cycles >= psx_loop_budget)
@@ -87,7 +88,7 @@ static void check(psx_cpu *c, uint32_t pc) {
         quiet_checks = 0;
         return;
     }
-    if (++quiet_checks >= 8) {
+    if (!psx_quiet_allowed && ++quiet_checks >= 8) {
         quiet_checks = 0;
         psx_stop(PSX_STOP_SPIN, pc, "about %u million cycles (%u frames) with nothing new: no new I/O access, BIOS "
                  "call, interrupt or COP0 change (last check in function %08x; a long computation, or a game "

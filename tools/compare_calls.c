@@ -174,6 +174,7 @@ int main(int argc, char **argv) {
     psx_register_functions(recomp_functions, recomp_function_count);
     psx_register_overlays(recomp_overlays, recomp_overlay_count);
     psx_poll_threshold = UINT64_MAX;
+    psx_quiet_allowed = 1;                           /* a script may wait as long as it likes */
     psx_memory_reset();
     FILE *exe = fopen(argv[1], "rb");
     uint32_t header[13];

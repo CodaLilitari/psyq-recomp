@@ -828,6 +828,7 @@ static int run_agent(int argc, char **argv, int json_mode) {
 }
 
 int main(int argc, char **argv) {
+    psx_quiet_allowed = 1;           /* a still picture is not a fault here: whoever plays decides */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--agent")) return run_agent(argc, argv, 0);
         if (!strcmp(argv[i], "--agent-stdio")) return run_agent(argc, argv, 1);

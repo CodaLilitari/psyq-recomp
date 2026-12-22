@@ -183,6 +183,15 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
         self.assertEqual(result.returncode, 6, result.stderr)
         self.assertIn("stop: budget used up", report.read_text())
 
+    def test_only_the_headless_runner_stops_when_nothing_happens(self):
+        """A still picture can last. Bring-up wants to hear of it, a player wants to go on playing."""
+        result, report = self.launch(self.headless, "--frames", "200")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("with nothing new", report.read_text())
+        result, report = self.launch(self.play, "--frames", "200", "--unthrottled")
+        self.assertEqual(result.returncode, 6, result.stderr)
+        self.assertIn("200 frames", report.read_text())
+
     def test_escape_releases_capture_and_ignores_repeat(self):
         result, report = self.launch(self.play, "--frames", "3", "--mouse", keys="CER")
         self.assertEqual(result.returncode, 6, result.stderr)
