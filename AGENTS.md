@@ -25,7 +25,7 @@ This repository holds what every PSY-Q game can use: the recompiler, the runtime
 
 ## How a replacement is written
 
-The recompiled original, translated on the player's machine from the player's disc, is always there as the baseline. A replacement has to earn its place: it switches a device model off, or does something the original cannot (saves as files, a second player over the network, more pixels). A function that neither touches hardware nor needs to change stays recompiled.
+The recompiled original, translated on the player's machine from the player's disc, is always there as the baseline. A replacement has to earn its place: it switches a device model off, or does something the original cannot (saves as files, a second player over the network, more pixels). A function that neither touches hardware nor needs to change stays recompiled, until a port is ready to ship without any recompiled code.
 
 1. **Learn what the function does from outside.** Public documentation first (psx-spx), then the function itself, called with arguments and watched: what it answers, which callbacks it runs and in what order, what it writes to memory and registers. `tools/compare_calls.py --original` does this on the recompiled original.
 2. **Write that behaviour, not the library's code.** Do not translate the machine code, by hand or with a model, and do not write from a listing of it. Reading a function to name it is fine; the note says what it is for, what it takes and what it answers. A replacement has no copy of the original's stack frame, no saved registers, no cycles charged for instructions it does not run, no copy of its tables and no addresses of its variables. Its state lives in the runtime.

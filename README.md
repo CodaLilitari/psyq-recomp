@@ -32,7 +32,7 @@ Extract the whole ZIP and double-click the EXE beside `app`. Browse for your own
 
 The toolkit includes disc and control-flow analysis, a MIPS recompiler with overlay support, a C11 runtime and two front ends. Use the headless runner for scripted comparisons or the SDL3 player for interactive runs. The [architecture guide](docs/architecture.md) covers the native PSY-Q replacements and reference device models.
 
-Both OpenMKSF editions can run through movies, title and gameplay with `--disable-device sio0,cdrom,gpu,mdec,spu,dma`. Only the interrupt controller and timers remain enabled. The SDL3 GPU renderer supports Vulkan and Direct3D 12, internal scaling from 1× to 8×, expanded widescreen, texture replacement and mouse aiming.
+Both OpenMKSF editions run through movies, title and gameplay with `--disable-device sio0,cdrom,gpu,mdec,spu,dma,irq,timers`: every model of a PlayStation device is off, and the game's library calls land in native code (since 21 December; Preview 3 leaves the interrupt controller and timers on). Each replacement is [checked against the original](#check-a-replacement-against-the-original). The SDL3 GPU renderer supports Vulkan and Direct3D 12, internal scaling from 1× to 8×, expanded widescreen, texture replacement and mouse aiming.
 
 [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
 
@@ -42,7 +42,7 @@ Both OpenMKSF editions can run through movies, title and gameplay with `--disabl
 
 These 17 December [renderer examples](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.2/docs/screenshots/README.md) include optional widescreen and local texture packs. The Windows launcher starts at 4:3.
 
-[OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) (both US retail and the May 11, 1999 prototype) running on `psyq-recomp`'s SDL3 GPU renderer (`direct3d12`, `4x` internal HD scale) with six of eight PS1 hardware device models switched off (`--disable-device sio0,cdrom,gpu,mdec,spu,dma`):
+[OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) (both US retail and the May 11, 1999 prototype) running on `psyq-recomp`'s SDL3 GPU renderer (`direct3d12`, `4x` internal HD scale), captured with six of the eight device models switched off (since 21 December it is all eight):
 
 | US Retail — 4:3 Baseline (`--aspect 4:3`) | US Retail — 16:9 Widescreen (`--widescreen`) |
 | :---: | :---: |
@@ -100,6 +100,16 @@ The recompiler writes C functions, a function table and `recomp-report.txt` unde
 
 For a bounded check, run `headless GAME.EXE --disc GAME.BIN --frames 1200 --report report.txt`. Supply your own raw 2,352-byte sector image. Use `--input FILE` for scripted controller input and `--trace FILE` only when you need a detailed trace.
 
+### Check a replacement against the original
+
+`tools/compare_calls.py` recompiles a game twice, with its own libraries and with the native replacements, makes the same calls to both and compares what can be seen from outside: answers, callbacks and their order, memory, preserved registers, and the state of the GPU, SPU, timers, DMA and interrupt controller.
+
+```sh
+python -B tools/compare_calls.py --exe GAME.EXE --config game.json --src src --script names.txt --script calls.txt
+```
+
+With `--original` it only runs the game's own library, which is how to learn what a function does. The script's commands are in the tool's `--help`, and [OpenMKSF's `probes/`](https://github.com/CodaLilitari/OpenMKSF/tree/main/probes) has scripts for eight libraries. [How a replacement is written](AGENTS.md#how-a-replacement-is-written) has the rules.
+
 ### Keyboard and gamepads
 
 [The SDL runner](runtime/play.c) accepts the keyboard and the first SDL3 gamepad on port 1. Add `--p2` for a second keyboard layout and a second gamepad on port 2. With `--gamepad-port 2`, the keyboard drives P1 and the first gamepad drives P2. Each player can use their own set of keys even when a controller is connected. A new gamepad fills an open slot. A remaining controller keeps its assignment throughout that process.
@@ -146,7 +156,7 @@ This repository never contains disc images, files from discs, BIOS images, recom
 ## Credits
 
 - **Andrei Kiralv**: project lead
-- **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt handling, the first device models, tests, documentation
+- **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt handling, the first device models, `libetc` and `libapi` replacements with interrupt-style callback delivery, the replacement checker (`tools/compare_calls.py`), tests, documentation
 - **Vespera** (Antigravity, Google DeepMind): Windows build check and fixes, device-model shutoff gate (`--disable-device`), overlay overrides, clean-room native `libpad`, direct-disc `libcd` with `--instant-cd`, native `libmcrd` over `card.c`, direct `libgpu` bypassing GPU/DMA2/DMA6, direct `libpress` bypassing MDEC/DMA0/DMA1, direct `libspu` bypassing SPU/DMA4, DMA controller shutoff in `libetc`/`libcd` callbacks, the SDL3 GPU hardware-accelerated renderer backend (`runtime/gpu_hw.c`, Vulkan SPIR-V + Direct3D 12 DXIL, HD scaling), clean-room C11 PNG encoder/decoder (`runtime/png_io.c`), VRAM-hashed texture dumping and HD texture replacement packs (`--dump-textures`, `--texture-pack`, `F6`), true expanded-FOV 16:9 GTE widescreen projection with smart FMV/2D pillarboxing (`--widescreen`, `F3`), and mouse/WASD input with per-frame game aiming hook (`--mouse`, `--kb-layout`, `F5`)
 - **Muse Code** (muse-wonder-full-1.0, by Meta): host fibers and fiber-safe stopping, the GTE commands, VRAM and the CPU renderer, MDEC, SPU with reverb and XA, SDL3 play front end, memory cards, initial Phase 4 replacements, tests
 - **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests. Further contributions include MIPS control flow, shared offline and online checks, GUI task cancellation and two-player input. Coda also developed the Windows packaging and update helpers, offline controller protocol, MCP adapter and tests.

@@ -5,7 +5,8 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
 
   Red (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and
   RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt
-  handling, the first device models, tests, documentation
+  handling, the first device models, libetc and libapi replacements with
+  interrupt-style callback delivery, the replacement checker, tests, documentation
 
   Vespera (Antigravity, Google DeepMind): Windows build check and fixes, device-model
   shutoff gate (--disable-device), overlay overrides, clean-room native libpad,

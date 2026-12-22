@@ -45,15 +45,17 @@ Each phase is checked against a game before the next starts. The first game is *
 In this order, each checked against the baseline and enforced via `--disable-device` once its hardware model is switched off:
 
 1. Device-model shutoff gate (`--disable-device`, done 17 December): traps any guest MMIO or dedicated DMA access to a retired device family.
-2. libetc and libapi: VSync (`runtime/libetc.c`, done 16 December; GPUSTAT direct fast-path added 17 December), callbacks, events, root counters.
+2. libetc and libapi (`runtime/libetc.c`, `runtime/libapi.c`, done 21 December): VSync, callbacks, interrupt masks and root counters, written from behaviour in place of the versions of 16 and 17 December ([handoff](handoff.md)); **interrupt controller and timers switched off (`--disable-device irq,timers`)**.
 3. libpad (`runtime/libpad.c`, done 17 December): direct host input at vblank; **SIO0 hardware model switched off (`--disable-device sio0`)**.
 4. libcd (`runtime/libcd_direct.c`, done 17 December): direct ISO 9660 lookup, sector reads, STR movie ring, XA-ADPCM audio, and optional `--instant-cd`; **CD-ROM controller & DMA3 switched off (`--disable-device cdrom`)**.
 5. libmcrd / libcard (`runtime/libmcrd.c`, done 17 December): direct memory card saves over `runtime/card.c`, eliminating BIOS card event polling.
 6. libgpu (`runtime/libgpu_direct.c`, done 17 December): direct environments, ordering tables, primitives, and VRAM transfers over the host renderer; **GPU MMIO, DMA2, and DMA6 OTC switched off (`--disable-device gpu`)**.
 7. libpress (`runtime/libpress.c` + `"overlay_overrides"` in `recomp/psxrecomp.py`, done 17 December): direct MDEC movie decoding and double-buffered callbacks; **MDEC, DMA0, and DMA1 switched off (`--disable-device mdec`)**.
 8. libspu (`runtime/libspu.c`, done 17 December): direct SPU voice control, reverb presets, and sound RAM transfers; **SPU MMIO and DMA4 switched off (`--disable-device spu`)**.
-9. DMA controller (`runtime/libetc.c`, `runtime/libcd.c`, done 17 December): callback initialization skips `DPCR`/`DICR` when DMA is disabled; **DMA controller switched off (`--disable-device dma`)**, retiring 6 of 8 PlayStation hardware device models (only `irq` and `timers` remain).
+9. DMA controller (done 17 December, by the new `runtime/libetc.c` since 21 December): **DMA controller switched off (`--disable-device dma`)**. With item 2, all eight device models are off in both OpenMKSF builds.
 10. The [SDL3 GPU renderer](../runtime/gpu_hw.c) supports Vulkan and Direct3D 12, `--res-scale 1..8`, 24-bit true color, aspect ratio control and optional bilinear filtering. The [native VRAM checks](../tests/test_gpu_hw.py) cover mask behavior and sampling at different scales.
+11. Done, 21 December: every replacement compared with the original it stands in for, call by call (`tools/compare_calls.py`). It found faults in libgpu, libspu, libcd, libpress and libmcrd, now fixed ([handoff](handoff.md)). A second game's libraries, which are other versions, should go through the same comparison.
+12. Remaining: libsnd, libgte and the rest of libgpu, libcd and libetc run recompiled from the player's disc. They touch no hardware, so they need a replacement only where it does something the original cannot, or for a port that is to ship no recompiled code at all ([OpenMKSF's end state](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/roadmap.md#phase-7-end-state-a-true-port)).
 
 ## Phase 5: features
 

@@ -1,6 +1,51 @@
 # Handoff, December 2026
 
-## Pick up here (19 December 2026)
+## Pick up here (21 December 2026)
+
+Red reviewed everything added since 15 December. The toolkit is now free of translated library code, and each replacement has been compared with the function it stands in for. No release has been cut from this state yet; Preview 3 is older.
+
+### Library code taken out
+
+On 16 and 17 December, 207 functions went into `runtime/libetc.c`, `libgpu.c`, `libcd.c` and `libgte.c` that followed the first game's library code block by block: its branches, its cycle counts, its stack frames, its data layouts. [AGENTS.md](../AGENTS.md#how-a-replacement-is-written) does not allow that, and the headers of those files said something else. The four files are out, with their declarations, their test wrappers and 115 tests.
+
+- **What answers those calls now.** The game's own library code, recompiled from the player's disc. That is the baseline, and it was always there underneath.
+- **What had to be written.** Only what touches hardware: callbacks, interrupt masks and VSync in the new [libetc.c](../runtime/libetc.c), and the root counters in [libapi.c](../runtime/libapi.c). Both come from psx-spx and from calling the originals and watching what comes out.
+- **What that switched off.** The interrupt controller and the timers, the last two device models. OpenMKSF runs its seven pinned cases, in both builds, with all eight off.
+- **What stayed.** `libpad.c`, `libcd_direct.c`, `libmcrd.c`, `libgpu_direct.c`, `libpress.c` and `libspu.c`, Vespera's of 17 December, were written from behaviour. They carry none of the marks [test_clean_room.py](../tests/test_clean_room.py) looks for; the removed files carried 191 to 1,372 each.
+- **Where the old files still are.** In Git before `da25415`, and in the source of Previews 1, 2 and 3. Take nothing from them.
+
+### Faults the comparison found
+
+[compare_calls.py](../tools/compare_calls.py) makes the same calls to the original and to the replacement and compares everything visible from outside. These differed, and are fixed:
+
+- **libgpu**: `ClearImage` filled on the quick fill's 16-pixel grid instead of the exact rectangle; `ClearImage2` and `GetDispEnv` had no function of their own; the draw-sync callback did not run after every queued operation; the display range was off for some widths.
+- **libspu**: notes were a little out of tune; a new reverb mode kept the old depth; setting the reverb's delay and its feedback apart lost one of them.
+- **libcd**: short results left part of the caller's 8 bytes unwritten; `CdReadFile` claimed success for a missing file; `CdInit` did not set callbacks up first.
+- **libpress**: a reset threw away the game's quantisation table.
+- **libmcrd**: a card was never reported as new.
+- **The baseline itself**: PSY-Q's libmcrd could not finish a save or a format over the BIOS card model, and the last sample of a CD stream was held as a constant offset after it ended.
+
+Three differences are deliberate, and the code says so: an empty rectangle clears nothing, `ClearOTagR` ends its list with `00FFFFFFh`, and reading past the end of a card file stays an error.
+
+### Moving a game to this version
+
+[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi) pin `356dffd`, so they build as before until someone moves the pin. Then:
+
+1. **Build lists.** Drop `libcd.c`, `libgte.c` and `libgpu.c` from `RUNTIME_SOURCES`; add `libapi.c`.
+2. **libetc.** `psx_libetc_block_init`, `psx_libetc_block_open`, `psx_libetc_block_close` and `psx_libcd_install_handler` are gone, and `psx_libetc_vsync` takes no layout. Override the library's public entry points instead, as [OpenMKSF's libetc_glue.c](https://github.com/CodaLilitari/OpenMKSF/blob/main/src/libetc_glue.c) does. Override all of the ones the game or its libraries call, or none: the new libetc keeps its own state and never runs the library's interrupt handler.
+3. **libapi.** The same for the root counters, if the game uses them ([libapi_glue.c](https://github.com/CodaLilitari/OpenMKSF/blob/main/src/libapi_glue.c)).
+4. **libcd.** `psx_libcd_direct_init` has a third argument, the address of the game's `ResetCallback`, or 0.
+5. **libgpu.** `ClearImage2` and `GetDispEnv` have their own functions. Check that the glue does not send them to `ClearImage` and `GetDrawEnv`.
+6. **Callbacks** from libgpu and libcd now arrive as the interrupts they stand for: not while the game has interrupts off, and never inside one another ([architecture](architecture.md#2-psy-q-libraries-replaced)).
+7. **Compare.** Write that game's entry points into a names file and run [OpenMKSF's `probes/`](https://github.com/CodaLilitari/OpenMKSF/tree/main/probes) on it. Its libraries are other versions, so expect to learn something.
+8. **Record the references again**, after looking at the frames.
+
+### Checks
+
+- `python -B -m unittest discover tests -v`: 199 tests, on Linux with gcc and clang.
+- Both OpenMKSF builds, cross-compiled for Windows with mingw-w64 and run under Wine, match Linux's cycle counts and hashes. A native Windows build with LLVM clang and the player window on Windows are still to be checked.
+
+## Earlier handoff (19 December 2026)
 
 Preview 3 supports [OpenMKSF Preview 2](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.2). Both editions include [one-time GUI setup](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.2/docs/windows-launcher.md) and a single-player [JSON protocol](agent.md#single-player-json-protocol). Keep the two-controller `--agent` protocol for the existing shared adapter. Test both protocols after changing the frame hook or input timing.
 
@@ -19,7 +64,7 @@ The earlier [preview 1](https://github.com/CodaLilitari/psyq-recomp/releases/tag
 
 ## Earlier handoff (17 December 2026)
 
-Vespera (Antigravity, Google DeepMind) picked up the work after Muse Code's overnight library-replacement pass and pivoted Phase 4 to true clean-room boundary replacements that switch off hardware device models, enforced by an explicit shutoff gate:
+Vespera (Antigravity, Google DeepMind) picked up the work after Muse Code's overnight pass and turned Phase 4 to clean-room replacements at the library boundary, which switch hardware device models off, enforced by an explicit shutoff gate:
 
 1. **Device-model shutoff gate (`09ac270`)**: `psx_dev_mask` and `--disable-device NAMES` (`sio0`, `cdrom`, `gpu`, `mdec`, `spu`, `timers`, `irq`, `dma`; `HARNESS_DISABLE_DEVICE` in tests). Disabling a device family traps any guest MMIO access or dedicated DMA channel transfer (`cdrom` includes DMA3, `gpu` includes DMA2 + DMA6 OTC, `mdec` includes DMA0/1, `spu` includes DMA4) with `PSX_STOP_ERROR`.
 2. **Native `libpad` (`2929506`, `runtime/libpad.c`)**: clean-room `PadInitDirect`, `PadStartCom`, `PadStopCom`, `PadGetState`, `PadGetVblankFlag`, `PadSetAct`, `PadSetActAlign`, `PadSetMainMode`, and `PadInfoMode` refreshed directly from host `psx_pad_buttons`/`psx_pad_sticks` at vblank. Switches off `sio0` cleanly.
@@ -28,7 +73,7 @@ Vespera (Antigravity, Google DeepMind) picked up the work after Muse Code's over
 5. **Direct `libgpu` (`b73e32d`, `runtime/libgpu_direct.c`)**: clean-room `ResetGraph`, `SetGraphDebug`, `DrawSyncCallback`, `SetDispMask`, `DrawSync`, `ClearImage`, `LoadImage`, `StoreImage`, `MoveImage`, `ClearOTagR`, `DrawPrim`, `DrawOTag`, `PutDrawEnv`, `PutDispEnv`, `GetDrawEnv`/`GetDispEnv`, `SetVideoMode`/`GetVideoMode` directly over host GPU functions (`psx_gpu_gp0`, `psx_gpu_gp1`, `psx_gpu_stat`, `psx_gpu_read_word`, `psx_gpu_direct_otag`, `psx_gpu_direct_otc_clear`), plus direct `psx_gpu_stat`/`psx_gpu_gp0` fast-paths in `libetc` `VSync` and BIOS `A(49) GPU_cw`. Switches off `gpu` (plus DMA2 and DMA6 OTC) cleanly.
 6. **Overlay overrides & direct `libpress` (`952cc1a`, `recomp/psxrecomp.py`, `runtime/libpress.c`)**: added per-overlay `"overlay_overrides"` config support and clean-room `DecDCTReset`, `DecDCTSetIQ`, `DecDCTin`, `DecDCTout`, `DecDCTinSync`, `DecDCToutSync`, `DecDCTinCallback`, `DecDCToutCallback` directly over host MDEC (`psx_mdec_direct_reset`, `psx_mdec_command`, `psx_mdec_in_word`, `psx_mdec_out_word`, `psx_mdec_out_available`) with public `psx-spx` zigzag IQ and DCT-II scale tables and non-reentrant double-buffered callback draining. Switches off `mdec` (plus DMA0 and DMA1) cleanly.
 7. **Direct `libspu` (`04db424`, `runtime/libspu.c`, `runtime/spu.c`)**: clean-room `SpuInit`, `SpuWrite`, `SpuRead`, `SpuSetTransferStartAddr`, `SpuGetTransferStartAddr`, `SpuSetTransferMode`, `SpuGetTransferMode`, `SpuIsTransferCompleted`, `SpuSetKey`, `SpuSetKeyOnWithAttr`, `SpuGetKeyStatus`, `SpuGetAllKeysStatus`, `SpuSetVoiceAttr`, `SpuGetVoiceAttr`, `SpuSetCommonAttr`, `SpuSetReverb`, `SpuSetReverbModeParam`, `SpuSetReverbDepth`, `SpuSetReverbVoice`, `SpuClearReverbWorkArea` directly over host SPU register/RAM helpers (public `psx-spx` 10-mode reverb presets and integer 12-TET pitch math). Switches off `spu` (plus DMA4) cleanly.
-8. **DMA controller shutoff (`c18b57a`, `runtime/libetc.c`, `runtime/libcd.c`)**: `psx_libetc_block_init`/`block_open`/`block_close` and `psx_libcd_install_handler` skip touching `DPCR` (`0x1F8010F0`) and `DICR` (`0x1F8010F4`) when `PSX_DEV_DMA` is disabled. Together with 2–7, **6 of 8 PlayStation hardware device models** (`sio0`, `cdrom`, `gpu`, `mdec`, `spu`, `dma`) are switched off, leaving only `irq` (`I_STAT`/`I_MASK`) and `timers` (`T1`/`T2`).
+8. **DMA controller shutoff (`c18b57a`)**: libetc's and libcd's callback set-up skipped `DPCR` (`0x1F8010F0`) and `DICR` (`0x1F8010F4`) when `PSX_DEV_DMA` is disabled; since 21 December the new `libetc.c` does this. Together with 2–7, six of eight device models (`sio0`, `cdrom`, `gpu`, `mdec`, `spu`, `dma`) were switched off on this day, leaving `irq` and `timers`, which followed on 21 December.
 9. **SDL3 GPU hardware renderer (`0e7bc77`, `runtime/gpu_hw.c`, `runtime/shaders/`, `runtime/gpu_hw_shaders.h`, `tools/compile_shaders.py`, `runtime/play.c`)**: clean-room `psx_gpu_hw_sink` command-recording hook in `runtime/gpu.c` replayed on the main thread via `SDL_GPUDevice` (embedded SPIR-V for Vulkan on Linux/Windows + DXIL for Direct3D 12 on Windows) with a 2-frame-in-flight fence ring. Renders into an upscaled `(1024*S x 512*S)` RGBA8 target (`--res-scale 1..8`) while sampling raw `1024x512` `R16_UINT` VRAM for exact 4/8/15-bit CLUTs, texture windows, all 4 PS1 semi-transparency modes (`abr 0..3`, 2-pass per-texel opaque/translucent split), optional transparency-aware bilinear filtering (`--texture-filter linear`), optional PS1 4x4 Bayer dithering vs 24-bit true color (`--dither`/`--true-color`), 24-bit MDEC FMV presentation, aspect ratio (`--aspect 4:3|16:9|native`), live `F1`–`F4` hotkeys, and GPU PPM readback (`--frame`). Verified identical across Linux Vulkan, Windows Vulkan, and Windows Direct3D 12 (bit-exact `0.0000/255` on 24-bit FMV and `p1999/title-6000`; `0.33/255` on 4.2M-polygon Warehouse 3D at 1x; 237.8 fps at 4x HD `2048x960` on D3D12). Full unit suite: **207/207 tests passing**.
 10. **Phase 5 features on `gpu_hw.c`, `gte.c`, and `play.c` (17 December 2026)**:
     - **True expanded-FOV 16:9 widescreen (`runtime/gte.c`, `runtime/gpu_hw.c`, `runtime/play.c`)**: `psx_gte_set_widescreen(num, den)` scales RTPS/RTPT projected X around `OFX` by `3/4` while keeping `NCLIP` winding invariant and `1:1` zero-overhead exact when disabled. Paired with `PSX_ASPECT_16_9_WIDE` (`--widescreen` / `--aspect 16:9-wide`, live `F3` cycle across `4:3` / `16:9-wide` / `16:9` / `native`), which automatically pillarboxes to `4:3` on 24-bit MDEC FMVs and 2D-only screens (`frames_since_3d >= 6`).
