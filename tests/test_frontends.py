@@ -102,7 +102,8 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
             lib = sdl / "lib/x64"
             shutil.copyfile(lib / "SDL3.dll", cls.work / "SDL3.dll")
             flags = ["-I", sdl / "include", lib / "SDL3.lib"]
-        elif shutil.which("pkg-config") and not subprocess.run(["pkg-config", "--exists", "sdl3"]).returncode:
+        elif not WINDOWS and shutil.which("pkg-config") and \
+                not subprocess.run(["pkg-config", "--exists", "sdl3"]).returncode:
             flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "--libs", "sdl3"], text=True))
         else:
             return
