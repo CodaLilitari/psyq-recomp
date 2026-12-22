@@ -701,10 +701,12 @@ void psx_libcd_direct_read_file(psx_cpu *c, uint32_t pc) {
     c->r[2] = to_read;
 }
 
+/* CdRead(sectors, address, mode) starts at the position last set, also when it has read from there before. */
 void psx_libcd_direct_read(psx_cpu *c, uint32_t pc) {
     (void)pc;
     uint32_t sectors = c->r[4], dst = c->r[5], mode = c->r[6];
-    if (setloc_pending) { cur_lba = setloc_lba; setloc_pending = 0; }
+    cur_lba = setloc_lba;
+    setloc_pending = 0;
     uint32_t size_bits = mode & 0x30u;
     if (size_bits == 0x00u) {
         file_read_off = 24u;

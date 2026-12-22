@@ -253,12 +253,25 @@ class Runtime(unittest.TestCase):
                  ("InterruptCallback", 11, "cb2"), ("SetIntrMask", 0), ("VSync", 0), ("SetIntrMask", 9),
                  ("VSync", 0), ("VSync", -1)]
         out, log, labels = self.native_calls("etc-stop", calls, "irq,dma,timers,gpu")
-        self.assertEqual(out[4], 0x009)                               # still what the game asked for
+        self.assertEqual((out[3], out[4], out[7]), (1, 0, 1))
         self.assertEqual(out[9:14], [0, 0x209, labels["cb2"], 0x009, 0])
         self.assertEqual((out[14], out[16]), (0x009, 0))
         # vblanks 1, 4, then 5 held by the mask until SetIntrMask lets it through, then 6
         self.assertEqual([entry[0] for entry in log], [1, 1, 1, 1])
         self.assertEqual(out[18], 6)
+
+    def test_native_libetc_while_stopped(self):
+        """Between StopCallback and RestartCallback, as Ehrgeiz's library answers (OpenEhrgeiz's probes/stop.txt)."""
+        calls = [("RestartCallback",), ("ResetCallback",), ("InterruptCallback", 9, "cb2"), ("StopCallback",), ("StopCallback",),
+                 ("SetIntrMask", 0x41), ("GetIntrMask",), ("InterruptCallback", 9, 0), ("VSyncCallback", "cb1"),
+                 ("RestartCallback",), ("RestartCallback",), ("GetIntrMask",), ("VSync", 0),
+                 ("StopCallback",), ("ResetCallback",), ("GetIntrMask",), ("VSyncCallback", 0), ("InterruptCallback", 9, 0)]
+        out, log, labels = self.native_calls("etc-stopped", calls, "irq,dma,timers,gpu")
+        self.assertEqual(out[:7], [0, 1, 0, 1, 0, 0, 0x41])
+        self.assertEqual(out[7:9], [labels["cb2"], 0])                # told, but not changed; the vblank's was set
+        self.assertEqual(out[9:12], [1, 0, 0x209])                    # the mask of before, not the one set meanwhile
+        self.assertEqual([entry[0] for entry in log], [1])
+        self.assertEqual(out[13:], [1, 1, 0x009, 0, 0])               # started afresh, with no callbacks
 
     def test_native_libetc_dma_callback_on_the_baseline(self):
         """With the DMA model on, a transfer's end reaches the callback set for its channel, and only that one."""
@@ -1609,7 +1622,7 @@ class Runtime(unittest.TestCase):
 
         a = Asm(BASE)
         stubs = ("cd_init", "cd_search", "cd_pos2int", "cd_ctrl", "cd_ctrlf", "cd_ctrlb",
-                 "cd_sync", "cd_ready", "cd_getsec", "cd_readfile", "cd_readsync")
+                 "cd_sync", "cd_ready", "cd_getsec", "cd_readfile", "cd_readsync", "cd_read")
         for s in stubs:
             a.label(s); a.jr(RA); a.nop()
         a.label("main")
@@ -1657,9 +1670,16 @@ class Runtime(unittest.TestCase):
         for off in (0, 4, 8, 12):
             a.lw(T1, off, T0); a.nop(); a.sw(T1, 0x120 + off, S0)
             a.lw(T3, off, T2); a.nop(); a.sw(T3, 0x140 + off, S0)
+        # CdControlB(CdlSetloc=0x02, DATA+0x40, 0), then CdRead(1, address, 80h) and CdReadSync(0, 0), twice
+        a.li(A0, 0x02); a.addiu(A1, S0, 0x40); a.li(A2, 0); a.jal("cd_ctrlb"); a.nop()
+        for n in (0, 1):
+            a.li(A0, 1); a.li(A1, DATA + 0x5000 + 0x1000 * n); a.li(A2, 0x80); a.jal("cd_read"); a.nop()
+            a.li(A0, 0); a.li(A1, 0); a.jal("cd_readsync"); a.nop()
+            a.li(T0, DATA + 0x5000 + 0x1000 * n); a.lw(T1, 0, T0); a.nop(); a.sw(T1, 0x150 + 4 * n, S0)
         a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
 
         overrides = {
+            "cd_read": "harness_cd_direct_read",
             "cd_init": "harness_cd_direct_init",
             "cd_search": "harness_cd_direct_search_file",
             "cd_pos2int": "harness_cd_direct_pos_to_int",
@@ -1697,6 +1717,7 @@ class Runtime(unittest.TestCase):
             self.assertEqual(ram[0x74], 2)                 # CdlComplete
             self.assertEqual(ram[0x120:0x130], payload0[:16])
             self.assertEqual(ram[0x140:0x14C], payload1)
+            self.assertEqual(ram[0x150:0x158], payload0[:4] * 2)   # the second CdRead began at the same position
         # Instant mode must skip drive latency cleanly
         self.assertLess(cycles_seen[1] * 10, cycles_seen[0])
 

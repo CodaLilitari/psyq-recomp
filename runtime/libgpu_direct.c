@@ -185,6 +185,7 @@ void psx_libgpu_direct_move_image(psx_cpu *c, uint32_t pc) {
     c->r[2] = 0u;
 }
 
+/* ClearOTag(ot, n): each entry points to the next and the last one ends the list. Answers the last entry. */
 void psx_libgpu_direct_clear_otag(psx_cpu *c, uint32_t pc) {
     (void)pc;
     uint32_t ot = c->r[4], n = c->r[5];
@@ -193,7 +194,7 @@ void psx_libgpu_direct_clear_otag(psx_cpu *c, uint32_t pc) {
         uint32_t next = (i + 1u < n) ? ((ot + (i + 1u) * 4u) & 0x00FFFFFFu) : 0x00FFFFFFu;
         psx_guest_write(ot + i * 4u, &next, 4u);
     }
-    c->r[2] = ot;
+    c->r[2] = n ? ot + (n - 1u) * 4u : ot;
 }
 
 void psx_libgpu_direct_clear_otag_r(psx_cpu *c, uint32_t pc) {

@@ -52,14 +52,6 @@ static uint32_t exchange(uint32_t *slot, uint32_t function) {
     return previous;
 }
 
-/* The interrupts the game has enabled: I_MASK, or what StopCallback put aside. */
-static uint32_t enabled(void) { return etc.stopped ? etc.stopped_mask : psx_i_mask; }
-
-static void enable(uint32_t mask) {
-    if (etc.stopped) etc.stopped_mask = mask & 0x7FFu;
-    else psx_irq_set_mask(mask);
-}
-
 static int dma_modelled(void) { return !(psx_device_disabled_mask() & PSX_DEV_DMA); }
 
 /* ---- the callbacks ---------------------------------------------------------------------------- */
@@ -84,25 +76,28 @@ void psx_libetc_reset_callback(psx_cpu *c, uint32_t pc) {
     c->r[2] = 1;
 }
 
-/* StopCallback() and RestartCallback(): every interrupt off, and what was on back again. */
+/* StopCallback() and RestartCallback(): every interrupt off, at the controller and at the CPU, and what was
+ * on back again. They answer 0 when there is nothing to do. In between, the masks are the controller's as it
+ * is, InterruptCallback changes nothing, and the other callbacks can still be set. (The original's VSync
+ * gives up after a while with interrupts off. This one goes on counting.) */
 void psx_libetc_stop_callback(psx_cpu *c, uint32_t pc) {
     (void)pc;
-    if (etc.started && !etc.stopped) {
-        etc.stopped_mask = psx_i_mask;
-        etc.stopped = 1;
-        psx_irq_set_mask(0);
-    }
-    c->r[2] = 0;
+    c->r[2] = etc.started && !etc.stopped;
+    if (!c->r[2]) return;
+    etc.stopped = 1;
+    etc.stopped_mask = psx_i_mask;
+    psx_irq_set_mask(0);
+    c->cop0[COP0_SR] &= ~0x401u;
 }
 
 void psx_libetc_restart_callback(psx_cpu *c, uint32_t pc) {
     (void)pc;
-    if (etc.stopped) {
-        etc.stopped = 0;
-        psx_i_stat = 0;
-        psx_irq_set_mask(etc.stopped_mask);
-    }
-    c->r[2] = 0;
+    c->r[2] = (uint32_t)etc.stopped;
+    if (!c->r[2]) return;
+    etc.stopped = 0;
+    psx_i_stat = 0;
+    psx_irq_set_mask(etc.stopped_mask);
+    c->cop0[COP0_SR] |= 0x401u;
 }
 
 /* CheckCallback(): 1 inside a callback. */
@@ -116,8 +111,9 @@ void psx_libetc_interrupt_callback(psx_cpu *c, uint32_t pc) {
     (void)pc;
     uint32_t n = c->r[4], function = c->r[5];
     if (n >= INTERRUPTS) { c->r[2] = 0; return; }
+    if (etc.stopped) { c->r[2] = etc.interrupt[n]; return; }
     c->r[2] = exchange(&etc.interrupt[n], function);
-    enable(function ? enabled() | (1u << n) : enabled() & ~(1u << n));
+    psx_irq_set_mask(function ? psx_i_mask | (1u << n) : psx_i_mask & ~(1u << n));
 }
 
 /* DMACallback(channel, function): a function enables the channel's interrupt, 0 disables it. */
@@ -146,13 +142,13 @@ void psx_libetc_vsync_callback(psx_cpu *c, uint32_t pc) {
 /* GetIntrMask() and SetIntrMask(mask), which answers the mask it replaces. */
 void psx_libetc_get_intr_mask(psx_cpu *c, uint32_t pc) {
     (void)pc;
-    c->r[2] = enabled();
+    c->r[2] = psx_i_mask;
 }
 
 void psx_libetc_set_intr_mask(psx_cpu *c, uint32_t pc) {
     (void)pc;
-    c->r[2] = enabled();
-    enable(c->r[4]);
+    c->r[2] = psx_i_mask;
+    psx_irq_set_mask(c->r[4]);
 }
 
 /* ---- an interrupt ------------------------------------------------------------------------------ */
