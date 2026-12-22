@@ -443,6 +443,28 @@ class Runtime(unittest.TestCase):
             self.assertEqual((sp, gp, inside), (0x8000EFF0 - 32 - 24, self.GAME_GP, 1))
         self.assertEqual(out[13], labels["cb1"])
 
+    def test_kernel_lists_the_memory_card_device(self):
+        """libapi's firstfile looks for "bu" in the kernel's device table before it calls the BIOS."""
+        a = Asm(BASE)
+        a.label("main")
+        a.li(S0, DATA)
+        a.lw(T0, 0x150, ZERO); a.lw(T1, 0x154, ZERO); a.nop()
+        a.sw(T1, 0, S0); a.addu(T1, T0, T1)
+        a.label("next")
+        a.lw(T2, 0, T0); a.nop(); a.beq(T2, ZERO, "skip"); a.nop()
+        a.lbu(T3, 0, T2); a.li(V0, ord("b")); a.bne(T3, V0, "skip"); a.nop()
+        a.lbu(T3, 1, T2); a.li(V0, ord("u")); a.bne(T3, V0, "skip"); a.nop()
+        a.lbu(T3, 2, T2); a.nop(); a.beq(T3, ZERO, "found"); a.nop()
+        a.label("skip")
+        a.addiu(T0, T0, 0x50); a.sltu(V0, T0, T1); a.bne(V0, ZERO, "next"); a.nop()
+        a.jr(RA); a.nop()
+        a.label("found")
+        a.lw(T3, 4, T0); a.lw(V0, 8, T0); a.sw(T3, 4, S0); a.sw(V0, 8, S0)
+        a.jr(RA); a.nop()
+        stop, _, window = self.run_program(a, "main", "device_table")
+        self.assertEqual(stop, 5)
+        self.assertEqual([int.from_bytes(window[i:i + 4], "little") for i in (0, 4, 8)], [0x320, 0x14, 0x80])
+
     def test_overflow_can_wrap(self):
         """A trapping add stops the run, unless the game says its code overflows in play: then the sum wraps."""
         a = Asm(BASE)

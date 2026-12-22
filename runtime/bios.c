@@ -512,6 +512,29 @@ static void install_tables(void) {
     psx_register_native(pad_base + 0x894u, patch_pad_noop);
 }
 
+/* The kernel's device table (psx-spx, "Device Control Blocks"): ten entries of 50h bytes, found through the
+ * pointer and size at 150h and 154h. libapi's firstfile walks it for the device a path names, to patch the
+ * entry's own firstfile, and gives up when it is not there: a card then looks empty to the game. The file
+ * calls above need no entry, so these carry the documented names, flags and sector sizes, and no functions. */
+enum { DEVICES_AT = 0x9000, DEVICE_SIZE = 0x50, DEVICE_COUNT = 10 };
+
+static void install_devices(void) {
+    static const struct { const char *name, *title; uint32_t flags, sector_size; } devices[] = {
+        {"tty", "CONSOLE", 0x01, 0x01}, {"cdrom", "CD-ROM", 0x14, 0x800}, {"bu", "MEMORY CARD", 0x14, 0x80},
+    };
+    static const uint8_t empty[DEVICE_SIZE * DEVICE_COUNT];
+    uint32_t where[2] = {DEVICES_AT, sizeof empty}, text = DEVICES_AT + sizeof empty;
+    psx_guest_write(0x150, where, sizeof where);
+    psx_guest_write(DEVICES_AT, empty, sizeof empty);
+    for (unsigned i = 0; i < sizeof devices / sizeof devices[0]; i++) {
+        uint32_t entry[4] = {text, devices[i].flags, devices[i].sector_size, text + 0x10};
+        psx_guest_write(entry[0], devices[i].name, (uint32_t)strlen(devices[i].name) + 1);
+        psx_guest_write(entry[3], devices[i].title, (uint32_t)strlen(devices[i].title) + 1);
+        psx_guest_write(DEVICES_AT + DEVICE_SIZE * i, entry, sizeof entry);
+        text += 0x20;
+    }
+}
+
 /* ---- interrupts, as the BIOS's exception handler takes them ----------------------------------- */
 static int in_exception;
 static jmp_buf exception_jump;
@@ -1149,4 +1172,5 @@ void psx_bios_init(psx_cpu *c) {
     psx_register_native(0xB0, vector);
     psx_register_native(0xC0, vector);
     install_tables();
+    install_devices();
 }
