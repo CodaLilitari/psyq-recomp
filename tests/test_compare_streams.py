@@ -69,6 +69,14 @@ class Movies(unittest.TestCase):
             keep = [word for name in names for word in ("--keep", f"{a.labels[name]:#x}")]
             same = compare(*keep)
             self.assertEqual((same.returncode, same.stdout), (0, "the same: 4 movies\n"), same.stderr)
+            names_file = folder / "names.txt"                     # the ring goes where the names file says
+            plain = names_file.read_text(encoding="utf-8")
+            for ring, said in (("0x80140000", "the same: 4 movies\n"),
+                               ("0x90000000", "the original itself stopped in 4: is the ring, at 0x90000000, among ")):
+                names_file.write_text(plain + f"let Ring {ring}   # free\n", encoding="utf-8")
+                moved = compare(*keep)
+                self.assertTrue(moved.stdout.endswith(said) if said.endswith("\n") else said in moved.stdout, moved.stdout + moved.stderr)
+            names_file.write_text(plain, encoding="utf-8")
             at = keep.index(f"{a.labels['StSetStream']:#x}")      # the original now never starts a stream
             wrong = compare(*keep[:at - 1], *keep[at + 1:])
             self.assertEqual(wrong.returncode, 1, wrong.stdout + wrong.stderr)

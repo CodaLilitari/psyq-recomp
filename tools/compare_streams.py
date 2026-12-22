@@ -11,6 +11,9 @@ sides, and so do the answers and the callbacks. The names file names the library
 compare_calls.py. A number gives the same movie everywhere: --first 1234 --count 1 repeats one. The
 exit status is 0 when nothing differed.
 
+The ring is at 0x80100000. If the game's own variables are there, name 28 KB that are free in the names
+file: let Ring 0x80140000.
+
 Two things no movie does, because the original itself goes wrong: a frame as large as the ring (it
 reads on past the end), and a new StSetStream over half a frame (which then stays in the ring for good).
 
@@ -60,7 +63,7 @@ def disc(movie: list[tuple[int, int, int] | None]) -> bytes:
     return b"".join(image + [sector(len(image) + k, 0x64, b"") for k in range(20)])
 
 
-def make(number: int) -> tuple[int, list[tuple[int, int, int] | None], list[str]]:
+def make(number: int, base: int = RING) -> tuple[int, list[tuple[int, int, int] | None], list[str]]:
     """The movie with this number: the slots in its ring, its sectors as (frame, sector, sectors), and the calls."""
     rng = random.Random(number)
     slots, frame, size = rng.randrange(4, 15), rng.choice((1, 1, 1, 2, 5)), rng.randrange(1, 5)
@@ -79,7 +82,7 @@ def make(number: int) -> tuple[int, list[tuple[int, int, int] | None], list[str]
 
     ends = (5, 8, 0xFFFFFFFF)
     end = rng.choice((*ends, *ends, 0))                          # 0: the ring is used once, and nothing may disturb it
-    ring, answer = f"StSetRing! {RING:#x} {slots}", WORK + 0x100
+    ring, answer = f"StSetRing! {base:#x} {slots}", WORK + 0x100
     script = ["ResetCallback?", "CdInit", ring,
               f"StSetStream! 1 {rng.choice((0, 1, 1, 1, 2, 3))} {end} {rng.choice(('@1 @2', '@1 @2', '0 0'))}",
               f"CdIntToPos {START} {WORK:#x}", f"CdControlB 0x15 {WORK:#x} {WORK + 0x300:#x}",     # be there first
@@ -90,21 +93,21 @@ def make(number: int) -> tuple[int, list[tuple[int, int, int] | None], list[str]
         if rng.random() < takes:
             script += [f"poke {answer:#x} 0 0", f"StGetNext {answer:#x} {answer + 4:#x}", f"peek {answer:#x} 2"]
         if rng.random() < returns:
-            script += [f"StFreeRing {RING + slots * HEADER + slot * DATA:#x}" for slot in range(slots)]
+            script += [f"StFreeRing {base + slots * HEADER + slot * DATA:#x}" for slot in range(slots)]
         if end and rng.random() < 0.02:
             script += rng.choice(([f"StSetMask! {rng.randrange(2)} {rng.randrange(6)} {rng.choice(ends)}"], ["StClearRing!"],
                                   [ring], [ring, f"StSetStream! 1 {rng.randrange(4)} {rng.choice(ends)} @1 @2"]))
-        script += [f"peek {RING + slot * HEADER:#x} {HEADER // 4}" for slot in range(slots)]
-    return slots, movie, script + [f"peek {RING + slots * HEADER + slot * DATA:#x} 4" for slot in range(slots)]
+        script += [f"peek {base + slot * HEADER:#x} {HEADER // 4}" for slot in range(slots)]
+    return slots, movie, script + [f"peek {base + slots * HEADER + slot * DATA:#x} 4" for slot in range(slots)]
 
 
-def without_free_slots(lines: list[str], slots: int) -> list[str]:
+def without_free_slots(lines: list[str], slots: int, base: int = RING) -> list[str]:
     """What stands in the header of a slot that is free or passed over does not count, only that it is."""
     out = []
     for line in lines:
         words = line.split()
         if len(words) > 2 and words[0] == "peek" and int(words[2], 16) & 0xFFFF < 2:
-            slot = (int(words[1].rstrip(":"), 16) - RING) // HEADER
+            slot = (int(words[1].rstrip(":"), 16) - base) // HEADER
             if 0 <= slot < slots:
                 line = f"slot {slot}: {('free', 'passed over')[int(words[2], 16) & 0xFFFF]}"
         out.append(line)
@@ -121,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     names, missing = compare_calls.read_scripts(args.script), set()
+    lines = [line.split("#", 1)[0].split() for _, line in names]
+    ring = next((int(words[2], 0) for words in lines if words[:2] == ["let", "Ring"] and len(words) > 2), RING)
     calls = compare_calls.resolve([*names, *(("", f"{name}! 0") for name in FUNCTIONS)], missing)
     if missing - OPTIONAL:
         raise SystemExit(f"no address given for {', '.join(sorted(missing - OPTIONAL))}")
@@ -128,27 +133,32 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     programs = compare_calls.build_sides(args, calls, out, ("original", "native"))
 
-    def compare(number: int) -> list[str]:
-        slots, movie, script = make(number)
+    def compare(number: int) -> tuple[list[str], bool]:
+        slots, movie, script = make(number, ring)
         resolved = compare_calls.resolve([*names, *((f"movie {number}", line) for line in script)], set())
-        printed = {}
+        printed, finished = {}, True
         with tempfile.TemporaryDirectory(dir=out) as folder:
             image, calls = Path(folder, "movie.bin"), Path(folder, "script.txt")
             image.write_bytes(disc(movie))
             calls.write_text("\n".join(resolved) + "\n", encoding="utf-8")
             for side, program in programs.items():
                 output, ended = compare_calls.play(program, args.exe, calls, image)
-                printed[side] = without_free_slots(compare_calls.compared(output), slots) + ([] if ended else ["stopped"])
-        return list(difflib.unified_diff(printed["original"], printed["native"], "original", "native", lineterm="", n=slots + 4))
+                printed[side] = without_free_slots(compare_calls.compared(output), slots, ring) + ([] if ended else ["stopped"])
+                finished &= bool(ended) or side != "original"
+        return list(difflib.unified_diff(printed["original"], printed["native"], "original", "native", lineterm="",
+                                         n=slots + 4)), finished
 
-    different = 0
+    different = stopped = 0
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
-        for number, difference in enumerate(pool.map(compare, range(args.first, args.first + args.count)), args.first):
+        for number, (difference, finished) in enumerate(pool.map(compare, range(args.first, args.first + args.count)), args.first):
+            stopped += not finished
             if difference:
                 different += 1
                 if different <= 3:
                     print("\n".join([f"movie {number}:", *difference[:60]]), flush=True)
     print(f"{different} of {args.count} movies differ" if different else f"the same: {args.count} movies")
+    if stopped:
+        print(f"the original itself stopped in {stopped}: is the ring, at {ring:#x}, among the game's own variables?")
     return int(different > 0)
 
 
