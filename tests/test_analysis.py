@@ -144,6 +144,76 @@ class Discovery(unittest.TestCase):
         self.assertEqual(program.bios_stubs, {a.labels["printf"]: ("A", 0x3F)})
         self.assertEqual(program.functions[a.labels["printf"]].indirect_jumps, [a.labels["printf"] + 4])
 
+    def test_empty_function_first(self):
+        """Four of the first game's level overlays begin with data and then a function that only returns. A word
+        of the level's data names it, and no code comes before it."""
+        a = Asm(BASE)
+        a.word(0x54495845); a.word(0x56454C20); a.word(0x00004C45)               # "EXIT LEVEL"
+        a.label("nothing"); a.jr(RA); a.nop()
+        a.label("next"); a.addiu(SP, SP, -24); a.la(A0, "set_by_code"); a.jr(RA); a.addiu(SP, SP, 24)
+        a.word(0x0000002A)
+        a.label("set_by_code"); a.jr(RA); a.nop()
+        a.label("hooks"); a.data("nothing", "next")
+        found = analysis.analyse(analysis.Image(BASE, a.assemble()))
+        self.assertEqual(set(found.entries), {a.labels[name] for name in ("nothing", "next", "set_by_code")})
+
+    def test_address_split_by_a_jump(self):
+        """`la v0, handler` with the low half in the delay slot of the jump to the common store: how the first
+        game picks a fighter's hit handler. The handler has no prologue to give it away."""
+        a = Asm(BASE)
+        a.label("pick"); a.beq(A0, ZERO, "second"); a.nop()
+        a.lui(V0, 0x8001); a.j("store"); handler = len(a.items); a.word(0)
+        a.label("second"); a.addu(V0, ZERO, ZERO)
+        a.label("store"); a.jr(RA); a.sw(V0, 0, A1)
+        a.word(0x0000002A)                                                       # keeps the sweep from starting here
+        a.label("before"); a.jr(RA); a.nop()
+        a.label("handler"); a.lw(V0, 0, A0); a.jr(RA); a.nop()
+        a.items[handler] = (0x09 << 26) | (V0 << 21) | (V0 << 16) | (a.labels["handler"] & 0xFFFF)
+        found = analysis.analyse(analysis.Image(BASE, a.assemble()), {BASE})
+        self.assertEqual(found.roots_from_pointers, {a.labels["handler"]})
+
+    def test_functions_nothing_refers_to(self):
+        """What lies between the known functions is recompiled too if it holds together: the reference may be in
+        an overlay or a data file. Data, stamps and the unreachable parts of a function are left alone."""
+        a = Asm(BASE)
+        a.label("main"); a.addiu(SP, SP, -24); a.sw(RA, 20, SP); a.jal("known"); a.nop()
+        a.label("forever"); a.jal("known"); a.nop(); a.j("forever"); a.nop()
+        a.label("after_loop"); a.lw(V0, 0, A0); a.nop(); a.jr(RA); a.addiu(V0, V0, 1)
+        a.nop(); a.nop()                                                         # padding
+        a.label("calls_hidden"); a.addiu(SP, SP, -24); a.jal("hidden"); a.sw(RA, 20, SP)
+        a.lw(RA, 20, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 24)
+        a.label("hidden"); a.jr(RA); a.addiu(V0, ZERO, 3)
+        a.label("stamp"); a.addiu(T1, T0, 0x7350); a.word(0x0043001B)            # "Ps" and a version: falls into known
+        a.label("known"); a.beq(A0, ZERO, "last"); a.nop(); a.j("last"); a.nop()
+        a.label("piece"); a.addiu(V1, V1, 4); a.b("last"); a.nop()               # nothing jumps here
+        a.label("last"); a.jr(RA); a.nop()
+        a.label("numbers"); a.word(0x00000010); a.word(0x00000008); a.word(0)    # small numbers decode as code
+        a.label("pointers"); a.data("numbers", "last"); a.word(0x03E00008); a.word(0)
+        a.label("tail"); a.lw(A0, 4, A0); a.j("known"); a.nop()
+        a.label("more_data"); a.word(0xFFFFFFFF); a.word(0x00000001)
+        found = analysis.analyse(analysis.Image.from_bytes(a.exe("main")))
+        self.assertEqual(found.unreferenced, {a.labels[n] for n in ("after_loop", "calls_hidden", "tail")})
+        self.assertEqual(set(found.entries), found.unreferenced | {a.labels[n] for n in ("main", "known", "hidden")})
+
+    def test_start_missed_by_its_own_switch(self):
+        """A case that follows an early return looks like a function when only the switch table names it. The
+        real start before it is still found, and reads its table."""
+        a = Asm(BASE)
+        a.label("main"); a.jr(RA); a.nop()
+        a.label("handler")
+        a.sltiu(V0, A0, 3); a.beq(V0, ZERO, "done"); a.sll(V0, A0, 2)
+        a.la(AT, "table"); a.addu(AT, AT, V0); a.lw(V0, 0, AT); a.nop(); a.jr(V0); a.nop()
+        a.label("case0"); a.jr(RA); a.addiu(V0, ZERO, 1)
+        a.label("case1"); a.addiu(V1, ZERO, 2)
+        a.label("case2"); a.addiu(V1, V1, 5)
+        a.label("done"); a.jr(RA); a.move(V0, V1)
+        a.label("table"); a.data("case0", "case1", "case2")
+        found = analysis.analyse(analysis.Image.from_bytes(a.exe("main")))
+        self.assertIn(a.labels["handler"], found.unreferenced)
+        self.assertEqual([t.targets for t in found.functions[a.labels["handler"]].jump_tables.values()],
+                         [[a.labels[n] for n in ("case0", "case1", "case2")]])
+        self.assertIn(a.labels["done"], found.functions[a.labels["handler"]].body)
+
     def test_owner(self):
         L = self.L
         self.assertEqual(self.program.owner(L["case1"]), L["switch"])

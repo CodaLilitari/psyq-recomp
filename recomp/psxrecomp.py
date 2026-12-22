@@ -9,10 +9,14 @@ function table `recomp_table.c` (looked up at run time for indirect calls), and
 `recomp-report.txt`: what was found, and everything that needs a person's attention (indirect
 jumps with no table, paths that run into data, load delay hazards).
 
+Functions that nothing refers to are recompiled too when they hold together as code, and listed:
+the reference may be in a data file this program never sees.
+
 Each `--overlay` recompiles a file the game loads at BASE at run time into `ovl_<name>_*` files
 with a `psx_overlay` table; `recomp_overlays.c` lists them for psx_register_overlays. The
-addresses the main program calls inside an overlay's range are among its function starts, and
-the functions an overlay uses in the main program are among the main program's.
+functions an overlay uses in the main program are among the main program's. The addresses the main
+program calls inside an overlay's range are among the overlay's, unless they hold something else
+there: overlays that load at the same address share those calls.
 
 The config (JSON) can add function starts the analysis misses and name native functions that
 replace guest functions:
@@ -40,7 +44,9 @@ def parse_address(text: str | int) -> int:
     return text if isinstance(text, int) else int(text, 0)
 
 
-def report(program: analysis.Program, options: emit.Options, sha256: str, notes: str) -> str:
+def report(program: analysis.Program, options: emit.Options, sha256: str, notes: str,
+           named_by: dict[int, list[str]] | None = None) -> str:
+    """`named_by`: who else refers to an address of this image, such as an overlay."""
     image = program.image
     lines = [f"psyq-recomp report for {image.kind} at {image.base:#010x}..{image.end:#010x} (sha256 {sha256})"]
     if image.entry is not None:
@@ -49,6 +55,12 @@ def report(program: analysis.Program, options: emit.Options, sha256: str, notes:
     lines.append(f"functions {len(program.entries)}; instructions emitted {insns} "
                  f"({4 * len(program.code)} bytes of code found, {len(program.roots_from_pointers)} starts from "
                  f"pointers in data); switch tables {len(program.tables)}; BIOS stubs {len(program.bios_stubs)}")
+    if program.unreferenced:
+        lines.append(f"functions nothing in this image refers to: {len(program.unreferenced)}")
+        for a in sorted(program.unreferenced):
+            others = (named_by or {}).get(a)
+            lines.append(f"  {a:#010x}, {len(program.functions[a].body)} instructions" +
+                         (f"; named by {', '.join(others)}" if others else ""))
     if options.overrides:
         lines.append("native overrides:")
         lines += [f"  {a:#010x} -> {name}" for a, name in sorted(options.overrides.items())]
@@ -94,31 +106,31 @@ class Overlay:
         starts = self.roots | set(self.overrides)
         program = analysis.analyse(self.image, starts, extra_switches=self.switches)
         # The main program's calls into the region are meant for whichever overlay is loaded; one that
-        # lands inside code this overlay already has (a delay slot, the middle of a function) is meant
-        # for another. When the config names this overlay's roots explicitly, keep them exact so calls
-        # meant for sibling overlays at the same base address do not turn this overlay's data into code.
+        # lands inside code this overlay already has (a delay slot, the middle of a function), or on
+        # data, is meant for another. When the config names this overlay's roots, they are taken as exact.
         if not self.exact:
             extra = {t for t in main_external - set(program.entries)
-                     if t not in program.code and self.image.insn(t) is not None}
+                     if self.image.contains(t) and t not in program.code and
+                     analysis.whole_function(self.image, t, program.code, set(program.entries), self.switches)}
             if extra:
                 program = analysis.analyse(self.image, starts | extra, extra_switches=self.switches)
         return program
 
 
 def analyse_together(image: analysis.Image, roots: set[int], switches: dict[int, list[int]], overlays: list[Overlay]
-                     ) -> tuple[analysis.Program, list[analysis.Program], set[int]]:
+                     ) -> tuple[analysis.Program, list[analysis.Program]]:
     """The main program and its overlays, each with the functions the others use among its starts. An overlay
-    is often the only caller of a main program function, which then has no other trace: the main program is
-    walked again with those until no more turn up. Returns them and the starts only overlays use."""
-    from_overlays: set[int] = set()
+    is often the only caller of a main program function. If that has no other trace and does not hold together
+    well enough to be found without one, the main program is walked again with it, until no more turn up."""
+    roots = set(roots)
     while True:
-        program = analysis.analyse(image, roots | from_overlays, extra_switches=switches)
+        program = analysis.analyse(image, roots, extra_switches=switches)
         external = {t for f in program.functions.values() for t in f.external_calls}
         overlay_programs = [o.analyse(external) for o in overlays]
-        more = {t for p in overlay_programs for t in analysis.roots_into(p, program)}
+        more = {t for p in overlay_programs for t in analysis.roots_into(p, program, switches)} - roots
         if not more:
-            return program, overlay_programs, from_overlays
-        from_overlays |= more
+            return program, overlay_programs
+        roots |= more
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -163,12 +175,15 @@ def main(argv: list[str] | None = None) -> int:
              for k, v in config.get("overlay_switches", {}).get(name, {}).items()},
             name in ov_roots_cfg))
 
-    program, overlay_programs, from_overlays = analyse_together(image, roots | set(overrides), switches, overlays)
+    program, overlay_programs = analyse_together(image, roots | set(overrides), switches, overlays)
     options = emit.Options(overrides=overrides, comments=not args.no_comments)
     files = emit.emit_program(program, options, args.per_file)
-    text = report(program, options, sha256, files.pop("recomp_notes.txt"))
-    if from_overlays:
-        text += "functions only overlays use:\n" + "".join(f"  {t:#010x}\n" for t in sorted(from_overlays))
+    named_by: dict[int, list[str]] = {}
+    for overlay, ov_program in zip(overlays, overlay_programs):
+        for t in program.unreferenced & ov_program.names():
+            named_by.setdefault(t, []).append(overlay.name)
+    text = report(program, options, sha256, files.pop("recomp_notes.txt"), named_by)
+    main_names = program.names()
     main_external = {t for f in program.functions.values() for t in f.external_calls}
     for overlay, ov_program in zip(overlays, overlay_programs):
         ov_options = emit.Options(overrides=overlay.overrides, comments=not args.no_comments)
@@ -176,7 +191,8 @@ def main(argv: list[str] | None = None) -> int:
         notes = ov_files.pop(f"ovl_{emit.overlay_id(overlay.name)}_notes.txt")
         files.update(ov_files)
         overlay_names.append(overlay.name)
-        ov_report = report(ov_program, ov_options, hashlib.sha256(overlay.data).hexdigest(), notes)
+        ov_report = report(ov_program, ov_options, hashlib.sha256(overlay.data).hexdigest(), notes,
+                           {t: ["the main program"] for t in ov_program.unreferenced & main_names})
         called = sorted(main_external & set(ov_program.functions))
         overlay_text.append(f"overlay {overlay.name} at {overlay.image.base:#010x}, {len(overlay.data)} bytes; called by "
                             f"the main program at {', '.join(f'{t:#010x}' for t in called) or 'no address'}; "

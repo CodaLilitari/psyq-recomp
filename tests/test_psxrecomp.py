@@ -30,10 +30,14 @@ def programs() -> tuple[Asm, Asm]:
     main.label("installed"); main.jr(RA); main.li(V0, 2)
     main.label("listed"); main.jr(RA); main.li(V0, 3)
     main.label("unused"); main.jr(RA); main.li(V0, 4)
+    # Data in front of it hides this one from anything but a reference.
+    main.data(0xFFFFFFFF)
+    main.label("behind data"); main.li(V0, 6); main.jr(RA); main.nop()
 
     overlay.label("start")
     overlay.addiu(SP, SP, -24); overlay.sw(RA, 20, SP)
     overlay.jal(main.labels["called"]); overlay.nop()
+    overlay.jal(main.labels["behind data"]); overlay.nop()
     overlay.la(T0, main.labels["installed"]); overlay.sw(T0, 0, GP)
     overlay.lw(RA, 20, SP); overlay.nop()
     overlay.jr(RA); overlay.addiu(SP, SP, 24)
@@ -56,11 +60,14 @@ class Overlays(unittest.TestCase):
             overlay_table = (work / "out/ovl_panel_table.c").read_text(encoding="utf-8")
             report = (work / "out/recomp-report.txt").read_text(encoding="utf-8")
         found = {int(a, 16) for a in re.findall(r"\{ 0x([0-9A-F]{8})u, f_", table)}
-        self.assertEqual(found, {main.labels[n] for n in ("main", "called", "installed", "listed")})
+        used = ("called", "installed", "listed", "behind data")
+        self.assertEqual(found, {main.labels[n] for n in ("main", "unused", *used)})
         in_overlay = {int(a, 16) for a in re.findall(r"\{ 0x([0-9A-F]{8})u, (?:0x[0-9A-F]+u, )?f_panel_", overlay_table)}
         self.assertEqual(in_overlay, {overlay.labels["start"], overlay.labels["back"]})
-        listed = report.split("functions only overlays use:\n", 1)[1].splitlines()[:3]
-        self.assertEqual(listed, [f"  {main.labels[n]:#010x}" for n in ("called", "installed", "listed")])
+        listed = report.split("functions nothing in this image refers to: 5\n", 1)[1].splitlines()[:5]
+        self.assertEqual({int(line.split(",")[0], 16) for line in listed if line.endswith("; named by panel")},
+                         {main.labels[n] for n in used})
+        self.assertIn(f"  {main.labels['unused']:#010x}, 2 instructions", listed)
 
 
 if __name__ == "__main__":

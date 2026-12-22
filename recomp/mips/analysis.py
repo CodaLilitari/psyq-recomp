@@ -1,13 +1,16 @@
 """Find the code in a PlayStation binary and divide it into functions.
 
 Two passes. `discover_code` follows control flow from a set of roots and finds
-every reachable instruction and every function start (the entry point, `jal`
+every reachable instruction and every function start: the entry point, `jal`
 targets, BIOS call stubs, `addiu sp, sp, -n` prologues right after a `jr ra`,
-and code addresses kept in data). `build_functions` then walks each function on
-its own: branches and jumps stay inside it unless they land on another
-function's start, which makes them tail calls; `jal` only records a call.
-Functions may share code: each gets its own copy, which is what a recompiler
-that emits one C function per guest function needs.
+code addresses kept in data or built in code, and last the stretches between
+those that nothing refers to but that hold together as functions
+(`uncovered_roots`): an overlay or a data file may name them at run time.
+`_walk_function` then walks each function on its own: branches and jumps stay
+inside it unless they land on another function's start, which makes them tail
+calls; `jal` only records a call. Functions may share code: each gets its own
+copy, which is what a recompiler that emits one C function per guest function
+needs.
 
 Everything here is a heuristic over machine code; the results are candidates
 that the recompiler states in its report, and a person or a test confirms.
@@ -309,53 +312,139 @@ def prologue_roots(image: Image) -> set[int]:
     return roots
 
 
-def starts_like_function(image: Image, address: int) -> bool:
-    """A prologue, or an instruction right after a `jr ra` and its delay slot."""
-    if image.insn(address) is None:
-        return False
+def _starts_like_a_function(image: Image, address: int, functions: set[int],
+                            extra_switches: dict[int, list[int]] | None = None) -> bool:
+    """Whether a pointer to `address` is likely to be a function: a prologue, a function that only returns, or
+    the word right after a `jr ra` and its delay slot if the code from there holds together."""
     word = image.word(address)
-    prologue = (word >> 16) == 0x27BD and bool(word & 0x8000)
-    return prologue or (image.contains(address - 8) and image.word(address - 8) == JR_RA)
+    if word == JR_RA or ((word >> 16) == 0x27BD and word & 0x8000):
+        return True
+    after_return = image.contains(address - 8) and image.word(address - 8) == JR_RA
+    return after_return and whole_function(image, address, set(), functions, extra_switches) is not None
 
 
-def pointer_roots(image: Image, code: set[int], skip: set[int] | None = None,
-                  target: Image | None = None, target_code: set[int] | None = None) -> set[int]:
-    """Code addresses kept in data words (callbacks, handler tables) that look like function starts. `skip`:
-    data words already explained, such as switch tables. `target`, `target_code`: the image the addresses
-    point into and its known code, when that is not `image` itself."""
-    target = target or image
-    target_code = code if target_code is None else target_code
-    roots = set()
-    for i, word in enumerate(image.words):
-        address = image.base + 4 * i
-        if address in code or (skip and address in skip) or not target.contains(word) or word in target_code:
-            continue
-        if starts_like_function(target, word):
-            roots.add(word)
-    return roots
+def pointer_roots(image: Image, code: set[int], functions: set[int], skip: set[int] | None = None,
+                  extra_switches: dict[int, list[int]] | None = None) -> set[int]:
+    """Code addresses kept in data words (callbacks, handler tables) that look like function starts.
+    `skip`: data words already explained, such as switch tables."""
+    return {word for i, word in enumerate(image.words)
+            if image.contains(word) and word not in code and image.base + 4 * i not in code
+            and not (skip and image.base + 4 * i in skip)
+            and _starts_like_a_function(image, word, functions, extra_switches)}
 
 
-def address_roots(image: Image, code: set[int], known: set[int], target: Image | None = None) -> set[int]:
-    """Function addresses built in code with `lui` + `addiu`/`ori` (a callback being installed), where the
-    address starts like a function in `target` (default: `image` itself) and is not `known`."""
-    target = target or image
-    roots = set()
-    for pc in sorted(code):
+def built_addresses(image: Image, code: set[int]) -> set[int]:
+    """The addresses `code` builds with `lui` + `addiu`/`ori`: data, and callbacks being installed."""
+    built = set()
+    for pc in code:
         insn = image.insn(pc)
         if insn is None or insn.op != "lui" or not insn.rt:
             continue
+        last = pc + 32
         for at in range(pc + 4, pc + 36, 4):
             follow = image.insn(at)
-            if follow is None or at not in code or follow.register_jump or follow.kind == isa.JUMP:
+            if follow is None or at not in code or at > last:
                 break
+            if follow.ends_block:
+                last = at + 4          # its delay slot still runs, and compilers put the low half there
             if follow.op in ("addiu", "ori") and follow.rs == insn.rt:
                 low = follow.imm if follow.op == "addiu" else follow.uimm
-                address = ((insn.uimm << 16) + low) & 0xFFFFFFFF
-                if address not in known and starts_like_function(target, address):
-                    roots.add(address)
+                built.add(((insn.uimm << 16) + low) & 0xFFFFFFFF)
                 break
             if insn.rt in follow.writes:
                 break
+    return built
+
+
+def address_roots(image: Image, code: set[int], functions: set[int],
+                  extra_switches: dict[int, list[int]] | None = None) -> set[int]:
+    """Addresses built in code (a callback being installed) that look like function starts."""
+    return {target for target in built_addresses(image, code) - functions
+            if image.contains(target) and _starts_like_a_function(image, target, functions, extra_switches)}
+
+
+def whole_function(image: Image, start: int, code: set[int], functions: set[int],
+                   extra_switches: dict[int, list[int]] | None = None) -> set[int] | None:
+    """The instructions of the function at `start`, which no known `code` covers, if it holds together: every
+    path decodes, does something, stays clear of the middle of earlier functions, and leaves by a return, a jump
+    to a function or an endless loop. None if it is data, or a piece of a function that nothing reaches."""
+    body: set[int] = set()
+    work = [start]
+    leaves = frame = False
+    while work:
+        pc = work.pop()
+        while pc not in body:
+            insn = image.insn(pc)
+            if insn is None or pc in code:
+                return None                                    # data, or it runs into the next function
+            pointer = insn.op == "lb" and insn.rs == 0         # 0x80xxxxxx decodes as a load from page zero
+            idle = insn.word and not insn.writes and (insn.kind == isa.ALU or insn.op in ("mfhi", "mflo"))
+            if pointer or idle:
+                return None
+            body.add(pc)
+            if insn.op == "addiu" and insn.rs == insn.rt == isa.SP and insn.imm < 0:
+                frame = True
+            if not insn.has_delay_slot:
+                if insn.kind == isa.BREAK:
+                    break
+                pc += 4
+                continue
+            slot = image.insn(pc + 4)
+            if slot is None or slot.has_delay_slot:
+                return None
+            body.add(pc + 4)
+            targets = [] if insn.target is None else [insn.target]
+            if insn.register_jump:
+                table = _switch_table(image, pc, insn.rs, extra_switches) if insn.rs != isa.RA else None
+                if insn.rs == 0:
+                    return None
+                targets = table.targets if table else []
+                leaves = leaves or not table
+            for target in targets:
+                if not image.contains(target):
+                    # Another image's code, or nothing: only main memory can hold it.
+                    if not 0x80010000 <= target < 0x80200000 or insn.kind not in (isa.JUMP, isa.CALL):
+                        return None
+                    leaves = leaves or insn.kind == isa.JUMP
+                elif target in functions and target != start:
+                    leaves = leaves or not insn.links
+                elif target in code:
+                    # Into the middle of known code: a later function's is the rest of this one, whose start
+                    # was missed; an earlier one's makes this a piece of that function.
+                    if insn.links or max((f for f in functions if f <= target), default=0) < start:
+                        return None
+                    leaves = True
+                elif not insn.links:
+                    work.append(target)
+            if insn.ends_block:
+                break
+            pc += 8
+    return body if leaves or frame else None
+
+
+def uncovered_roots(image: Image, code: set[int], functions: set[int],
+                    extra_switches: dict[int, list[int]] | None = None) -> set[int]:
+    """Function starts in the stretches between and after the known `code`. A stretch is tried from its start,
+    where the last known function ended, and again after each return in it."""
+    roots: set[int] = set()
+    if not code:
+        return roots
+    covered, starts = set(code), set(functions)
+    at = min(code)
+    while at < image.end:
+        if at in covered or not image.word(at):
+            at += 4
+            continue
+        body = whole_function(image, at, covered, starts, extra_switches)
+        if body:
+            roots.add(at)
+            starts.add(at)
+            covered |= body
+            continue
+        while at < image.end and at not in covered and image.word(at) != JR_RA:
+            at += 4
+        if at < image.end and at not in covered:
+            at += 8
     return roots
 
 
@@ -386,6 +475,18 @@ class Program:
     external: collections.Counter
     roots_from_pointers: set[int]
     tables: dict[int, JumpTable]
+    unreferenced: set[int] = field(default_factory=set)   # starts nothing in the image calls, jumps to or names
+
+    def data_words(self) -> set[int]:
+        """What the image's data holds: every word that is neither code nor part of a switch table."""
+        known = self.code | {t.table + 4 * i for t in self.tables.values() if t.table for i in range(len(t.targets))}
+        return {word for i, word in enumerate(self.image.words) if self.image.base + 4 * i not in known}
+
+    def names(self) -> set[int]:
+        """Every address the program could use at run time: the ones outside it that it calls or jumps to, and
+        the ones it builds in code or keeps in data."""
+        outside = {target for func in self.functions.values() for target in func.external_calls}
+        return outside | built_addresses(self.image, self.code) | self.data_words()
 
     def owner(self, address: int) -> int | None:
         index = bisect.bisect_right(self.entries, address) - 1
@@ -522,45 +623,54 @@ def analyse(image: Image, extra_roots: set[int] | None = None, use_pointers: boo
         roots.add(image.entry)
     tables: dict[int, JumpTable] = {}
     code, functions, jal_counts, external = discover_code(image, roots, tables, extra_switches)
-    from_pointers: set[int] = set()
-    if use_pointers:
-        slots = {t.table + 4 * i for t in tables.values() if t.table for i in range(len(t.targets))}
-        from_pointers = pointer_roots(image, code, slots)
-        if from_pointers:
-            more_code, more_functions, more_jal, more_external = discover_code(image, from_pointers, tables, extra_switches)
-            code |= more_code
-            functions |= more_functions
-            jal_counts.update(more_jal)
-            external.update(more_external)
-    # Callbacks installed by code (`la reg, handler`), until no new ones turn up.
-    for _ in range(4):
-        more = address_roots(image, code, functions)
-        if not more:
-            break
+
+    def follow(more: set[int]) -> None:
         more_code, more_functions, more_jal, more_external = discover_code(image, more, tables, extra_switches)
-        code |= more_code
-        functions |= more_functions | more
+        code.update(more_code)
+        functions.update(more_functions)
         jal_counts.update(more_jal)
         external.update(more_external)
-        from_pointers |= more
+
+    def switch_words() -> set[int]:
+        return {t.table + 4 * i for t in tables.values() if t.table for i in range(len(t.targets))}
+
+    from_pointers: set[int] = set()
+    while use_pointers:
+        # Callbacks kept in data, then those installed by code (`la reg, handler`), until no new ones turn up;
+        # only then the functions nothing refers to, which may name more.
+        named = (pointer_roots(image, code, functions, switch_words(), extra_switches) or
+                 address_roots(image, code, functions, extra_switches))
+        from_pointers |= named
+        swept = set() if named else uncovered_roots(image, code, functions, extra_switches)
+        if not named and not swept:
+            break
+        follow(named | swept)
     # Where setjmp returns a second time is a function start too: the BIOS's exception exit (A(13h)
     # SaveState with B(19h) SetCustomExitFromException) and longjmp come back there with v0 = 1.
     setjmp_stubs = {a for a, call in stubs.items() if call == ("A", 0x13)}
+    resumed = set()
     for pc in sorted(code):
         insn = image.insn(pc)
         if insn is not None and insn.kind == isa.CALL and insn.target in setjmp_stubs and image.insn(pc + 8):
-            functions.add(pc + 8)
+            resumed.add(pc + 8)
+    functions |= resumed
     entries = sorted(functions)
     entry_set = set(entries)
     built = {entry: _walk_function(image, entry, entry_set, extra_switches) for entry in entries}
-    return Program(image, entries, built, code, stubs, jal_counts, external, from_pointers, tables)
+    program = Program(image, entries, built, code, stubs, jal_counts, external, from_pointers, tables)
+    referred = resumed | set(jal_counts) | program.names() | {image.entry}
+    for func in built.values():
+        referred |= func.tail_calls | set(func.falls_into.values())
+    program.unreferenced = entry_set - referred
+    return program
 
 
-def roots_into(program: Program, other: Program) -> set[int]:
+def roots_into(program: Program, other: Program, extra_switches: dict[int, list[int]] | None = None) -> set[int]:
     """Functions of `other`, loaded beside `program`, that `program` uses and `other`'s own analysis did not
-    find: the ones it calls, and the ones whose address it builds in code or keeps in data. An overlay is
-    often the only user of a function in the main program."""
+    find: the ones it calls, and the ones whose address it builds in code or keeps in data and that look like
+    function starts. An overlay is often the only user of a function in the main program."""
     known = set(other.functions)
-    called = {t for f in program.functions.values() for t in f.external_calls if other.image.contains(t)}
-    return ((called - known) | address_roots(program.image, program.code, known, other.image)
-            | pointer_roots(program.image, program.code, None, other.image, other.code))
+    called = {t for func in program.functions.values() for t in func.external_calls if other.image.contains(t)}
+    named = built_addresses(program.image, program.code) | (program.data_words() - other.code)
+    return called - known | {a for a in named - known if other.image.contains(a) and
+                             _starts_like_a_function(other.image, a, known, extra_switches)}

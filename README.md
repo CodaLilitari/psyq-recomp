@@ -86,7 +86,7 @@ python -B tools/psxscan.py ../psx-work/extracted/SLUS_000.00 --lib-start 0x80070
 ```
 
 - `psxdisc.py` reads CUE/BIN images (Mode 1 or Mode 2, 2048, 2336 or 2352-byte sectors) and bare images. `identify` prints track hashes in the forms redump.org uses (CRC32, MD5, SHA-1), the licence text, `SYSTEM.CNF` and the boot executable's header. `ls` lists every file with its first sector, its XA attributes and how many Form 2 sectors (movie and XA audio) it holds. `extract` writes Form 2 files as raw sectors.
-- `psxscan.py` follows control flow through a PS-X EXE or a raw overlay. It reports functions, BIOS call stubs, I/O register access (direct, and through the data words the libraries keep register addresses in), GTE use and calls that leave the binary. Give `--lib-start` the first address of the linked libraries to count the library boundary: library functions called from game code.
+- `psxscan.py` follows control flow through a PS-X EXE or a raw overlay. It reports functions, BIOS call stubs, I/O register access (direct, and through the data words the libraries keep register addresses in), GTE use and calls that leave the binary. Give `--lib-start` the first address of the linked libraries to count the library boundary: library functions called from game code. `--boundary FILE` lists them, and `--identify --libraries FILE` writes a guess at which library sits where.
 
 Keep reports and extracted files local. Only publish names, addresses and hashes, after review.
 

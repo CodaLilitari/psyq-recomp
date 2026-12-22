@@ -1,6 +1,8 @@
 """Tests for tools/psxscan.py on synthetic MIPS code assembled here (no game data)."""
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import struct
 import sys
@@ -101,6 +103,24 @@ class PsxScanTest(unittest.TestCase):
         self.assertIn(labels[self.labels["func"]][0], ("libcd", "libgpu"))
         self.assertEqual(labels[self.labels["printf"]][0], "bios")
         self.assertEqual(labels[self.labels["gte"]][0], "libgte")
+
+    def test_tables(self) -> None:
+        """--boundary lists what the game calls in the libraries, --libraries the ranges of two or more."""
+        boundary, libraries = (os.path.join(self.tmp.name, name) for name in ("boundary.tsv", "libraries.tsv"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            psxscan.main([self.path, "--lib-start", hex(self.labels["func"]), "--identify",
+                          "--boundary", boundary, "--libraries", libraries])
+        with open(boundary, encoding="utf-8") as handle:
+            rows = [line.rstrip("\n").split("\t") for line in handle]
+        self.assertEqual(rows[0], ["address", "bytes", "jal_callers", "bios", "hardware", "gte_ops"])
+        self.assertEqual([row[0] for row in rows[1:]],
+                         [f"{self.labels[name]:#010x}" for name in ("func", "printf", "gte")])
+        self.assertEqual(rows[1][2:], ["1", "", "cdrom:1,gpu:1", "0"])
+        self.assertEqual(rows[2][3], "A(3F) printf")
+        with open(libraries, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "library\tstart\tlast_function\tfunctions\tdirect_evidence\n")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            psxscan.main([self.path, "--boundary", boundary])
 
     def test_raw_overlay_needs_base(self) -> None:
         raw = os.path.join(self.tmp.name, "raw.ovr")

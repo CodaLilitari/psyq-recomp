@@ -325,8 +325,8 @@ class Emitted(unittest.TestCase):
         a.label("return_ra")
         a.jalr(RA, ZERO); a.li(V0, 9)     # true return through the incoming ra
         prog = analysis.analyse(analysis.Image(BASE, a.assemble()), {BASE, a.labels["leaf"]})
-        self.assertNotIn(a.labels["unreachable"], prog.code)
         self.assertNotIn(a.labels["unreachable"], prog.functions[BASE].body)
+        self.assertIn(a.labels["unreachable"], prog.unreferenced)          # a function of its own, not the entry's
         self.compare(a, ["entry", "leaf", "via_ra", "return_ra"], name="jalr_zero")
 
     def test_return_through_another_register(self):

@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import collections
+import re
 import sys
 from pathlib import Path
 
@@ -256,7 +257,7 @@ def scan(binary: analysis.Image, extra_roots: set[int] | None = None) -> dict:
         "code": code, "functions": ordered, "callers": callers, "callees": callees, "jal": jal_counts,
         "external": external, "bios": stubs, "bios_calls": bios_calls, "strings": strings,
         "hardware": hardware, "sites": sites, "io_variables": io_variables, "gte": gte,
-        "gte_commands": gte_commands, "pointer_roots": pointer_roots,
+        "gte_commands": gte_commands, "pointer_roots": pointer_roots, "unreferenced": program.unreferenced,
     }
 
 
@@ -366,7 +367,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--identify", action="store_true",
                         help="with --lib-start, guess each function's library by behaviour and add "
                              "library_guess/evidence columns to --tsv")
+    parser.add_argument("--boundary", help="with --lib-start, write the library functions game code calls to this TSV")
+    parser.add_argument("--libraries", help="with --identify, write the ranges of each library to this TSV: first and "
+                                            "last function, how many, and how many by their own registers, GTE use or "
+                                            "calls into libspu rather than by their neighbours")
     args = parser.parse_args(argv)
+    if args.boundary and args.lib_start is None or args.libraries and not (args.identify and args.lib_start is not None):
+        parser.error("--boundary needs --lib-start; --libraries needs --lib-start and --identify")
 
     binary = Binary(args.binary, args.base)
     roots = {int(x, 0) for x in args.roots.split(",") if x.strip()} if args.roots else None
@@ -377,7 +384,8 @@ def main(argv: list[str] | None = None) -> int:
           + (f", entry {binary.entry:#010x}" if binary.entry is not None else ""))
     print(f"code                 {4 * len(r['code'])} bytes reached ({100 * 4 * len(r['code']) / len(binary.code):.1f}%)")
     print(f"function starts      {len(functions)} ({len(r['jal'])} called with jal, "
-          f"{len(r['pointer_roots'])} found through code pointers in data)")
+          f"{len(r['pointer_roots'])} found through code pointers in data; nothing here refers to "
+          f"{len(r['unreferenced'])})")
     by_table = collections.Counter(t for t, _ in bios.values())
     print(f"BIOS call stubs      {len(bios)}  " + "  ".join(f"{t}: {n}" for t, n in sorted(by_table.items())))
     groups = collections.Counter()
@@ -416,38 +424,50 @@ def main(argv: list[str] | None = None) -> int:
     labels: dict[int, tuple[str, str]] = {}
     if args.identify and lib_start is not None:
         labels = identify(r, lib_start)
-        ranges: list[tuple[str, int, int]] = []
+        ranges: list[tuple[str, list[int]]] = []
         for function in functions:
             library = labels[function][0]
             if ranges and ranges[-1][0] == library:
-                ranges[-1] = (library, ranges[-1][1], function)
+                ranges[-1][1].append(function)
             else:
-                ranges.append((library, function, function))
+                ranges.append((library, [function]))
         print("library identification (by behaviour; every label a hypothesis):")
         counts = collections.Counter(labels[f][0] for f in functions)
         print("    " + "  ".join(f"{name}: {n}" for name, n in counts.most_common()))
-        for library, first, last in ranges:
-            if library not in ("game", "bios") and last != first:
-                print(f"    {library:<10} {first:#010x}..{last:#010x}")
+        ranges = [(library, run) for library, run in ranges if library != "game" and len(run) > 1]
+        for library, run in ranges:
+            if library != "bios":
+                print(f"    {library:<10} {run[0]:#010x}..{run[-1]:#010x}")
+        if args.libraries:
+            own = re.compile(r"touches |\d+ |calls .* touches no SPU")
+            with open(args.libraries, "w", encoding="utf-8", newline="\n") as out:
+                out.write("library\tstart\tlast_function\tfunctions\tdirect_evidence\n")
+                for library, run in ranges:
+                    direct = sum(bool(own.match(labels[f][1])) for f in run)
+                    out.write(f"{library}\t{run[0]:#010x}\t{run[-1]:#010x}\t{len(run)}\t{direct}\n")
+            print(f"wrote {len(ranges)} library ranges to {args.libraries}")
 
+    def basics(index: int) -> str:
+        start = functions[index]
+        end = functions[index + 1] if index + 1 < len(functions) else binary.end
+        stub_text = ""
+        if stub := bios.get(start):
+            stub_text = f"{stub[0]}({stub[1]:02X})" + (f" {BIOS_NAMES[stub]}" if stub in BIOS_NAMES else "")
+        hw = ",".join(f"{g}:{n}" for g, n in sorted(hardware.get(start, {}).items()))
+        return f"{start:#010x}\t{end - start}\t{r['jal'].get(start, 0)}\t{stub_text}\t{hw}\t{gte.get(start, 0)}"
+
+    columns = "address\tbytes\tjal_callers\tbios\thardware\tgte_ops"
+    if args.boundary:
+        with open(args.boundary, "w", encoding="utf-8", newline="\n") as out:
+            out.write(columns + "\n")
+            out.writelines(basics(i) + "\n" for i, start in enumerate(functions) if start in boundary)
+        print(f"wrote {len(boundary)} library functions called from game code to {args.boundary}")
     if args.tsv:
         with open(args.tsv, "w", encoding="utf-8", newline="\n") as out:
-            columns = "address\tbytes\tjal_callers\tbios\thardware\tgte_ops"
-            if lib_start is not None:
-                columns += "\tlibrary\tcalled_from_game"
-            if labels:
-                columns += "\tlibrary_guess\tevidence"
-            out.write(columns + "\n")
+            out.write(columns + ("\tlibrary\tcalled_from_game" if lib_start is not None else "")
+                      + ("\tlibrary_guess\tevidence" if labels else "") + "\n")
             for index, start in enumerate(functions):
-                end = functions[index + 1] if index + 1 < len(functions) else binary.end
-                stub = bios.get(start)
-                stub_text = ""
-                if stub:
-                    stub_text = f"{stub[0]}({stub[1]:02X})"
-                    if stub in BIOS_NAMES:
-                        stub_text += f" {BIOS_NAMES[stub]}"
-                hw = ",".join(f"{g}:{n}" for g, n in sorted(hardware.get(start, {}).items()))
-                row = f"{start:#010x}\t{end - start}\t{r['jal'].get(start, 0)}\t{stub_text}\t{hw}\t{gte.get(start, 0)}"
+                row = basics(index)
                 if lib_start is not None:
                     row += f"\t{'yes' if start >= lib_start else ''}\t{'yes' if start in boundary else ''}"
                 if labels:

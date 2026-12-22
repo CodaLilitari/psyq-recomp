@@ -45,6 +45,16 @@ For testing, both agent modes take `--vram-in`, [psxonline.py](../tools/psxonlin
 
 A game's function table can change with this version, so rebuild it, and use the same revision at both ends of an online match.
 
+### Functions the recompiler missed
+
+Starting each of *Special Forces*' 18 levels directly found four that stopped with an address where no function was known: 3, 6, 7 and 8 as they loaded, and 3 a second time in a fight. In each case the function existed but the recompiler had not found it, because its address was kept somewhere the analysis did not look:
+
+- **An empty function** (`jr ra`, `nop`) at the start of a level's code, named by a word of the level's data. It has no prologue and nothing before it that returns.
+- **An address split by a jump**: `lui`, `j`, and the low half in the jump's delay slot.
+- **A function that follows an endless loop or a tail jump** instead of a return, named only by the data of other files.
+
+The first two are now recognised. The third needed a rule instead of another shape: whatever lies between the known functions is recompiled too if it holds together as one ([architecture.md](architecture.md#4-what-exists), `uncovered_roots` in [analysis.py](../recomp/mips/analysis.py)). For *Special Forces* that is 175 more functions in the executable (2,316 now) and 15 in its overlays, 3% more code, and it finds without help the eight functions OpenMKSF had listed by hand after earlier stops. The same test dropped 14 pieces of overlay data that had been recompiled as functions. Nothing that ran before changed: the seven pinned runs match cycle for cycle. **Any game recompiled with an earlier version can have the same gaps.** OpenEhrgeiz and OpenTerasKasi moved over the same evening, just before this change, and get it with their next pin. What an overlay refers to is found either way ([above](#faults-the-two-games-found)); the rest is for what only a data file names.
+
 ### Moving a game to this version
 
 Both games followed these steps. For the next one:
@@ -149,8 +159,8 @@ Library identification for the first game is complete. A second surveyed PSY-Q g
 - **The BIOS acknowledges root counter interrupts itself** (unless `ChangeClearRCnt` says not to) and delivers their events. Without that handler, timer 2's interrupt stayed raised, the CPU took it again at once, and libetc gave up with `intr timeout(0040:004d)`.
 - **libgte patches the BIOS's exception handler** (`_patch_gte`, through `GetC0Table`). Our tables hold trap entries, not BIOS code, so the check for the code it patches fails and it moves on; that is harmless while interrupts are handled natively.
 - `jr ra` is a C `return`. Code that sets `ra` to something else and jumps (context switches, `longjmp`) needs a native override, not the generated function. `setjmp`'s second return (the BIOS's `SaveState` and the custom exit) is the exception: the analysis makes it a function start, and the custom exit calls it.
-- Generated code calls `psx_call` for every indirect call; an address with no function stops the run with the caller's address. Add missing starts to the game's config (`roots`, or `overlay_roots` by overlay name).
-- **Overlays share regions, so the main program's calls into a region are meant for whichever overlay is loaded.** Taken as starts everywhere, `0x80122A80` landed on a delay slot inside a function of `level4b.ovr` and broke the emitter. Now a call target becomes an overlay's function start only where it is not inside code the overlay already has.
+- Generated code calls `psx_call` for every indirect call; an address with no function stops the run with the caller's address. Since 21 December the analysis also recompiles functions nothing refers to, so this should be rare: OpenMKSF dropped eight of its nine hand-added roots, and the ninth is an address in the middle of a library function. Add what is still missing to the game's config (`roots`, or `overlay_roots` by overlay name).
+- **Overlays share regions, so the main program's calls into a region are meant for whichever overlay is loaded.** Taken as starts everywhere, `0x80122A80` landed on a delay slot inside a function of `level4b.ovr` and broke the emitter. Now a call target becomes an overlay's function start only where it is not inside code the overlay already has, and only if the code from there holds together as a function: in 11 of the 18 level overlays such an address lands on data.
 - **A pad library may probe for a DualShock** (`43h`, `45h`). It does: *Special Forces*' library sends `42h`, `43h` and `45h` in rotation (the report now counts selections by command). The pad has been an analog pad with the configuration protocol since 16 December (`sio0.c`), because with `45h` unanswered the game called the controller disconnected in its first mission.
 - **On Windows, `gcc` on PATH may be the wrong one.** Free Pascal installs a gcc 2.95 that cannot compile C11. The build scripts and the tests skip a compiler that fails a C11 probe; `CC` or `--cc` picks one explicitly.
 
