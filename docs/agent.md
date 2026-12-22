@@ -4,7 +4,7 @@ The [SDL player](../runtime/play.c) has two protocols for deterministic offline 
 
 | Windows project | Native mode | MCP setup |
 | --- | --- | --- |
-| OpenMKSF retail or prototype | `--agent-stdio`, one controller | [OpenMKSF setup and recorded routes](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.2/docs/agent.md) |
+| OpenMKSF retail or prototype | `--agent-stdio`, one controller | [OpenMKSF setup and recorded routes](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/agent.md) |
 | OpenEhrgeiz and OpenTerasKasi | `--agent`, two controllers | [Shared adapter](#use-from-an-mcp-client) |
 
 ## Use from an MCP client
@@ -50,7 +50,7 @@ See the [compiled pipe tests](../tests/agent_cases.py) and [adapter tests](../te
 
 ## Single-player JSON protocol
 
-The [play front end](../runtime/play.c) provides a local stdio interface for test harnesses and game-specific adapters. Use Preview 3 or later. The second controller stays disconnected. This mode is mutually exclusive with `--agent`. Start a fresh process in a private, writable directory and connect separate stdin, stdout and stderr pipes.
+The [play front end](../runtime/play.c) provides a local stdio interface for test harnesses and game-specific adapters. The second controller stays disconnected. This mode is mutually exclusive with `--agent`. Start a fresh process in a private, writable directory and connect separate stdin, stdout and stderr pipes.
 
 ```sh
 play GAME.EXE --agent-stdio --disc GAME.BIN

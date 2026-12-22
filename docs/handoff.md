@@ -2,7 +2,7 @@
 
 ## Pick up here (22 December 2026)
 
-Red reviewed everything added since 15 December. The toolkit is now free of translated library code, and each replacement has been compared with the function it stands in for. The same evening OpenEhrgeiz and OpenTerasKasi moved to this version, and playing them turned up [more faults here](#faults-the-two-games-found). The recompiler finds functions [it used to miss](#functions-the-recompiler-missed), and there are [new tools](#getting-to-any-part-of-a-game) for going through a game. No release has been cut from this state yet; Preview 3 is older.
+Red reviewed everything added since 15 December. The toolkit is now free of translated library code, and each replacement has been compared with the function it stands in for. The same evening OpenEhrgeiz and OpenTerasKasi moved to this version, and playing them turned up [more faults here](#faults-the-two-games-found). The recompiler finds functions [it used to miss](#functions-the-recompiler-missed), and there are [new tools](#getting-to-any-part-of-a-game) for going through a game. [Preview 4](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.4) is the first release in this state, and [OpenMKSF Preview 3](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.3) is built on it. Previews 1 to 3 are withdrawn.
 
 ### Library code taken out
 
@@ -12,7 +12,7 @@ On 16 and 17 December, 207 functions went into `runtime/libetc.c`, `libgpu.c`, `
 - **What had to be written.** Only what touches hardware: callbacks, interrupt masks and VSync in the new [libetc.c](../runtime/libetc.c), and the root counters in [libapi.c](../runtime/libapi.c). Both come from psx-spx and from calling the originals and watching what comes out.
 - **What that switched off.** The interrupt controller and the timers, the last two device models. OpenMKSF runs its seven pinned cases, in both builds, with all eight off.
 - **What stayed.** `libpad.c`, `libcd_direct.c`, `libmcrd.c`, `libgpu_direct.c`, `libpress.c` and `libspu.c`, Vespera's of 17 December, were written from behaviour. They carry none of the marks [test_clean_room.py](../tests/test_clean_room.py) looks for; the removed files carried 191 to 1,372 each.
-- **Where the old files still are.** In Git before `da25415`, and in the source of Previews 1, 2 and 3. Take nothing from them.
+- **Where the old files still are.** In Git before `da25415`, which includes the tags of Previews 1, 2 and 3. Their releases were withdrawn on 22 December for this reason. Take nothing from them.
 
 ### Faults the comparison found
 
@@ -40,6 +40,8 @@ The pinned runs of [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz) an
 - **A movie never ended by itself.** The native `StSetStream` ignored the two functions a game gives it. *Masters of Teräs Käsi* waits for the second one, so each of its movies ran on into the next one on the disc until someone pressed Start. No probe script had called the movie functions. They are now written from what the original does, and the new [compare_streams.py](../tools/compare_streams.py) finds no difference in 5,000 made-up movies with that game's library, 1,000 with each of the five *Ehrgeiz* programs that have it, 1,500 with *Special Forces*', and 1,000 with that of its 1999 prototype.
 - **The player window gave up on a still, silent screen** after 59 frames. Only the headless runner should.
 - **An overflowing `add` always stopped the run**, also where the game's own code does it in play. A game can now choose to wrap and count instead (`psx_overflow_wraps`, off by default).
+- **The player's window** was 960 × 720 on every screen, a quarter of the width of a 4K one. It fits itself to the screen now, and a port can put its name on it (`--title`).
+- **A memory card file of the wrong size** was refused with two messages, the second of them about something else. The card code says what is wrong itself now, once.
 - **The MCP adapter could report a failed stop on Windows**, which holds a session's folder for a moment after the player has gone. It now tries again for up to two seconds.
 
 For testing, both agent modes take `--vram-in`, [psxonline.py](../tools/psxonline.py) passes further options to both peers, [psxmcp.py](../tools/psxmcp.py) runs with all eight device models off and asks a game's setup module for start options, a case for [psxruns.py](../tools/psxruns.py) can compare the memory card it leaves, and `compare_calls.py --partial` lets games share scripts.
@@ -82,22 +84,23 @@ Both games followed these steps. For the next one:
 
 ### Checks
 
-- `python -B -m unittest discover tests -v`: 235 tests, on Linux with gcc and clang (22 December).
+- `python -B -m unittest discover tests -v`: 236 tests, on Linux with gcc and clang and on Windows 11 with the clang that OpenMKSF bundles (22 December). Four of them are skipped on Windows, because snapshots need `fork`.
 - **OpenMKSF**, both builds, gives its seven recorded runs and all [33 levels](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/levels.md) exactly, cycle counts included, with everything here up to the movie ring. With the movie ring, retail's `movie-1200` and `title-6000` still match, and `warehouse-16000` ends on almost the same picture, six cycles later: the original writes a header for every sector, ours used to write one for each frame, and *Special Forces* later reads some of that memory before it sets it. All 1,212 movie frames still come at the same moments. OpenMKSF recorded its retail references again with this version, from the Warehouse on; half of the levels end on another moment of the same scene. None of the prototype's 19 changed.
 - **Windows, under Wine.** [psxpackage.py](../tools/psxpackage.py) built both games' release ZIPs with the compiler and Python it bundles, without the launcher window, which needs Microsoft's C# compiler. Each ZIP's one-time setup then built its game from the disc, and those Windows players gave all 19 recorded runs exactly, cycle counts included. The MCP adapter ran every preset the same way. OpenMKSF's headless runners, cross-compiled with mingw-w64 on 22 December, matched in every case tried, three levels among them.
-- **Still to be checked on a real Windows PC:** the launcher window, the player window with Direct3D 12 or Vulkan, sound output and controllers.
+- **A real Windows PC** (Windows 11, Direct3D 12) ran OpenMKSF Preview 3 on this version: setup, every recorded run, all 33 levels, and a session in the window with the keyboard ([its handoff](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/handoff.md#preview-3-22-december) has the list).
+- **Still to be checked there:** controllers, sound by ear, Vulkan since these changes, and the launchers of OpenEhrgeiz and OpenTerasKasi with this version.
 
 ## Earlier handoff (19 December 2026)
 
-Preview 3 supports [OpenMKSF Preview 2](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.2). Both editions include [one-time GUI setup](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.2/docs/windows-launcher.md) and a single-player [JSON protocol](agent.md#single-player-json-protocol). Keep the two-controller `--agent` protocol for the existing shared adapter. Test both protocols after changing the frame hook or input timing.
+Preview 3 went with OpenMKSF Preview 2. Both editions include [one-time GUI setup](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/windows-launcher.md) and a single-player [JSON protocol](agent.md#single-player-json-protocol). Keep the two-controller `--agent` protocol for the existing shared adapter. Test both protocols after changing the frame hook or input timing.
 
-[Preview 2](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.2) ships in both [v0.3.0 game launchers](../README.md#play-on-windows). It adds [offline player control](agent.md), [Windows packaging](../tools/psxpackage.py) and an [opt-in update helper](../tools/psxupdate.py). The two client projects own the GUI, disc verification and player build. When changing the app digest, test both extraction and packaging on Windows. The manifest sorts hashes by POSIX relative path. The [updater tests](../tests/test_psxupdate.py) use local fixtures without a network connection.
+Preview 2 ships in both [v0.3.0 game launchers](../README.md#play-on-windows). It added [offline player control](agent.md), [Windows packaging](../tools/psxpackage.py) and an [opt-in update helper](../tools/psxupdate.py). The two client projects own the GUI, disc verification and player build. When changing the app digest, test both extraction and packaging on Windows. The manifest sorts hashes by POSIX relative path. The [updater tests](../tests/test_psxupdate.py) use local fixtures without a network connection.
 
 See [keyboard and gamepads](../README.md#keyboard-and-gamepads) for port selection, script priority and digital stick translation. The [SDL tests](../tests/test_frontends.py) use virtual devices and an in-process event queue. The [keyboard cases](../tests/keyboard_cases.py) also check input ownership on two loopback peers.
 
 In preview 2, [control-flow regressions](../tests/test_emit.py) cover direct entry to a delay slot, invalid function entries and backward switch targets. [Scripted runs](../tools/psxruns.py) and [online verification](../tools/psxonline.py) now share checks across clients. The game projects retain their own target names, manifests, controller scripts and relay factories.
 
-The earlier [preview 1](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.1) includes the toolkit fixes used by the [OpenMKSF Windows preview](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.1). The launchers use [38da0d5](https://github.com/CodaLilitari/psyq-recomp/commit/38da0d58033b35cf4dca8358846277524b59d79c). That preview predates the shared checkers and later control-flow fixes.
+The earlier preview 1 included the toolkit fixes used by the first OpenMKSF Windows preview. Its launchers used [38da0d5](https://github.com/CodaLilitari/psyq-recomp/commit/38da0d58033b35cf4dca8358846277524b59d79c). That preview predates the shared checkers and later control-flow fixes.
 
 - Regenerate and recompile local game code after upgrading. [Emitter tests](../tests/test_emit.py) cover dependent loads, local targets, reads to register zero and jumps without a link.
 - [Runner behavior](../README.md#runner-behavior) covers stop codes, Escape, GPU rendering and online projection. Use the same toolkit revision at both ends of a netplay session.

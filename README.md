@@ -2,13 +2,13 @@
 
 A clean-room toolkit for native PC ports of PlayStation games built with Sony's PSY-Q libraries. The plan: translate the game's own MIPS R3000A code into C ahead of time, and stop the PlayStation at the library boundary. Calls into libgpu, libgte, libcd, libspu, libpad, libetc and the rest land in native code. Models of the console's chips exist only as the baseline those replacements are checked against, and are switched off as each family is replaced. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp) and works the same way.
 
-**Developer Preview 3 · v0.1.0-preview.3 · 19 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.3) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.2)
+**Developer Preview 4 · v0.1.0-preview.4 · 22 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.4) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.3)
 
 ## Play on Windows
 
 ### OpenEhrgeiz and OpenTerasKasi
 
-The [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/tag/v0.3.0) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/releases/tag/v0.3.0) v0.3.0 releases bundle toolkit Preview 2. Each Windows x64 ZIP includes its own graphical launcher, compiler, Python and SDL3. No separate toolkit download is needed.
+The [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/tag/v0.3.0) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/releases/tag/v0.3.0) v0.3.0 releases bundle toolkit Preview 2, from before [translated library code was taken out](docs/handoff.md#library-code-taken-out). Each Windows x64 ZIP includes its own graphical launcher, compiler, Python and SDL3. No separate toolkit download is needed.
 
 | [OpenEhrgeiz · Windows ZIP](https://github.com/CodaLilitari/OpenEhrgeiz/releases/download/v0.3.0/OpenEhrgeiz-US-win64.zip) | [OpenTerasKasi · Windows ZIP](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.0/OpenTerasKasi-US-win64.zip) |
 | --- | --- |
@@ -19,20 +19,20 @@ Extract the entire ZIP, open the game’s EXE and select your original US disc i
 
 ### OpenMKSF
 
-[OpenMKSF Preview 2](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.2) includes a one-time graphical setup for each disc. Players can use these Windows x64 ZIPs without installing the toolkit, Python or a compiler separately.
+[OpenMKSF Preview 3](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.3) includes a one-time graphical setup for each disc, and a level select. Players can use these Windows x64 ZIPs without installing the toolkit, Python or a compiler separately.
 
 | US retail · June 2000 | Prototype · May 11, 1999 |
 | --- | --- |
-| ![Retail one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.2/docs/launcher-us.png) | ![Prototype one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.2/docs/launcher-p1999.png) |
-| [Download retail](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.2/OpenMKSF-US-win64.zip) · `OpenMKSF-US.exe` | [Download prototype](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.2/OpenMKSF-Prototype-win64.zip) · `OpenMKSF-Prototype.exe` |
+| ![Retail one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.3/docs/launcher-us.png) | ![Prototype one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.3/docs/launcher-p1999.png) |
+| [Download retail](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.3/OpenMKSF-US-win64.zip) · `OpenMKSF-US.exe` | [Download prototype](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.3/OpenMKSF-Prototype-win64.zip) · `OpenMKSF-Prototype.exe` |
 
-Extract the whole ZIP and double-click the EXE beside `app`. Browse for your own matching BIN or single-track CUE with its BIN, then click **Set up and play**. The launcher verifies and builds locally. Open the same EXE to play next time. Both editions keep their own disc copy and save. [Illustrated setup and controls](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.2/docs/windows-launcher.md) · [ZIP checksums](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.2/SHA256SUMS.txt)
+Extract the whole ZIP and double-click the EXE beside `app`. Browse for your own matching BIN or single-track CUE with its BIN, then click **Set up and play**. The launcher verifies and builds locally. Open the same EXE to play next time. Both editions keep their own disc copy and save. [Illustrated setup and controls](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/windows-launcher.md) · [ZIP checksums](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.3/SHA256SUMS.txt)
 
 ## Toolkit overview
 
 The toolkit includes disc and control-flow analysis, a MIPS recompiler with overlay support, a C11 runtime and two front ends. Use the headless runner for scripted comparisons or the SDL3 player for interactive runs. The [architecture guide](docs/architecture.md) covers the native PSY-Q replacements and reference device models.
 
-OpenEhrgeiz, OpenTerasKasi and both OpenMKSF editions run through movies, title and gameplay with `--disable-device sio0,cdrom,gpu,mdec,spu,dma,irq,timers`: every model of a PlayStation device is off, and the game's library calls land in native code (since 21 December; Preview 3 leaves the interrupt controller and timers on). Each replacement is [checked against the original](#check-a-replacement-against-the-original). The SDL3 GPU renderer supports Vulkan and Direct3D 12, internal scaling from 1× to 8×, expanded widescreen, texture replacement and mouse aiming.
+OpenEhrgeiz, OpenTerasKasi and both OpenMKSF editions run through movies, title and gameplay with `--disable-device sio0,cdrom,gpu,mdec,spu,dma,irq,timers`: every model of a PlayStation device is off, and the game's library calls land in native code. Preview 4 is the first release in this state. Each replacement is [checked against the original](#check-a-replacement-against-the-original). The SDL3 GPU renderer supports Vulkan and Direct3D 12, internal scaling from 1× to 8×, expanded widescreen, texture replacement and mouse aiming.
 
 [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
 
@@ -40,21 +40,21 @@ OpenEhrgeiz, OpenTerasKasi and both OpenMKSF editions run through movies, title 
 
 ## Screenshots
 
-These 17 December [renderer examples](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.2/docs/screenshots/README.md) include optional widescreen and local texture packs. The Windows launcher starts at 4:3.
+These 17 December [renderer examples](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/screenshots/README.md) include optional widescreen and local texture packs. The Windows launcher starts at 4:3.
 
 [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) (both US retail and the May 11, 1999 prototype) running on `psyq-recomp`'s SDL3 GPU renderer (`direct3d12`, `4x` internal HD scale), captured with six of the eight device models switched off (since 21 December it is all eight):
 
 | US Retail — 4:3 Baseline (`--aspect 4:3`) | US Retail — 16:9 Widescreen (`--widescreen`) |
 | :---: | :---: |
-| ![OpenMKSF 4:3 at 4x HD](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.2/docs/screenshots/us-warehouse-4x-43.png) | ![OpenMKSF 16:9-wide at 4x HD](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.2/docs/screenshots/us-warehouse-4x-wide.png) |
+| ![OpenMKSF 4:3 at 4x HD](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.3/docs/screenshots/us-warehouse-4x-43.png) | ![OpenMKSF 16:9-wide at 4x HD](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.3/docs/screenshots/us-warehouse-4x-wide.png) |
 
 | US Retail — 4x HD Texture Pack (`--texture-pack`) | May 1999 Prototype — Cut Agent Select (`--target p1999`) |
 | :---: | :---: |
-| ![OpenMKSF with 4x HD Texture Pack](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.2/docs/screenshots/us-warehouse-4x-wide-hdpack.png) | ![OpenMKSF May 1999 Prototype Agent Select](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.2/docs/screenshots/p1999-select-agent-4x.png) |
+| ![OpenMKSF with 4x HD Texture Pack](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.3/docs/screenshots/us-warehouse-4x-wide-hdpack.png) | ![OpenMKSF May 1999 Prototype Agent Select](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.3/docs/screenshots/p1999-select-agent-4x.png) |
 
 | May 1999 Prototype — Jax Hong Kong (`--widescreen`) | May 1999 Prototype — Sonya + 4x HD Pack (`--texture-pack`) |
 | :---: | :---: |
-| ![OpenMKSF May 1999 Prototype Jax 16:9-wide](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.2/docs/screenshots/p1999-jax-4x-wide.png) | ![OpenMKSF May 1999 Prototype Sonya 4x HD Pack](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.2/docs/screenshots/p1999-sonya-4x-wide-hdpack.png) |
+| ![OpenMKSF May 1999 Prototype Jax 16:9-wide](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.3/docs/screenshots/p1999-jax-4x-wide.png) | ![OpenMKSF May 1999 Prototype Sonya 4x HD Pack](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.3/docs/screenshots/p1999-sonya-4x-wide-hdpack.png) |
 
 ## Why
 
@@ -133,9 +133,13 @@ python -B tools/compare_streams.py --exe GAME.EXE --config game.json --src src -
 
 The keyboard map uses physical key positions on a US keyboard. With `--kb-layout wasd`, P1 can move with WASD or arrows. E or Space, F, V and C are Cross, Circle, Square and Triangle. Left Ctrl and R are L1 and R1. Q and Left Shift are L2 and R2. Z and X are the stick clicks. Tab or Right Shift selects, and Enter starts. P2 keeps the same keys in both layouts.
 
-Use `--stick-dpad` to translate left-stick motion into digital directions as well as analog readings. Without that flag, use the physical D-pad for digital movement. A keyboard direction or D-pad press takes precedence over the stick on the same axis. F11 toggles fullscreen.
+Use `--stick-dpad` to translate left-stick motion into digital directions as well as analog readings. Without that flag, use the physical D-pad for digital movement. A keyboard direction or D-pad press takes precedence over the stick on the same axis.
 
 `--input` and `--input2` replace live input independently on each offline port. An online peer uses the primary controls or `--input`, including when joining as player two. The runner rejects conflicting sources for the remote player. [Frontend tests](tests/test_frontends.py) exercise the guest's BIOS and native library packets using SDL keyboard events and virtual gamepads.
+
+### The window
+
+The window opens in the middle of the screen, as large as three quarters of it allow in whole steps of 320 × 240 and never below three steps. `--scale N` picks the number of steps, `--title TEXT` puts the port's name on it, and F11 toggles fullscreen.
 
 ### Runner behavior
 
@@ -155,7 +159,7 @@ Netplay peers must use the same widescreen projection. The handshake checks it b
 
 For those two games, the [MCP adapter](tools/psxmcp.py) uses `--agent` after setup. The [protocol and tests](docs/agent.md) describe how to start a separate player, advance either controller and inspect a rendered frame from a local stdio client.
 
-OpenMKSF ships its [own Windows packager](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.2/tools/package_windows.py) and [single-player MCP adapter](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.2/docs/agent.md). It uses the [`--agent-stdio` interface](docs/agent.md#single-player-json-protocol) in Preview 3. Update checks are opt-in, and each download needs the player's approval.
+OpenMKSF ships its [own Windows packager](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/tools/package_windows.py) and [single-player MCP adapter](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/agent.md). It uses the [`--agent-stdio` interface](docs/agent.md#single-player-json-protocol). Update checks are opt-in, and each download needs the player's approval.
 
 ## No game data, no SDK code
 
