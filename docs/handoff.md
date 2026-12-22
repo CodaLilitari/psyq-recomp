@@ -2,7 +2,7 @@
 
 ## Pick up here (21 December 2026)
 
-Red reviewed everything added since 15 December. The toolkit is now free of translated library code, and each replacement has been compared with the function it stands in for. No release has been cut from this state yet; Preview 3 is older.
+Red reviewed everything added since 15 December. The toolkit is now free of translated library code, and each replacement has been compared with the function it stands in for. The same evening OpenEhrgeiz and OpenTerasKasi moved to this version, and playing them turned up [more faults here](#faults-the-two-games-found). No release has been cut from this state yet; Preview 3 is older.
 
 ### Library code taken out
 
@@ -27,23 +27,43 @@ On 16 and 17 December, 207 functions went into `runtime/libetc.c`, `libgpu.c`, `
 
 Three differences are deliberate, and the code says so: an empty rectangle clears nothing, `ClearOTagR` ends its list with `00FFFFFFh`, and reading past the end of a card file stays an error.
 
+### Faults the two games found
+
+The pinned runs of [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi) all passed. Playing every mode, fighter and arena found these. Each fix has a test.
+
+- **Functions only overlays use were never recompiled.** Entering *Ehrgeiz*'s Practice mode, or Han Solo's running kick in *Masters of Teräs Käsi*, stopped the game with "no function is known". [psxrecomp.py](../recomp/psxrecomp.py) now analyses overlays and main program together ([architecture](architecture.md#4-what-exists)).
+- **A return through a saved register** was taken for a jump and stopped the run.
+- **`DrawOTag` read its list too early.** A game can add to a list after submitting it, and did, for the prompts of its save screens. The list now waits until the game could notice.
+- **libapi's `firstfile` found no memory card files**, because the kernel's device table was missing. *Ehrgeiz* could neither finish a save nor load one.
+- **`StopCallback`** left interrupts on in the status register, and it and `RestartCallback` always answered 0. **`CdRead`** without a new `CdlSetloc` carried on after the last sector instead of starting at the same place again.
+- **The player window gave up on a still, silent screen** after 59 frames. Only the headless runner should.
+- **An overflowing `add` always stopped the run**, also where the game's own code does it in play. A game can now choose to wrap and count instead (`psx_overflow_wraps`, off by default).
+- **The MCP adapter could report a failed stop on Windows**, which holds a session's folder for a moment after the player has gone. It now tries again for up to two seconds.
+
+For testing, both agent modes take `--vram-in`, [psxonline.py](../tools/psxonline.py) passes further options to both peers, [psxmcp.py](../tools/psxmcp.py) runs with all eight device models off and asks a game's setup module for start options, a case for [psxruns.py](../tools/psxruns.py) can compare the memory card it leaves, and `compare_calls.py --partial` lets games share scripts.
+
+A game's function table can change with this version, so rebuild it, and use the same revision at both ends of an online match.
+
 ### Moving a game to this version
 
-[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi) pin `356dffd`, so they build as before until someone moves the pin. Then:
+Both games followed these steps. For the next one:
 
 1. **Build lists.** Drop `libcd.c`, `libgte.c` and `libgpu.c` from `RUNTIME_SOURCES`; add `libapi.c`.
-2. **libetc.** `psx_libetc_block_init`, `psx_libetc_block_open`, `psx_libetc_block_close` and `psx_libcd_install_handler` are gone, and `psx_libetc_vsync` takes no layout. Override the library's public entry points instead, as [OpenMKSF's libetc_glue.c](https://github.com/CodaLilitari/OpenMKSF/blob/main/src/libetc_glue.c) does. Override all of the ones the game or its libraries call, or none: the new libetc keeps its own state and never runs the library's interrupt handler.
+2. **libetc.** `psx_libetc_block_init`, `psx_libetc_block_open`, `psx_libetc_block_close` and `psx_libcd_install_handler` are gone, and `psx_libetc_vsync` takes no layout. Override the library's public entry points instead, as [OpenMKSF's libetc_glue.c](https://github.com/CodaLilitari/OpenMKSF/blob/main/src/libetc_glue.c) does. Override all of the ones the game or its libraries call, or none: the new libetc keeps its own state and never runs the library's interrupt handler. Then look for library code that reads the interrupt mask or writes sound registers itself. *Ehrgeiz*'s pad driver and `SsInit` do, and each needed a [function of its own](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/src/sequencer.c).
 3. **libapi.** The same for the root counters, if the game uses them ([libapi_glue.c](https://github.com/CodaLilitari/OpenMKSF/blob/main/src/libapi_glue.c)).
 4. **libcd.** `psx_libcd_direct_init` has a third argument, the address of the game's `ResetCallback`, or 0.
-5. **libgpu.** `ClearImage2` and `GetDispEnv` have their own functions. Check that the glue does not send them to `ClearImage` and `GetDrawEnv`.
+5. **libgpu.** `ClearImage2` and `GetDispEnv` have their own functions. Check that the glue does not send them to `ClearImage` and `GetDrawEnv`. If the game clears its lists with `ClearOTag`, send that to `psx_libgpu_direct_clear_otag`, as `ClearOTagR` has its own: a list about to be cleared has to be drawn first.
 6. **Callbacks** from libgpu and libcd now arrive as the interrupts they stand for: not while the game has interrupts off, and never inside one another ([architecture](architecture.md#2-psy-q-libraries-replaced)).
-7. **Compare.** Write that game's entry points into a names file and run [OpenMKSF's `probes/`](https://github.com/CodaLilitari/OpenMKSF/tree/main/probes) on it. Its libraries are other versions, so expect to learn something.
+7. **Compare.** Write that game's entry points into a names file and run [OpenMKSF's `probes/`](https://github.com/CodaLilitari/OpenMKSF/tree/main/probes) on it with `--partial`. Its libraries are other versions, so expect to learn something: here that was `CdRead` and `SpuSetReverbVoice` wired to the wrong functions. [Ehrgeiz's page](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/probes) shows how.
 8. **Record the references again**, after looking at the frames.
+9. **Packaging.** Check that `tools/package_windows.py` lists the new source files. Both games' lists would have missed one, and the release would not have linked.
 
 ### Checks
 
-- `python -B -m unittest discover tests -v`: 199 tests, on Linux with gcc and clang.
-- Both OpenMKSF builds, cross-compiled for Windows with mingw-w64 and run under Wine, match Linux's cycle counts and hashes. A native Windows build with LLVM clang and the player window on Windows are still to be checked.
+- `python -B -m unittest discover tests -v`: 212 tests, on Linux with gcc and clang.
+- OpenMKSF's retail build gives its three recorded runs exactly, cycle counts included, with the changes the two games brought. Its prototype build has not been run since those.
+- **Windows, under Wine.** [psxpackage.py](../tools/psxpackage.py) built both games' release ZIPs with the compiler and Python it bundles, without the launcher window, which needs Microsoft's C# compiler. Each ZIP's one-time setup then built its game from the disc, and those Windows players gave all 18 recorded runs exactly, cycle counts included. The MCP adapter ran every preset the same way.
+- **Still to be checked on a real Windows PC:** the launcher window, the player window with Direct3D 12 or Vulkan, sound output and controllers.
 
 ## Earlier handoff (19 December 2026)
 
