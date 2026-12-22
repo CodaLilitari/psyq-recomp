@@ -1194,6 +1194,38 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x20), 3)                               # each call went back into the main program
         self.assertIn("overlay part_b.ovr in use at 80180000", self.last_trace)
 
+    def test_end_of_a_larger_overlay(self):
+        """A small overlay loaded over a larger one calls a function in the part of it that is still there."""
+        OVL = 0x80180000
+        large, small = Asm(OVL), Asm(OVL)
+        large.label("entry"); large.addiu(V0, ZERO, 0x1111); large.jr(RA); large.nop()
+        while large.here < OVL + 0x80:
+            large.word(0x3C000000 | large.here & 0xFFFF)              # lui zero, n: nothing the small one has
+        large.label("kept"); large.addiu(V0, V0, 0x0100); large.jr(RA); large.nop()
+        small.label("entry"); small.addiu(SP, SP, -24); small.sw(RA, 20, SP); small.addiu(V0, ZERO, 0x2222)
+        small.jal(OVL + 0x80); small.nop()
+        small.lw(RA, 20, SP); small.nop(); small.jr(RA); small.addiu(SP, SP, 24)
+        a = Asm(BASE)
+        a.label("main"); a.addiu(SP, SP, -32); a.sw(RA, 28, SP); a.li(S0, DATA)
+        for n, (blob, size) in enumerate((("blob_large", len(large.assemble())), ("blob_small", len(small.assemble())))):
+            a.la(A0, blob); a.addiu(A1, ZERO, size // 4); a.jal("load"); a.nop()
+            a.li(T9, OVL); a.jalr(T9); a.nop()
+            a.sw(V0, 4 * n, S0)
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("load"); a.li(T0, OVL)
+        a.label("copy"); a.lw(T1, 0, A0); a.addiu(A0, A0, 4); a.sw(T1, 0, T0); a.addiu(A1, A1, -1)
+        a.bne(A1, ZERO, "copy"); a.addiu(T0, T0, 4)
+        a.jr(RA); a.nop()
+        for name, o in (("blob_large", large), ("blob_small", small)):
+            a.label(name)
+            code = o.assemble()
+            for i in range(0, len(code), 4):
+                a.word(int.from_bytes(code[i:i + 4], "little"))
+        stop, _, ram = self.run_program(a, "main", "overlay_end", overlays=[
+            ("large.ovr", large, ["entry", "kept"]), ("small.ovr", small, ["entry"])])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-3000:])
+        self.assertEqual([int.from_bytes(ram[o:o + 4], "little") for o in (0, 4)], [0x1111, 0x2322])
+
     def fiber_program(self, procs: list[tuple[str, int, int, int]]) -> Asm:
         """main hands the process entries (a0..a3, zero-terminated) to the harness's native dispatcher.
         Each process appends its letter to a shared log three times, sleeping between turns, and leaves

@@ -296,10 +296,21 @@ static const psx_overlay_function *overlay_function(const psx_overlay *o, uint32
     return lo < o->function_count && o->functions[lo].address == address ? &o->functions[lo] : NULL;
 }
 
-static int overlay_present(const psx_overlay *o) {
-    for (unsigned i = 0; i < o->sample_count; i++)
+/* Whether what the samples from number `first` on say of `o` is in memory. */
+static int samples_match(const psx_overlay *o, unsigned first) {
+    for (unsigned i = first; i < o->sample_count; i++)
         if (ram_word(o->samples[2 * i]) != o->samples[2 * i + 1]) return 0;
     return 1;
+}
+
+static int overlay_present(const psx_overlay *o) { return samples_match(o, 0); }
+
+/* Whether `o` is there from `address` to its end. A smaller overlay leaves that much of the larger one before
+ * it in memory, and may go on calling it. */
+static int overlay_end_present(const psx_overlay *o, uint32_t address) {
+    unsigned first = 0;
+    while (first + 1 < o->sample_count && o->samples[2 * first] < address) first++;
+    return samples_match(o, first);
 }
 
 const psx_overlay *psx_overlay_loaded(uint32_t address) {
@@ -328,6 +339,12 @@ static psx_func overlay_lookup(uint32_t address, uint32_t pc) {
             psx_trace_event(pc, "overlay %s in use at %08x", o->name, o->base);
         }
         return f->func;
+    }
+    for (unsigned i = 0; i < overlay_list_count; i++) {
+        const psx_overlay *o = overlay_list[i];
+        if (address - o->base >= o->size) continue;
+        const psx_overlay_function *f = overlay_function(o, address);
+        if (f && ram_word(address) == f->first_word && overlay_end_present(o, address)) return f->func;
     }
     return NULL;
 }
