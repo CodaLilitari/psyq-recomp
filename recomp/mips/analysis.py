@@ -29,11 +29,15 @@ JR_T2 = 0x01400008
 
 
 class Image:
-    """Code and data loaded at a known address: a PS-X EXE's text, or a raw overlay."""
+    """Code and data loaded at a known address: a PS-X EXE's text, or a raw overlay.
 
-    def __init__(self, base: int, data: bytes, entry: int | None = None, kind: str = "raw", header: dict | None = None):
+    `tables` is another image this one's switch tables may sit in: a linker can keep an overlay's
+    read-only data in the main program, which then has the tables of code it does not contain."""
+
+    def __init__(self, base: int, data: bytes, entry: int | None = None, kind: str = "raw", header: dict | None = None,
+                 tables: "Image | None" = None):
         data = data[:len(data) & ~3]
-        self.base, self.code, self.entry, self.kind = base, data, entry, kind
+        self.base, self.code, self.entry, self.kind, self.tables = base, data, entry, kind, tables
         self.header = header or {}
         self.words = struct.unpack_from(f"<{len(data) // 4}I", data)
         self.end = base + len(data)
@@ -209,8 +213,9 @@ def jump_table(image: Image, jr_address: int, register: int) -> JumpTable | None
     targets = []
     cursor = table
     limit = count if count is not None else 512
-    while image.contains(cursor) and len(targets) < limit:
-        target = image.word(cursor)
+    holder = image.tables if image.tables and not image.contains(table) else image
+    while holder.contains(cursor) and len(targets) < limit:
+        target = holder.word(cursor)
         if not image.contains(target) or image.insn(target) is None or abs(target - jr_address) > 0x10000:
             if count is not None:
                 return None
@@ -301,13 +306,18 @@ def discover_code(image: Image, roots: set[int], tables: dict[int, JumpTable] | 
     return code, functions, jal_counts, external
 
 
+def _is_prologue(word: int) -> bool:
+    """`addiu sp, sp, -N`: a function sets up its stack frame."""
+    return (word >> 16) == 0x27BD and word & 0x8000 != 0
+
+
 def prologue_roots(image: Image) -> set[int]:
     """`addiu sp, sp, -n` two words after a `jr ra`: a function that follows another."""
     roots = set()
     words = image.words
     for i, word in enumerate(words[:-2]):
         follow = words[i + 2]
-        if word == JR_RA and (follow >> 16) == 0x27BD and follow & 0x8000:
+        if word == JR_RA and _is_prologue(follow):
             roots.add(image.base + 4 * (i + 2))
     return roots
 
@@ -316,8 +326,7 @@ def _starts_like_a_function(image: Image, address: int, functions: set[int],
                             extra_switches: dict[int, list[int]] | None = None) -> bool:
     """Whether a pointer to `address` is likely to be a function: a prologue, a function that only returns, or
     the word right after a `jr ra` and its delay slot if the code from there holds together."""
-    word = image.word(address)
-    if word == JR_RA or ((word >> 16) == 0x27BD and word & 0x8000):
+    if image.word(address) == JR_RA or _is_prologue(image.word(address)):
         return True
     after_return = image.contains(address - 8) and image.word(address - 8) == JR_RA
     return after_return and whole_function(image, address, set(), functions, extra_switches) is not None
@@ -409,8 +418,12 @@ def whole_function(image: Image, start: int, code: set[int], functions: set[int]
                 elif target in functions and target != start:
                     leaves = leaves or not insn.links
                 elif target in code:
-                    # Into the middle of known code: a later function's is the rest of this one, whose start
-                    # was missed; an earlier one's makes this a piece of that function.
+                    # Into the middle of known code. A call to a prologue finds a function that the one before
+                    # it runs into, because it ends in a call that never returns. Otherwise a later function's
+                    # is the rest of this one, whose start was missed; an earlier one's makes this a piece of
+                    # that function.
+                    if insn.links and _is_prologue(image.word(target)):
+                        continue
                     if insn.links or max((f for f in functions if f <= target), default=0) < start:
                         return None
                     leaves = True

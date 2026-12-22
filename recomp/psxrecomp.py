@@ -185,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
         ov_overrides = natives(config.get("overlay_overrides", {}), name)
         ov_hooks = natives(config.get("overlay_hooks", {}), name, ov_overrides)
         overlays.append(Overlay(
-            name, blob, analysis.Image(base, blob), {parse_address(r) for r in ov_roots_cfg.get(name, [])},
+            name, blob, analysis.Image(base, blob, tables=image), {parse_address(r) for r in ov_roots_cfg.get(name, [])},
             emit.Options(overrides=ov_overrides, hooks=ov_hooks, comments=not args.no_comments),
             {parse_address(k): [parse_address(t) for t in v]
              for k, v in config.get("overlay_switches", {}).get(name, {}).items()},

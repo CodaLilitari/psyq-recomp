@@ -321,6 +321,32 @@ class Runtime(unittest.TestCase):
         self.assertIn(len(log), (9, 10))                              # two a frame for five frames, less a partial
         self.assertLess(out[9], 35281)
 
+    def test_bios_wait_event(self):
+        """WaitEvent on an enabled event runs the clock until an interrupt delivers it, and takes it; on a disabled
+        or closed event it answers 0 at once; on one nothing will ever deliver, the run stops and says which."""
+        bios = {"OpenEvent": (0xB0, 0x08), "CloseEvent": (0xB0, 0x09), "WaitEvent": (0xB0, 0x0A), "TestEvent": (0xB0, 0x0B),
+                "EnableEvent": (0xB0, 0x0C), "DisableEvent": (0xB0, 0x0D)}
+        event = 0xF1000000
+        calls = [("ResetCallback",), ("SetRCnt", 0xF2000002, 35280, 0x1000), ("StartRCnt", 0xF2000002),    # 120 a second
+                 ("OpenEvent", 0xF2000002, 2, 0x2000, 0), ("WaitEvent", event), ("EnableEvent", event), ("frames",),
+                 ("WaitEvent", event), ("TestEvent", event), *[("WaitEvent", event)] * 7, ("frames",),
+                 ("DisableEvent", event), ("WaitEvent", event), ("CloseEvent", event), ("WaitEvent", event)]
+        out, _, _ = self.native_calls("wait-event", calls, None, bios=bios)
+        self.assertEqual(out[3:6], [event, 0, 1])
+        self.assertEqual(out[7:9], [1, 0])                             # delivered once, and taken
+        self.assertEqual(out[9:16], [1] * 7)
+        self.assertIn(out[16] - out[6], (3, 4))                        # eight at 120 a second: four frames
+        self.assertEqual(out[17:], [1, 0, 1, 0])
+        a = Asm(BASE)
+        for name in ("OpenEvent", "EnableEvent", "WaitEvent"):
+            bios_stub(a, name, *bios[name])
+        a.label("main")
+        a.li(A0, 0xF0000009); a.addiu(A1, ZERO, 0x20); a.li(A2, 0x2000); a.jal("OpenEvent"); a.move(A3, ZERO)
+        a.move(S0, V0); a.jal("EnableEvent"); a.move(A0, S0); a.jal("WaitEvent"); a.move(A0, S0)
+        stop, _, _ = self.run_program(a, "main", "wait-event-never")
+        self.assertEqual(stop, 1, self.last_stderr)
+        self.assertIn("WaitEvent(f1000000) on class f0000009", self.last_stderr + self.last_trace)
+
     def test_bios_timer_functions(self):
         """B(02h) to B(06h), as psx-spx describes them; the mode comes from flag bits 4, 0 and 12."""
         bios = {"init_timer": (0xB0, 0x02), "get_timer": (0xB0, 0x03), "enable_timer_irq": (0xB0, 0x04),
@@ -1167,6 +1193,38 @@ class Runtime(unittest.TestCase):
         self.assertEqual([word(0), word(4), word(8)], [0x1111, 0x2222, 0x1111])
         self.assertEqual(word(0x20), 3)                               # each call went back into the main program
         self.assertIn("overlay part_b.ovr in use at 80180000", self.last_trace)
+
+    def test_end_of_a_larger_overlay(self):
+        """A small overlay loaded over a larger one calls a function in the part of it that is still there."""
+        OVL = 0x80180000
+        large, small = Asm(OVL), Asm(OVL)
+        large.label("entry"); large.addiu(V0, ZERO, 0x1111); large.jr(RA); large.nop()
+        while large.here < OVL + 0x80:
+            large.word(0x3C000000 | large.here & 0xFFFF)              # lui zero, n: nothing the small one has
+        large.label("kept"); large.addiu(V0, V0, 0x0100); large.jr(RA); large.nop()
+        small.label("entry"); small.addiu(SP, SP, -24); small.sw(RA, 20, SP); small.addiu(V0, ZERO, 0x2222)
+        small.jal(OVL + 0x80); small.nop()
+        small.lw(RA, 20, SP); small.nop(); small.jr(RA); small.addiu(SP, SP, 24)
+        a = Asm(BASE)
+        a.label("main"); a.addiu(SP, SP, -32); a.sw(RA, 28, SP); a.li(S0, DATA)
+        for n, (blob, size) in enumerate((("blob_large", len(large.assemble())), ("blob_small", len(small.assemble())))):
+            a.la(A0, blob); a.addiu(A1, ZERO, size // 4); a.jal("load"); a.nop()
+            a.li(T9, OVL); a.jalr(T9); a.nop()
+            a.sw(V0, 4 * n, S0)
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("load"); a.li(T0, OVL)
+        a.label("copy"); a.lw(T1, 0, A0); a.addiu(A0, A0, 4); a.sw(T1, 0, T0); a.addiu(A1, A1, -1)
+        a.bne(A1, ZERO, "copy"); a.addiu(T0, T0, 4)
+        a.jr(RA); a.nop()
+        for name, o in (("blob_large", large), ("blob_small", small)):
+            a.label(name)
+            code = o.assemble()
+            for i in range(0, len(code), 4):
+                a.word(int.from_bytes(code[i:i + 4], "little"))
+        stop, _, ram = self.run_program(a, "main", "overlay_end", overlays=[
+            ("large.ovr", large, ["entry", "kept"]), ("small.ovr", small, ["entry"])])
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-3000:])
+        self.assertEqual([int.from_bytes(ram[o:o + 4], "little") for o in (0, 4)], [0x1111, 0x2322])
 
     def fiber_program(self, procs: list[tuple[str, int, int, int]]) -> Asm:
         """main hands the process entries (a0..a3, zero-terminated) to the harness's native dispatcher.

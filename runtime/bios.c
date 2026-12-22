@@ -921,6 +921,17 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         case 0x0A: { /* WaitEvent */
             event *e = event_for(a0);
             if (!e) { RET(0); break; }
+            if (e->status == EV_BUSY) {
+                /* The BIOS loops here until an interrupt delivers the event: one already raised, or one a
+                 * device has still to raise. After ten seconds without it no device will, and the stop below
+                 * says which event it was; the general check for a run with nothing new would not. */
+                uint64_t limit = c->cycles + 600u * (uint64_t)PSX_CYCLES_PER_FRAME;
+                psx_irq_check(c, pc);
+                while (e->status == EV_BUSY && c->cycles < limit) {
+                    psx_note_progress();
+                    psx_wait_event(c, pc);
+                }
+            }
             if (e->status == EV_READY) { e->status = EV_BUSY; RET(1); break; }
             if (e->status == EV_BUSY)
                 psx_stop(PSX_STOP_WAIT, pc, "WaitEvent(%08x) on class %08x spec %08x: no device delivers it yet", a0, e->cls,

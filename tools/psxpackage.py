@@ -2,6 +2,7 @@
 
 Adapted from Coda's OpenMKSF tools/package_windows.py. See windows/OpenMKSF.
 The package build takes no game image, installed game or generated code as input.
+psxpackage_linux.py makes the Linux package and shares the parts that are the same.
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ SDL = ("SDL3-devel-3.4.2-VC.zip", "fd4c60400634df13a86b69432b22b32f23bccd6a2f4c6
 LLVM = ("llvm-mingw-20261215-ucrt-x86_64.zip", "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797")
 CSC = Path(os.environ.get("SystemRoot", "C:/Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 RECOMP = ("recomp/__init__.py recomp/psxrecomp.py recomp/mips/__init__.py recomp/mips/isa.py "
-          "recomp/mips/emit.py recomp/mips/analysis.py tools/psxdisc.py tools/psxruns.py").split()
+          "recomp/mips/emit.py recomp/mips/analysis.py tools/psxdisc.py tools/psxruns.py tools/psxhost.py").split()
 HEADERS = "psx.h runtime.h runner.h agent.h devices.h net.h cdda.h png_io.h gpu_hw.h gpu_hw_shaders.h".split()
 
 
@@ -74,8 +75,8 @@ def dependencies(app, work, args):
                 extract(z, name, work / name[len(prefix):])
 
 
-def build_engine(root, app, work, runtime, sources):
-    """Compile the runtime once. Link only the callbacks for the selected executable."""
+def engine_units(root, runtime, sources):
+    """The object files to compile, {name: source}, and those of each executable. The runtime is compiled once."""
     units = {"rt_" + Path(name).stem + ".o": KIT / "runtime" / name for name in runtime}
     common = list(units)
     targets = {}
@@ -88,11 +89,17 @@ def build_engine(root, app, work, runtime, sources):
                 raise ValueError(f"Object name collision at {name}")
             objects.append(obj)
         targets[target] = objects
+    for name, source in units.items():
+        if source.suffix != ".c" or not any(source.resolve().is_relative_to(p) for p in (root / "src", KIT / "runtime")):
+            raise ValueError(f"Expected a native source file for {name}")
+    return units, targets
+
+
+def build_engine(root, app, work, runtime, sources):
+    units, targets = engine_units(root, runtime, sources)
 
     def compile_one(item):
         name, source = item
-        if source.suffix != ".c" or not any(source.resolve().is_relative_to(p) for p in (root / "src", KIT / "runtime")):
-            raise ValueError(f"Expected a native source file for {name}")
         command = [app / "cc/bin/clang.exe", "-std=c11", "-O2", "-fwrapv", "-fno-strict-aliasing",
                    "-D_CRT_SECURE_NO_WARNINGS", "-I", KIT / "runtime", "-I", work / "include",
                    "-ffile-prefix-map=" + str(KIT) + "=psyq-recomp", "-ffile-prefix-map=" + str(root) + "=port",
@@ -129,11 +136,9 @@ def include_updater(app, title, tag):
     write(app / "edition.txt", title)
 
 
-def prepare_payload(root, title, runtime, sources, extras, work, args):
-    folder, launch = work / title, root / "launcher"
-    app = folder / "app"
-    dependencies(app, work, args)
-    build_engine(root, app, work, runtime, sources)
+def shared_payload(root, title, sources, extras, app):
+    """What the packages for both systems contain."""
+    launch = root / "launcher"
     for source, label in [(root, title), (KIT, "psyq-recomp"), (WINDOWS / "OpenMKSF", "OpenMKSF")]:
         for filename in ("LICENSE", "LICENSE-ADDENDUM.md", "NOTICE"):
             copy(source / filename, app / "notices" / label / filename)
@@ -149,8 +154,21 @@ def prepare_payload(root, title, runtime, sources, extras, work, args):
     for target in sources:
         copy(root / f"config/{target}.json", app / f"config/{target}.json")
     include_updater(app, title, (launch / "release.txt").read_text(encoding="ascii").strip())
+
+
+def seal(app):
+    """Write the digest of everything in the package. The updater and the installed game are checked against it."""
     records = sorted((p.relative_to(app).as_posix(), digest(p)) for p in app.rglob("*") if p.is_file())
     write(app / "version.txt", hashlib.sha256(json.dumps(records).encode()).hexdigest())
+
+
+def prepare_payload(root, title, runtime, sources, extras, work, args):
+    folder = work / title
+    app = folder / "app"
+    dependencies(app, work, args)
+    build_engine(root, app, work, runtime, sources)
+    shared_payload(root, title, sources, extras, app)
+    seal(app)
     return folder
 
 
@@ -172,11 +190,8 @@ def package(root, title, define, runtime, sources, extras, work, args):
     print(line, flush=True)
 
 
-def main(root, title, define, runtime, sources, extras):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--python-zip", type=Path, required=True, help=PYTHON[0])
-    parser.add_argument("--sdl", type=Path, required=True, help=SDL[0])
-    parser.add_argument("--compiler", type=Path, required=True, help=LLVM[0])
+def run(parser, build):
+    """Parse the arguments and call `build(args, work)` in a temporary folder outside all checkouts."""
     parser.add_argument("--scratch", type=Path, help="Existing directory for temporary compiler files")
     parser.add_argument("--out", type=Path, required=True, help="New directory outside all checkouts")
     args = parser.parse_args()
@@ -188,4 +203,21 @@ def main(root, title, define, runtime, sources, extras):
     args.out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="pack-", dir=scratch) as temp:
         os.environ["TEMP"] = os.environ["TMP"] = temp
-        package(root.resolve(), title, define, runtime, sources, extras, Path(temp), args)
+        build(args, Path(temp))
+
+
+def main(root, title, define, runtime, sources, extras):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--downloads", type=Path, help="folder with the three files below (tools/get_build_tools.py)")
+    files = {"python_zip": PYTHON, "sdl": SDL, "compiler": LLVM}
+    for name, (file, _) in files.items():
+        parser.add_argument("--" + name.replace("_", "-"), type=Path, help=file)
+
+    def build(args, work):
+        for name, (file, _) in files.items():
+            if getattr(args, name) is None:
+                if args.downloads is None:
+                    parser.error("Give --downloads, or all of --python-zip, --sdl and --compiler")
+                setattr(args, name, args.downloads / file)
+        package(root.resolve(), title, define, runtime, sources, extras, work, args)
+    run(parser, build)

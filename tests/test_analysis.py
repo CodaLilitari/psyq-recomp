@@ -136,6 +136,28 @@ class Discovery(unittest.TestCase):
         (table_found,) = program.functions[a.labels["f"]].jump_tables.values()
         self.assertEqual(table_found.targets, [a.labels["c0"], a.labels["c1"]])
 
+    def test_overlay_switch_table_in_the_main_program(self):
+        """A linker can keep an overlay's read-only data in the main program: its switch tables are read there."""
+        ov = Asm(0x80180000)
+        ov.label("f")
+        ov.sltiu(V0, A0, 2); ov.beq(V0, ZERO, "out"); ov.sll(V0, A0, 2)
+        ov.lui(AT, BASE >> 16); ov.addu(AT, AT, V0); ov.lw(V0, (BASE & 0xFFFF) + 8, AT); ov.nop(); ov.jr(V0); ov.nop()
+        ov.label("c0"); ov.b("out"); ov.addiu(V1, ZERO, 1)
+        ov.label("c1"); ov.addiu(V1, ZERO, 2)
+        ov.label("out"); ov.jr(RA); ov.nop()
+        code, targets = ov.assemble(), [ov.labels["c0"], ov.labels["c1"]]
+        def tables(words):
+            a = Asm(BASE)
+            a.label("main"); a.jr(RA); a.nop()
+            for word in words:
+                a.word(word)
+            image = analysis.Image(0x80180000, code, tables=analysis.Image(BASE, a.assemble()))
+            return [t.targets for t in analysis.analyse(image, {ov.labels["f"]}).functions[ov.labels["f"]].jump_tables.values()]
+        self.assertEqual(tables(targets), [targets])
+        self.assertEqual(tables([targets[0], BASE]), [])               # an entry outside the overlay: not its table
+        alone = analysis.analyse(analysis.Image(0x80180000, code), {ov.labels["f"]})
+        self.assertEqual(alone.functions[ov.labels["f"]].jump_tables, {})
+
     def test_bios_stub(self):
         a = Asm(BASE)
         a.label("f"); a.jal("printf"); a.nop(); a.jr(RA); a.nop()
@@ -213,6 +235,21 @@ class Discovery(unittest.TestCase):
         self.assertEqual([t.targets for t in found.functions[a.labels["handler"]].jump_tables.values()],
                          [[a.labels[n] for n in ("case0", "case1", "case2")]])
         self.assertIn(a.labels["done"], found.functions[a.labels["handler"]].body)
+
+    def test_start_after_a_call_that_never_returns(self):
+        """A function whose last call never returns runs into the next one. The caller of that next one is a
+        function all the same, and the next one is a function of its own."""
+        a = Asm(BASE)
+        a.label("main"); a.addiu(SP, SP, -24); a.jal("fatal"); a.sw(RA, 20, SP)
+        a.label("forever"); a.j("forever"); a.nop()
+        a.label("hidden"); a.lw(V0, 0, A0); a.addiu(SP, SP, -24); a.jal("after"); a.sw(RA, 20, SP)
+        a.lw(RA, 20, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 24)
+        a.label("fatal"); a.addiu(SP, SP, -24); a.jal("halt"); a.sw(RA, 20, SP)
+        a.label("after"); a.addiu(SP, SP, -8); a.jr(RA); a.addiu(SP, SP, 8)
+        a.label("halt"); a.b("halt"); a.nop()
+        found = analysis.analyse(analysis.Image.from_bytes(a.exe("main")))
+        self.assertEqual(set(found.entries), {a.labels[n] for n in ("main", "hidden", "fatal", "after", "halt")})
+        self.assertEqual(set(found.functions[a.labels["fatal"]].falls_into.values()), {a.labels["after"]})
 
     def test_owner(self):
         L = self.L

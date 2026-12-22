@@ -7,7 +7,8 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
   RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt
   handling, the first device models, libetc and libapi replacements with
   interrupt-style callback delivery, the replacement checker, hooks and game
-  options, headless agent sessions with snapshots, tests, documentation
+  options, headless agent sessions with snapshots, the Linux launcher and
+  packages, tests, documentation
 
   Vespera (Antigravity, Google DeepMind): Windows build check and fixes, device-model
   shutoff gate (--disable-device), overlay overrides, clean-room native libpad,
@@ -39,6 +40,19 @@ the development kit for it: SN Systems' tools with Sony's libraries. This
 project is not affiliated with or endorsed by Sony, SN Systems or any game
 publisher. It contains no code from Sony's or SN Systems' development kits, no
 BIOS and no game data. All trademarks belong to their respective owners.
+
+Third-party files in tools/linux, used by the Linux launcher
+
+  stb_truetype.h, version 1.28, by Sean Barrett and contributors, from
+  https://github.com/nothings/stb. MIT License or public domain; the text is at
+  the end of the file.
+
+  Inter-Regular.ttf and Inter-Bold.ttf, Copyright 2020 The Inter Project Authors
+  (https://github.com/rsms/inter), cut down to the characters the launcher uses
+  from the variable font at https://github.com/google/fonts/tree/main/ofl/inter.
+  SIL Open Font License 1.1; see Inter-OFL.txt.
+
+  python-licenses.txt: the licences of the CPython build in the Linux packages.
 
 Source credits for the shared Python checks
 
