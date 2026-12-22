@@ -7,6 +7,9 @@ It runs with the package's own Python. A small PlayStation program written here 
 one-time setup: the package's recompiler translates it, its compiler builds it together with the engine of each of the
 port's programs, and the player runs it. Then the launcher draws its pages, answers without an installed game, and
 the updater reaches GitHub. The packages' release workflows run this on Windows and on several Linux distributions.
+
+The graphics card's renderer is tried as well where there is a screen and a driver, if only in software. Without one
+the player falls back to its own renderer, so that part is reported and not required, unless --gpu asks for it.
 """
 from __future__ import annotations
 
@@ -41,15 +44,27 @@ def program() -> bytes:
     return a.exe("main")
 
 
-def run(command, folder, *, expected=0, **more) -> str:
-    done = subprocess.run([str(part) for part in command], cwd=folder, capture_output=True, text=True, encoding="utf-8",
+def start(command, folder, **more):
+    return subprocess.run([str(part) for part in command], cwd=folder, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=300, **more)
+
+
+def run(command, folder, *, expected=0, **more) -> str:
+    done = start(command, folder, **more)
     if done.returncode != expected:
         raise SystemExit(f"{Path(str(command[0])).name} ended with {done.returncode}, not {expected}\n{done.stdout[-2000:]}{done.stderr[-2000:]}")
     return done.stdout
 
 
-def check_players(app: Path, setup, host, work: Path):
+def colours(picture: Path) -> set:
+    data = picture.read_bytes()
+    header, _, pixels = data.partition(b"\n255\n")
+    if not header.startswith(b"P6\n") or not pixels or len(pixels) % 3:
+        raise SystemExit(f"{picture.name} is not a picture: {data[:24]!r}")
+    return set(zip(*[iter(pixels)] * 3))
+
+
+def check_players(app: Path, setup, host, work: Path, gpu: bool):
     (work / "TEST.EXE").write_bytes(program())
     tools = host.Compiler(app, work)
     run([sys.executable, "-I", "-B", "-X", "utf8", app / "psyq-recomp/recomp/psxrecomp.py", "TEST.EXE", "--out", "."],
@@ -63,10 +78,18 @@ def check_players(app: Path, setup, host, work: Path):
         run(tools.link(target, player, sources), work, env=tools.env)
         run([player, "TEST.EXE", "--renderer", "cpu", "--unthrottled", "--frames", "10", "--frame", "frame.ppm"], work,
             expected=6, env=dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy"))
-        frame = (work / "frame.ppm").read_bytes()
-        if frame[:15] != b"P6\n320 240\n255\n" or set(zip(*[iter(frame[15:])] * 3)) != {SHOWN}:
-            raise SystemExit(f"{player.name} drew something else: {frame[:24]!r}")
+        if colours(work / "frame.ppm") != {SHOWN}:
+            raise SystemExit(f"{player.name} drew something else: {sorted(colours(work / 'frame.ppm'))[:4]}")
         print(f"{player.name}: built and run", flush=True)
+    for driver in ("direct3d12", "vulkan") if host.WINDOWS else ("vulkan",):
+        done = start([player, "TEST.EXE", "--renderer", "gpu", "--gpu-driver", driver, "--unthrottled", "--frames", "60",
+                      "--frame", "gpu.ppm"], work, env=dict(os.environ, SDL_AUDIO_DRIVER="dummy"))
+        if done.returncode == 6 and max(abs(a - b) for c in colours(work / "gpu.ppm") for a, b in zip(c, SHOWN)) <= 8:
+            print(f"{player.name}: draws with {driver} in a window", flush=True)
+        elif gpu and driver == ("direct3d12" if host.WINDOWS else "vulkan"):
+            raise SystemExit(f"{player.name} does not draw with {driver}: exit {done.returncode}\n{done.stderr[-2000:]}")
+        else:
+            print(f"{player.name}: no {driver} here ({(done.stderr.strip().splitlines() or ['no message'])[-1][:150]})", flush=True)
 
 
 def check_launcher(launcher: Path, pictures: Path, work: Path):
@@ -100,6 +123,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("folder", type=Path)
     parser.add_argument("--pictures", type=Path, help="keep the launcher's pages here")
+    parser.add_argument("--gpu", action="store_true", help="fail if the graphics card's renderer does not work")
     args = parser.parse_args()
     folder = args.folder.resolve()
     app = folder / "app"
@@ -110,7 +134,7 @@ def main():
     import psxhost
     with tempfile.TemporaryDirectory(prefix="check ") as temp:
         work = Path(temp).resolve()
-        check_players(app, setup_game, psxhost, work)
+        check_players(app, setup_game, psxhost, work, args.gpu)
         check_launcher(folder / psxhost.program(setup_game.PROJECT), (args.pictures or work / "pictures").resolve(), work)
         check_updater(app)
     print("The package works here.")
