@@ -255,7 +255,7 @@ static int run(int argc, char **argv, int agent) {
     if (disc && psx_cdrom_open(disc)) { perror(disc); return PSX_RUN_ERROR; }
     if (!online_modes) {
         for (unsigned slot = 0; slot < 2; slot++)
-            if (cards[slot] && psx_card_open(slot, cards[slot])) { perror(cards[slot]); return PSX_RUN_ERROR; }
+            if (cards[slot] && psx_card_open(slot, cards[slot])) return PSX_RUN_ERROR;
     }
     if (input) {
         if (load_input(input, &script)) return PSX_RUN_ERROR;
