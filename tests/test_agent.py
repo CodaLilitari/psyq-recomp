@@ -1,6 +1,7 @@
 """The JSON control protocol on the headless runner, through tools/psxagent.py: looking, writing RAM, snapshots,
 and scripts that repeat what was done by hand. test_frontends.py covers the same protocol on the player."""
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -228,6 +229,32 @@ class AgentTest(unittest.TestCase):
             game.load("ten")
         self.assertEqual(game.load("forty")["frame"], 41)
         self.assertEqual(game.close(), 0)
+
+    @unittest.skipIf(WINDOWS, "snapshots need fork")
+    def test_many_loads_in_a_row(self):
+        """Each hands the session to a new process. Now and then one used to get lost on the way."""
+        game = self.agent()
+        game.snap("a")
+        game.step(1)
+        game.snap("b")
+        for n in range(1500):
+            self.assertEqual(game.load("ab"[n % 2])["frame"], 1 + n % 2)
+            if n % 100 == 99:
+                game.snap("b" if n % 2 else "a")
+        self.assertEqual(game.close(), 0)
+
+    @unittest.skipUnless(Path("/proc/self/cmdline").exists(), "looks for the processes in /proc")
+    def test_a_loaded_run_that_disappears_ends_the_session(self):
+        game = self.agent()
+        game.snap("a")
+        game.load("a")
+        runs = [int(p.parent.name) for p in Path("/proc").glob("[0-9]*/cmdline") if p.read_bytes().startswith(bytes(self.runner))]
+        self.assertGreaterEqual(len(runs), 3)                           # the first, the sleeper and the one that runs
+        for pid in set(runs) - {game.child.pid}:
+            os.kill(pid, signal.SIGKILL)
+        self.assertEqual(game.child.wait(timeout=30), 70)
+        with self.assertRaisesRegex(psxagent.AgentError, "the loaded run ended without a result"):
+            game.ask("state")
 
     @unittest.skipIf(WINDOWS, "snapshots need fork")
     def test_nothing_is_left_behind(self):

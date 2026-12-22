@@ -111,7 +111,10 @@ class Agent:
                 self.child.kill()
                 self.child.wait()
         for pipe in (self.child.stdin, self.child.stdout):
-            pipe.close()
+            try:
+                pipe.close()
+            except BrokenPipeError:                         # a command it did not live to read
+                pass
         self.folder.cleanup()
         return self.child.returncode
 

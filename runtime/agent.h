@@ -166,7 +166,7 @@ static const char *agent_script(void) {
 }
 
 /* ---- snapshots ---------------------------------------------------------------------------------- */
-enum { AGENT_NAME = 32, AGENT_PATH = 512 };
+enum { AGENT_NAME = 32, AGENT_PATH = 512, AGENT_PATIENCE = 5000 /* milliseconds */ };
 
 /* Letters, digits, '-' and '_': it becomes part of a file name. */
 static int agent_name(const char *name) {
@@ -227,7 +227,7 @@ static void agent_tell(char event, int code) {
 static int agent_wake(const char *name, char letter) {
     char path[AGENT_PATH];
     agent_path(path, "snap-", name);
-    for (int tries = 0; tries < 2000; tries++) {
+    for (int tries = 0; tries < AGENT_PATIENCE; tries++) {
         int fd = open(path, O_WRONLY | O_NONBLOCK);
         if (fd >= 0) {
             int sent = write(fd, &letter, 1) == 1;
@@ -250,21 +250,24 @@ static const char *agent_drop(const char *name) {
 }
 
 /* The first process, after it handed over: wait for the last one, and end with its exit code. Every process
- * that runs keeps "alive" open and says when it starts ('s'), hands over ('h') or ends ('e' and its code). */
+ * that runs keeps "alive" open and says when it starts ('s'), hands over ('h') or ends ('e' and its code).
+ * This end stays open throughout: opened anew for each of them, it could close just as the next one writes. */
 static PSX_NORETURN void agent_watch(void) {
     char alive[AGENT_PATH];
     int running = 0, code = -1;
     agent_path(alive, "alive", "");
-    while (code < 0) {
-        int fd = open(alive, O_RDONLY);
-        if (fd < 0) break;
+    int fd = open(alive, O_RDONLY | O_NONBLOCK);
+    for (int missing = 0; fd >= 0 && code < 0;) {
+        struct pollfd wait = {fd, POLLIN, 0};
         unsigned char message[2];
-        while (code < 0 && read(fd, message, sizeof message) == sizeof message) {
+        poll(&wait, 1, running ? -1 : 1);
+        ssize_t got = read(fd, message, sizeof message);
+        if (got == sizeof message) {
             running = message[0] == 's';
             if (message[0] == 'e') code = message[1];
-        }
-        close(fd);
-        if (running) break;                                      /* it closed the pipe without a word */
+            missing = 0;
+        } else if (running ? got == 0 : ++missing > AGENT_PATIENCE) break;   /* it left without a word, or never came */
+        else if (got == 0) poll(NULL, 0, 1);
     }
     if (code < 0) fprintf(stderr, "the loaded run ended without a result\n");
     agent_clean();
@@ -279,6 +282,14 @@ static const char *agent_load(const char *name) {
     if (!agent_wake(name, 'g')) { agent_tell('s', 0); return "the snapshot is gone"; }
     if (agent_first) agent_watch();
     _exit(0);                                                    /* the copy answers */
+}
+
+/* The caller may end the process it started at any time. The one that runs must not outlive it. */
+static void agent_check(void) {
+    struct pollfd wait = {agent_lifeline[0], POLLIN, 0};
+    if (agent_first || poll(&wait, 1, 0) <= 0) return;
+    agent_clean();
+    _exit(PSX_RUN_ERROR);
 }
 
 /* Returns twice: at once in the running process, and at every load in a new copy, which goes on from here. */
@@ -296,34 +307,31 @@ static const char *agent_snap(const char *name) {
     agent_first = 0;
     if (agent_alive >= 0) close(agent_alive);
     agent_alive = -1;
+    /* Both ends stay open as long as this sleeps: no letter gets lost, and the pipe never looks closed. */
+    int letters = open(path, O_RDONLY | O_NONBLOCK), other_end = open(path, O_WRONLY | O_NONBLOCK);
+    if (letters < 0 || other_end < 0) _exit(0);
     for (;;) {
-        int fd = open(path, O_RDONLY | O_NONBLOCK);
-        if (fd < 0) _exit(0);
-        struct pollfd wait[2] = {{fd, POLLIN, 0}, {agent_lifeline[0], POLLIN, 0}};
+        struct pollfd wait[2] = {{letters, POLLIN, 0}, {agent_lifeline[0], POLLIN, 0}};
         poll(wait, 2, -1);
         if (wait[1].revents) { agent_clean(); _exit(0); }
-        char letter = 0;
-        ssize_t got = read(fd, &letter, 1);
-        close(fd);
-        if (got == 1 && letter == 'd') _exit(0);
-        if (got != 1) { poll(NULL, 0, 5); continue; }
-        if (fork() == 0) break;
+        char letter;
+        if (read(letters, &letter, 1) != 1) continue;
+        if (letter == 'd') _exit(0);
+        copy = fork();
+        if (copy < 0) unlink(path);                              /* then go on in its place */
+        if (copy <= 0) break;
     }
+    close(letters);
+    close(other_end);
     char alive[AGENT_PATH];
     agent_path(alive, "alive", "");
-    agent_alive = open(alive, O_WRONLY);
-    if (agent_alive < 0) _exit(PSX_RUN_ERROR);
+    for (int tries = 0; (agent_alive = open(alive, O_WRONLY | O_NONBLOCK)) < 0; poll(NULL, 0, 1)) {
+        agent_check();                                           /* the first process is about to open it */
+        if (errno != ENXIO || ++tries > AGENT_PATIENCE) _exit(PSX_RUN_ERROR);
+    }
     agent_tell('s', 0);
     if (psx_cdrom_reopen()) return "could not open the disc again";   /* copies share a file's position */
     return NULL;
-}
-
-/* The caller may end the process it started at any time. The one that runs must not outlive it. */
-static void agent_check(void) {
-    struct pollfd wait = {agent_lifeline[0], POLLIN, 0};
-    if (agent_first || poll(&wait, 1, 0) <= 0) return;
-    agent_clean();
-    _exit(PSX_RUN_ERROR);
 }
 
 /* The last thing a front end does with its exit code. */
