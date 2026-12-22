@@ -76,14 +76,16 @@ static void format_image(uint8_t *image) {
     memcpy(image + 63 * FRAME, header, FRAME);                  /* the write test frame */
 }
 
+/* Whatever goes wrong is said here, as the front ends only pass the failure on. */
 int psx_card_open(unsigned slot, const char *path) {
     card_slot *card = &cards[slot & 1u];
     FILE *f = fopen(path, "r+b");
     if (!f) {
         f = fopen(path, "w+b");
-        if (!f) return 1;
+        if (!f) { perror(path); return 1; }
         format_image(card->image);
         if (fwrite(card->image, 1, CARD_BYTES, f) != CARD_BYTES || fflush(f) != 0) {
+            perror(path);
             fclose(f);
             return 1;
         }
@@ -91,12 +93,13 @@ int psx_card_open(unsigned slot, const char *path) {
         fseek(f, 0, SEEK_END);
         long size = ftell(f);
         if (size != CARD_BYTES) {
-            fclose(f);
             fprintf(stderr, "%s: a memory card image is %d bytes, this file is %ld\n", path, CARD_BYTES, size);
+            fclose(f);
             return 1;
         }
         fseek(f, 0, SEEK_SET);
         if (fread(card->image, 1, CARD_BYTES, f) != CARD_BYTES) {
+            perror(path);
             fclose(f);
             return 1;
         }

@@ -2,7 +2,7 @@
  *
  *     play GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] [--report FILE]
  *                   [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]
- *                   [--scale N] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd]
+ *                   [--scale N] [--title TEXT] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd]
  *
  * The guest runs on its own thread (the same load and start as headless.c); the SDL thread owns the
  * window and the pad. Each vblank the guest thread snapshots the display area for the window, takes
@@ -19,6 +19,8 @@
  * plays with their primary controls and the session assigns the remote port.
  * --poke FRAME:ADDRESS=VALUE writes a word of main RAM at that frame, as a script's poke line does.
  * --option NAME=VALUE is for the game's own native code; what there is depends on the game.
+ * The window takes up to three quarters of the screen in whole steps of 320x240, and at least three
+ * of them; --scale N sets the step. --title names it.
  * --agent and --agent-stdio control a paused offline player. See docs/agent.md for wire formats.
  */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
@@ -129,6 +131,7 @@ static int scripted, scripted2, muted, unthrottled, p2_connect;
 static uint64_t pace_epoch;                      /* SDL ticks (ns) at frame 0 */
 static const char *arg_exe, *arg_disc, *arg_input, *arg_input2, *arg_mscript, *arg_trace, *arg_vram_in, *arg_vram_out;
 static const char *arg_cards[2];
+static const char *arg_title = "psyq-recomp play";
 static const char *arg_net_host, *arg_net_join, *arg_net_relay, *arg_net_log;
 static uint32_t arg_net_room = 1999;
 static int arg_net_relay_host;
@@ -300,10 +303,7 @@ static int run_guest(void) {
     }
     if (!online_modes) {
         for (unsigned slot = 0; slot < 2; slot++)
-            if (arg_cards[slot] && psx_card_open(slot, arg_cards[slot])) {
-                perror(arg_cards[slot]);
-                return PSX_RUN_ERROR;
-            }
+            if (arg_cards[slot] && psx_card_open(slot, arg_cards[slot])) return PSX_RUN_ERROR;
     }
     if (online_modes) {
         uint64_t identity = psx_net_identity(recomp_functions, recomp_function_count,
@@ -533,7 +533,7 @@ static void update_gpu_title(SDL_Window *window) {
     char title[384];
     if (gpu_hw) {
         static const char *const aspects[] = {"4:3", "16:9-wide", "16:9", "native"};
-        snprintf(title, sizeof title, "psyq-recomp play [%s %dx %s %s %s%s%s]%s%s",
+        snprintf(title, sizeof title, "%s [%s %dx %s %s %s%s%s]%s%s", arg_title,
                  psx_gpu_hw_driver_name(gpu_hw),
                  psx_gpu_hw_res_scale(gpu_hw),
                  aspects[psx_gpu_hw_aspect_mode(gpu_hw) & 3],
@@ -543,7 +543,7 @@ static void update_gpu_title(SDL_Window *window) {
                  psx_mouse_is_enabled() ? (mouse_captured ? " mouse:locked" : " mouse:free") : "",
                  net_badge[0] ? " — " : "", net_badge);
     } else {
-        snprintf(title, sizeof title, "psyq-recomp play%s%s", net_badge[0] ? " — " : "", net_badge);
+        snprintf(title, sizeof title, "%s%s%s", arg_title, net_badge[0] ? " — " : "", net_badge);
     }
     SDL_SetWindowTitle(window, title);
 }
@@ -562,7 +562,7 @@ static void capture_mouse(SDL_Window *window, int enable) {
 static int usage(void) {
     fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--input2 FILE] [--poke FRAME:ADDRESS=VALUE] [--option NAME=VALUE] [--p2] [--gamepad-port 1|2] [--stick-dpad] [--mouse-script FILE] "
                     "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm] [--stack ADDR] "
-                    "[--waits N] [--frames N] [--budget CYCLES] [--scale N] [--mute] [--unthrottled] "
+                    "[--waits N] [--frames N] [--budget CYCLES] [--scale N] [--title TEXT] [--mute] [--unthrottled] "
                     "[--card FILE.mcd] [--card2 FILE.mcd] [--disable-device NAMES] [--instant-cd] "
                     "[--host [ADDR:]PORT] [--join HOST[:PORT]] [--relay HOST[:PORT] --room CODE [--relay-host]] "
                     "[--input-delay N] [--net-log FILE] "
@@ -594,6 +594,15 @@ static int run_agent(int argc, char **argv, int json_mode) {
     return agent_end(setup_error, guest_stop);
 }
 
+/* Three quarters of the screen in whole steps, but no less than three. */
+static int comfortable_scale(int unit_w) {
+    SDL_Rect area;
+    if (!SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &area)) return 3;
+    int across = area.w * 3 / 4 / unit_w, down = area.h * 3 / 4 / 240;
+    int fits = across < down ? across : down;
+    return fits > 3 ? fits : 3;
+}
+
 int main(int argc, char **argv) {
     psx_quiet_allowed = 1;           /* a still picture is not a fault here: whoever plays decides */
     for (int i = 1; i < argc; i++) {
@@ -602,7 +611,7 @@ int main(int argc, char **argv) {
     }
     const char *report = NULL, *frame = NULL, *gpu_driver = NULL;
     const char *dump_tex_dir = NULL, *tex_pack_dir = NULL;
-    int scale = 3, options = 0;
+    int scale = -1, options = 0;     /* -1 = as large as suits the screen */
     int req_renderer = 0;            /* 0 = auto, 1 = gpu, 2 = cpu */
     int res_scale = 0;               /* 0 = default (4 in gpu mode, 1 in cpu mode) */
     int filter_linear = 0;
@@ -640,7 +649,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
         else if (!strcmp(argv[i], "--vram-in") && i + 1 < argc) arg_vram_in = argv[++i];
         else if (!strcmp(argv[i], "--vram-out") && i + 1 < argc) arg_vram_out = argv[++i];
-        else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scale = (int)number(argv[++i]);
+        else if (!strcmp(argv[i], "--scale") && i + 1 < argc) {
+            scale = (int)number(argv[++i]);
+            if (scale < 1) return usage();
+        }
+        else if (!strcmp(argv[i], "--title") && i + 1 < argc) arg_title = argv[++i];
         else if (!strcmp(argv[i], "--mute")) muted = 1;
         else if (!strcmp(argv[i], "--unthrottled")) unthrottled = 1;
         else if (!strcmp(argv[i], "--card") && i + 1 < argc) arg_cards[0] = argv[++i];
@@ -712,7 +725,7 @@ int main(int argc, char **argv) {
         else if (argv[i][0] == '-') return usage();
         else arg_exe = argv[i];
     }
-    if (!arg_exe || scale < 1) return usage();
+    if (!arg_exe) return usage();
     int online_req = (arg_net_host != NULL) + (arg_net_join != NULL) + (arg_net_relay != NULL);
     if (online_req > 1) {
         fprintf(stderr, "choose at most one of --host, --join, or --relay\n");
@@ -750,13 +763,14 @@ int main(int argc, char **argv) {
     int is_dummy_video = vdrv && (!strcmp(vdrv, "dummy") || !strcmp(vdrv, "offscreen"));
     int try_gpu = (req_renderer == 1) || (req_renderer == 0 && !is_dummy_video);
 
-    int win_w = ((aspect == PSX_ASPECT_16_9 || aspect == PSX_ASPECT_16_9_WIDE) ? 426 : 320) * scale;
-    int win_h = 240 * scale;
-    SDL_Window *window = SDL_CreateWindow("psyq-recomp play", win_w, win_h, SDL_WINDOW_RESIZABLE);
+    int unit_w = (aspect == PSX_ASPECT_16_9 || aspect == PSX_ASPECT_16_9_WIDE) ? 426 : 320;
+    if (scale < 1) scale = comfortable_scale(unit_w);
+    SDL_Window *window = SDL_CreateWindow(arg_title, unit_w * scale, 240 * scale, SDL_WINDOW_RESIZABLE);
     if (!window) {
         fprintf(stderr, "SDL window: %s\n", SDL_GetError());
         return PSX_RUN_ERROR;
     }
+    SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 
     SDL_Renderer *renderer = NULL;
     if (try_gpu) {
@@ -937,7 +951,7 @@ int main(int argc, char **argv) {
             if (!announced) {
                 announced = 1;
                 char title[640];
-                snprintf(title, sizeof title, "psyq-recomp play — stopped: %s at %08x: %s",
+                snprintf(title, sizeof title, "%s — stopped: %s at %08x: %s", arg_title,
                          psx_stop_name(guest_stop), psx_last_run.stop_pc, psx_last_run.message);
                 SDL_SetWindowTitle(window, title);
                 fprintf(stderr, "stop: %s at %08x: %s\n", psx_stop_name(guest_stop),

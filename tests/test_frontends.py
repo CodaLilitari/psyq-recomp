@@ -56,6 +56,13 @@ void psx_game_init(psx_cpu *c) {
         fflush(stdout);
         psx_game_frame_hook = agent_probe;
     }
+    if (getenv("TEST_WINDOW")) {
+        int count = 0, w = 0, h = 0;
+        SDL_Window **windows = SDL_GetWindows(&count);
+        if (count != 1 || !SDL_GetWindowSize(windows[0], &w, &h)) abort();
+        printf("window %s %dx%d\n", SDL_GetWindowTitle(windows[0]), w, h);
+        SDL_free(windows);
+    }
     if (getenv("TEST_GAMEPADS")) gamepad_probe(c);
     if (getenv("TEST_KEYBOARD")) keyboard_probe(c);
     const char *keys = getenv("TEST_MOUSE_KEYS");
@@ -174,9 +181,14 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
         for binary in [self.headless, self.play]:
             if binary is None:
                 continue
-            for options, code in [(("--disable-device", "BAD"), 64), (("--disc", "absent.bin"), 70)]:
+            (self.work / "short.mcd").write_bytes(b"no memory card")
+            for options, code, reason in [(("--disable-device", "BAD"), 64, "unknown device in --disable-device: BAD"),
+                                          (("--disc", "absent.bin"), 70, "absent.bin: "),
+                                          (("--card", "short.mcd"), 70, "short.mcd: a memory card image is 131072 bytes, this file is 14"),
+                                          (("--card", "absent/new.mcd"), 70, "absent/new.mcd: ")]:
                 result, report = self.launch(binary, "--frames", "3", *options)
                 self.assertEqual(result.returncode, code, result.stderr)
+                self.assertTrue(result.stderr.splitlines()[-1].startswith(reason), result.stderr)
                 self.assertFalse(report.exists())
 
     def test_play_exits_on_cycle_budget_alone(self):
@@ -192,6 +204,15 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
         result, report = self.launch(self.play, "--frames", "200", "--unthrottled")
         self.assertEqual(result.returncode, 6, result.stderr)
         self.assertIn("200 frames", report.read_text())
+
+    def test_window_name_and_size(self):
+        """SDL's dummy screen is 1024x768, too small for more than the least size."""
+        for options, shown in (((), "psyq-recomp play 960x720"),
+                               (("--scale", "2", "--title", "A port", "--aspect", "16:9"), "A port 852x480")):
+            result, _ = self.launch(self.play, "--frames", "3", *options, env={"TEST_WINDOW": "1"})
+            self.assertEqual(result.returncode, 6, result.stderr)
+            self.assertIn("window " + shown + "\n", result.stdout)
+        self.assertEqual(self.launch(self.play, "--scale", "0")[0].returncode, 64)
 
     def test_escape_releases_capture_and_ignores_repeat(self):
         result, report = self.launch(self.play, "--frames", "3", "--mouse", keys="CER")
