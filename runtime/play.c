@@ -762,7 +762,8 @@ static int usage(void) {
                     "[--widescreen] [--texture-filter nearest|linear] [--dither|--true-color] "
                     "[--gpu-driver NAME] [--dump-textures DIR] [--texture-pack DIR] "
                     "[--mouse] [--mouse-sens FLOAT] [--mouse-invert-y] [--kb-layout classic|wasd]\n"
-                    "       play GAME.EXE (--agent | --agent-stdio) [--disc FILE] [--stack ADDR] [--disable-device NAMES]\n");
+                    "       play GAME.EXE (--agent | --agent-stdio) [--disc FILE] [--stack ADDR] [--disable-device NAMES] "
+                    "[--vram-in FILE]\n");
     return PSX_RUN_USAGE;
 }
 
@@ -789,6 +790,9 @@ static int run_agent(int argc, char **argv, int json_mode) {
             if (psx_device_parse_mask(argv[++i], &mask)) return usage();
             psx_device_disable(mask);
             disabled = 1;
+        } else if (!strcmp(arg, "--vram-in") && !arg_vram_in && i + 1 < argc) {
+            arg_vram_in = argv[++i];          /* what the program before this one left for it */
+            if (!*arg_vram_in || *arg_vram_in == '-') return usage();
         } else if (*arg && *arg != '-' && !arg_exe) arg_exe = arg;
         else return usage();
     }

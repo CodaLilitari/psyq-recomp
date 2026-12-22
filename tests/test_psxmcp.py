@@ -194,6 +194,24 @@ class Protocol(unittest.TestCase):
         ])
         self.assertFalse(cwd.exists())
 
+    def test_setup_can_prepare_a_target(self):
+        """OpenEhrgeiz's fighter needs the settings its title program leaves in video memory."""
+        self.player()
+        self.state("start")
+        plain = self.spawn.call_args.args[0]
+        self.tool("stop")
+        self.setup.start_options = Mock(return_value=["--vram-in", "title.bin"])
+        self.player()
+        self.state("start")
+        self.assertEqual(self.spawn.call_args.args[0][len(plain):], ["--vram-in", "title.bin"])
+        game, manifest, target, cwd = self.setup.start_options.call_args.args
+        self.assertEqual((game.name, manifest["system_cnf"]["STACK"], target, cwd), ("game", "8000", "demo", self.session.cwd))
+        self.assertEqual(cwd.parent, game.parent)
+        self.tool("stop")
+        self.setup.start_options.side_effect = OSError("no title program")
+        self.tool("start", error=True)
+        self.assertFalse(self.state()["running"])
+
     def test_screenshot_discards_stale_pixels_and_does_not_step(self):
         child = self.player("SHOT\n")
         before = self.state("start")

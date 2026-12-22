@@ -118,7 +118,9 @@ def run_match(
     save_ppm: Path | None = None,
     *,
     relay_factory: Callable,
+    options: tuple[str, ...] = (),
 ) -> dict:
+    """One match between two headless peers. `options`: further runner options, the same for both."""
     if frames < CHECK_INTERVAL or not 1 <= delay <= 30:
         raise ValueError(f"--frames must be at least {CHECK_INTERVAL} and --delay must be between 1 and 30")
     with tempfile.TemporaryDirectory(prefix=f"psyq-online-{mode}-") as tmp:
@@ -133,6 +135,7 @@ def run_match(
         base = [str(binary), str(exe), "--stack", "0x" + stack, "--disc", str(disc), "--frames", str(frames)]
         if disable_device:
             base += ["--disable-device", disable_device]
+        base += options
 
         if mode == "direct":
             port = free_udp_port()

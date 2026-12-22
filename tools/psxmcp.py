@@ -197,6 +197,10 @@ class Session:
         cmd = [game / setup_game.player(target), "../game/" + setup_game.executable(manifest, target),
                "--disc", "../game/" + setup_game.DISC, "--stack", "0x" + manifest["system_cnf"]["STACK"],
                "--disable-device", "sio0,cdrom,gpu,mdec,spu,dma", "--agent"]
+        # A program can expect what an earlier one leaves in video memory. The game's setup knows how to get it.
+        prepare = getattr(setup_game, "start_options", None)
+        if prepare:
+            cmd += prepare(game, manifest, target, self.cwd)
         self.child = subprocess.Popen(cmd, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, text=True, encoding="ascii", errors="replace",
                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

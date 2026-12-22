@@ -45,7 +45,7 @@ class MatchTest(unittest.TestCase):
         self.peers.append(proc)
         return proc
 
-    def match(self, mode="direct", rc=6, guest_report=str, spawn=None, save_ppm=None, frames=61, delay=4):
+    def match(self, mode="direct", rc=6, guest_report=str, spawn=None, save_ppm=None, frames=61, delay=4, **more):
         self.peers = []
         self.rc = rc
         self.guest_report = guest_report
@@ -57,7 +57,19 @@ class MatchTest(unittest.TestCase):
             relay = Mock(return_value=Mock(port=7890, relayed_packets=self.relay_packets))
             return psxonline.run_match(Path("runner"), Path("exe"), Path("disc"), "801ffff0",
                                        Path("p1"), Path("p2"), frames, delay, "25:5", mode, "",
-                                       save_ppm=save_ppm, relay_factory=relay)
+                                       save_ppm=save_ppm, relay_factory=relay, **more)
+
+    def test_both_peers_get_the_same_options(self):
+        commands = []
+
+        def spawn(cmd, **kwargs):
+            commands.append(cmd)
+            return self.spawn(cmd, **kwargs)
+
+        self.match(spawn=spawn, options=("--vram-in", "title.bin"))
+        self.assertEqual(len(commands), 2)
+        for cmd in commands:
+            self.assertEqual(cmd[cmd.index("--vram-in") + 1], "title.bin")
 
     def test_complete_match(self):
         for mode in ("direct", "relay"):

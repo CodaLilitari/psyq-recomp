@@ -30,9 +30,11 @@ Review the paths before configuring your client. Generate a new entry if you mov
 
 A step accepts 1 to 128 holds totaling up to 7,200 frames. The adapter allows 120 seconds for player responses per call. A transition into a different executable ends the session. Restart at a named preset for the next executable. This mode provides no memory cards, hardware input, game window, audio output or network connection.
 
+A game whose programs hand state to each other can define `start_options(game, manifest, target, folder)` in its setup module. The adapter appends the options it returns to the player's command. OpenEhrgeiz uses it to start its fighter with the settings its title program writes.
+
 ## Two-controller text protocol
 
-Launch a player built for the relevant target in an empty working directory. Pass the matching executable as the positional argument, --agent and only the normal --disc, --stack and --disable-device options as needed. Use separate pipes for stdin and stdout. Keep diagnostics on stderr.
+Launch a player built for the relevant target in an empty working directory. Pass the matching executable as the positional argument, --agent and only the normal --disc, --stack, --disable-device and --vram-in options as needed. The last one starts from a 1 MiB video memory snapshot written by --vram-out, for a program that expects what an earlier one left there. Use separate pipes for stdin and stdout. Keep diagnostics on stderr.
 
 The player pauses at the first vertical blank and replies with READY followed by the decimal frame and CPU cycle count. It stops at the next command boundary after each request. Each line ends with a newline.
 
@@ -54,7 +56,7 @@ The [play front end](../runtime/play.c) provides a local stdio interface for tes
 play GAME.EXE --agent-stdio --disc GAME.BIN
 ```
 
-Supply a matching boot file and disc. The usual `--stack` and `--disable-device` options apply. Agent sessions run on the CPU without physical input, a presentation window, a memory card file or netplay. They reject script, capture path and network options before launching. The caller owns process lifetime and should set a timeout.
+Supply a matching boot file and disc. The usual `--stack`, `--disable-device` and `--vram-in` options apply. Agent sessions run on the CPU without physical input, a presentation window, a memory card file or netplay. They reject script, capture path and network options before launching. The caller owns process lifetime and should set a timeout.
 
 Send one ASCII command per line. The first pause is at virtual frame 1. Send `state` to receive the initial reply. For every command except `quit` expect one JSON object on its own line on stdout. Keep diagnostics and guest output on stderr separate.
 

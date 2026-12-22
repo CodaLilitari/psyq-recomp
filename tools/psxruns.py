@@ -119,8 +119,12 @@ def run_guest(command: list[str], report: Path | None, *, windowed: bool = False
         return 70
 
 
+CARD_BYTES = 128 * 1024
+
+
 def run_case(command: list[str], case: dict, out: Path, *, exec_target: str | None = None) -> dict:
-    """Run to the exact frame budget or a specified earlier LoadAndExecute handoff."""
+    """Run to the exact frame budget or a specified earlier LoadAndExecute handoff. A case with "sound"
+    also compares the mix, and one with "card" gets a new memory card in slot 1 and compares what is on it."""
     frames = case["frames"]
     if not isinstance(frames, int) or frames <= 0:
         raise ValueError("frame budget must be positive")
@@ -128,10 +132,12 @@ def run_case(command: list[str], case: dict, out: Path, *, exec_target: str | No
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         folder = Path(tmp)
-        report, frame, sound = (folder / name for name in ("report.txt", "frame.ppm", "sound.wav"))
+        report, frame, sound, card = (folder / name for name in ("report.txt", "frame.ppm", "sound.wav", "card.mcd"))
         args = [*command, "--frames", str(frames), "--report", str(report), "--frame", str(frame)]
         if case.get("sound"):
             args += ["--sound", str(sound)]
+        if case.get("card"):
+            args += ["--card", str(card)]
         proc = subprocess.run(args, capture_output=True, text=True, errors="replace")
         if proc.returncode != code:
             detail = proc.stderr.strip() or proc.stdout.strip()
@@ -151,6 +157,12 @@ def run_case(command: list[str], case: dict, out: Path, *, exec_target: str | No
         if case.get("sound"):
             got["sound_sha256"] = sound_hash(sound, got["samples_mixed"])
             outputs.append(sound)
+        if case.get("card"):
+            image = card.read_bytes()
+            if len(image) != CARD_BYTES or not image.startswith(b"MC"):
+                raise ValueError(f"invalid memory card image of {len(image)} bytes")
+            got["card_sha256"] = hashlib.sha256(image).hexdigest()
+            outputs.append(card)
         for path in outputs:
             path.replace(out / path.name)
         return got

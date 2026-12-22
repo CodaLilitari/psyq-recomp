@@ -1,4 +1,5 @@
 """Fresh-output, launcher exit and reference-update regressions using synthetic files."""
+import hashlib
 import io
 import json
 import subprocess
@@ -20,6 +21,7 @@ MDEC: 2 macroblocks decoded, 3 words in, 5 words out
 SPU: 1 samples mixed, 0 voices keyed on
 """
 FRAME = b"P6\n1 1\n255\n\x01\x02\x03"
+CARD = b"MC" + bytes(128 * 1024 - 2)
 
 
 class Runs(unittest.TestCase):
@@ -30,7 +32,7 @@ class Runs(unittest.TestCase):
         self.manifest = self.output / "runs.json"
         self.manifest.write_bytes(b'{"cases": []}\n')
         self.case = dict(name="test", frames=3, sound=True)
-        self.code, self.text, self.frame, self.audio = 6, REPORT, FRAME, bytes(4)
+        self.code, self.text, self.frame, self.audio, self.card = 6, REPORT, FRAME, bytes(4), CARD
         self.err = io.StringIO()
 
     def runner(self, args, **kwargs):
@@ -45,6 +47,9 @@ class Runs(unittest.TestCase):
             with wave.open(str(path("--sound")), "wb") as stream:
                 stream.setparams((2, 2, 44100, 0, "NONE", ""))
                 stream.writeframes(self.audio)
+        if "--card" in args and self.card is not None:
+            assert not path("--card").exists(), "a card from an earlier run"
+            path("--card").write_bytes(self.card)
         return subprocess.CompletedProcess(args, self.code, "", "bad device")
 
     def check(self, *, update=True, targets=None, cases=None):
@@ -88,6 +93,17 @@ class Runs(unittest.TestCase):
         self.text = REPORT.replace(", 7 CD-DA sectors played", "")
         self.assertEqual(self.check(update=False), 1)
         self.assertEqual(psxruns.parse_report(self.text)["cdda_played"], 0)
+
+    def test_card_contents_are_compared(self):
+        self.case["card"] = True
+        for _ in range(2):                       # each run gets a new card, not the one the last run left
+            self.assertEqual(self.check(), 0)
+        expected = json.loads(self.manifest.read_bytes())["cases"][0]["expected"]["card_sha256"]
+        self.assertEqual(expected, hashlib.sha256(CARD).hexdigest())
+        self.assertEqual((self.output / "test/card.mcd").read_bytes(), CARD)
+        for card in (CARD[:-1] + b"\x01", CARD[:-1], b"XX" + CARD[2:], None):
+            with self.subTest(size=card and len(card)), patch.object(self, "card", card):
+                self.assertEqual(self.check(update=False), 1)
 
     def test_exec_is_a_separate_stop(self):
         self.code = 7

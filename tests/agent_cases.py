@@ -54,6 +54,21 @@ class AgentCases:
                         child.kill()
                         child.wait(timeout=5)
 
+    def test_agent_starts_from_a_vram_snapshot(self):
+        blue = b"\x00\x7c" * 16
+        with tempfile.TemporaryDirectory() as folder:
+            snapshot, shot = Path(folder) / "vram.bin", Path(folder) / "agent.ppm"
+            snapshot.write_bytes(blue + bytes(1024 * 512 * 2 - len(blue)))
+            cmd, env = self.agent_process("--vram-in", "vram.bin")
+            run = subprocess.run(cmd, cwd=folder, env=env, input="SHOT\nSTOP\n", text=True, capture_output=True, timeout=5)
+            self.assertEqual((run.returncode, run.stdout.splitlines()[1:]), (0, ["SHOT"]), run.stderr)
+            self.assertTrue(shot.read_bytes().startswith(b"P6\n256 240\n255\n" + b"\x00\x00\xff" * 16 + bytes(3)))
+            for name, code in (("missing.bin", 70), ("--stack", 64)):
+                with self.subTest(name=name):
+                    cmd, env = self.agent_process("--vram-in", name)
+                    run = subprocess.run(cmd, cwd=folder, env=env, input="STOP\n", text=True, capture_output=True, timeout=5)
+                    self.assertEqual((run.returncode, run.stdout), (code, ""), run.stderr)
+
     def test_agent_eof_and_early_guest_exit(self):
         for data, early, code in [("", False, 0), ("STEP 7200 1 2\n", True, 5)]:
             with self.subTest(data=data):
