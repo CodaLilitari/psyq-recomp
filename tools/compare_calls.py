@@ -145,9 +145,8 @@ def build(side: str, exe: Path, config: dict, shared: list[Path], overlays: list
     return program
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0],
-                                     epilog=__doc__.split("\n\n", 2)[2], formatter_class=argparse.RawDescriptionHelpFormatter)
+def add_game_arguments(parser: argparse.ArgumentParser) -> None:
+    """What it takes to build both sides."""
     parser.add_argument("--exe", required=True, type=Path, help="the game's boot executable, from your disc")
     parser.add_argument("--config", required=True, type=Path, help="its recompiler config, with the overrides")
     parser.add_argument("--src", type=Path, action="append", default=[], help="a folder with the game's native C (repeatable)")
@@ -155,20 +154,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--overlay", action="append", default=[], metavar="NAME=FILE@BASE",
                         help="recompile this overlay too (as for psxrecomp.py), and have it in memory")
     parser.add_argument("--keep", action="append", default=[], metavar="ADDRESS", help="an override the original keeps too")
-    parser.add_argument("--disc", type=Path, help="your disc's .bin, for functions that read it")
-    parser.add_argument("--original", action="store_true", help="only run the original, and print what it does")
-    parser.add_argument("--partial", action="store_true", help="leave out calls that no names file names, and say which")
-    parser.add_argument("--out", type=Path, default=Path("build/compare-calls"))
-    args = parser.parse_args(argv)
 
-    missing: set[str] | None = set() if args.partial else None
-    script = resolve([(f"{path.name}:{number}", line) for path in args.script
-                      for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)], missing)
-    if missing:
-        print(f"left out, with no name here: {', '.join(sorted(missing))}")
-    for overlay in args.overlay:
-        path, address = overlay.split("=", 1)[1].rsplit("@", 1)
-        script.insert(0, f"load {address} {Path(path).resolve()}")
+
+def read_scripts(paths: list[Path]) -> list[tuple[str, str]]:
+    return [(f"{path.name}:{number}", line) for path in paths
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)]
+
+
+def build_sides(args: argparse.Namespace, script: list[str], out: Path, sides: tuple[str, ...]) -> dict[str, Path]:
+    """The recompiled original and the native replacements, each a program that plays a script with these calls."""
     config = json.loads(args.config.read_text(encoding="utf-8"))
     base, size = struct.unpack_from("<2I", args.exe.read_bytes(), 0x18)          # t_addr, t_size (psx-spx, "PSX EXE")
     called = {line.split()[1] for line in script if line.startswith(("call ", "test ", "void "))}
@@ -179,28 +173,56 @@ def main(argv: list[str] | None = None) -> int:
                  overlay_roots={**config.get("overlay_roots", {}),
                                 **{name: [*config.get("overlay_roots", {}).get(name, []), *functions]
                                    for name, functions in config.get("overlay_overrides", {}).items()}})
-    out = args.out.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "script.txt").write_text("\n".join(script) + "\n", encoding="utf-8")
-
     runtime = [p for p in (ROOT / "runtime").glob("*.c") if p.name not in HOSTS]
     sources = [p.resolve() for folder in args.src for p in folder.glob("*.c")]
     shared = compile_all(sorted(runtime) + sorted(sources) + [ROOT / "tools" / "compare_calls.c"], "-O2",
                          [ROOT / "runtime"], out / "objects")
+    return {side: build(side, args.exe.resolve(), plain if side == "original" else config, shared, args.overlay, out)
+            for side in sides}
+
+
+def play(program: Path, exe: Path, script: Path, disc: Path | None = None) -> tuple[str, bool]:
+    """What one side prints for a script, and whether it came to the script's end."""
+    command = [program, exe.resolve(), script, *([disc.resolve()] if disc else [])]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=600, cwd=program.parent)
+    if result.returncode not in (0, 1):
+        raise SystemExit(f"{program.parent.name}: exit {result.returncode}\n{result.stderr}")
+    return result.stdout, result.returncode == 0
+
+
+def compared(output: str) -> list[str]:
+    """The lines that have to match: all but the game's own debug text."""
+    return [line for line in output.splitlines() if not line.startswith("[game]")]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                     epilog=__doc__.split("\n\n", 2)[2], formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_game_arguments(parser)
+    parser.add_argument("--disc", type=Path, help="your disc's .bin, for functions that read it")
+    parser.add_argument("--original", action="store_true", help="only run the original, and print what it does")
+    parser.add_argument("--partial", action="store_true", help="leave out calls that no names file names, and say which")
+    parser.add_argument("--out", type=Path, default=Path("build/compare-calls"))
+    args = parser.parse_args(argv)
+
+    missing: set[str] | None = set() if args.partial else None
+    script = resolve(read_scripts(args.script), missing)
+    if missing:
+        print(f"left out, with no name here: {', '.join(sorted(missing))}")
+    for overlay in args.overlay:
+        path, address = overlay.split("=", 1)[1].rsplit("@", 1)
+        script.insert(0, f"load {address} {Path(path).resolve()}")
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "script.txt").write_text("\n".join(script) + "\n", encoding="utf-8")
 
     printed, stopped = {}, []
-    for side, settings in (("original", plain), ("native", config)):
-        if side == "native" and args.original:
-            break
-        program = build(side, args.exe.resolve(), settings, shared, args.overlay, out)
-        command = [program, args.exe.resolve(), out / "script.txt", *([args.disc.resolve()] if args.disc else [])]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=600, cwd=out / side)
-        if result.returncode not in (0, 1):
-            raise SystemExit(f"{side}: exit {result.returncode}\n{result.stderr}")
-        if result.returncode:
+    for side, program in build_sides(args, script, out, ("original",) if args.original else ("original", "native")).items():
+        output, ended = play(program, args.exe, out / "script.txt", args.disc)
+        if not ended:
             stopped.append(side)
-        printed[side] = [line for line in result.stdout.splitlines() if not line.startswith("[game]")]    # debug text
-        (out / f"{side}.txt").write_text(result.stdout, encoding="utf-8")
+        printed[side] = compared(output)
+        (out / f"{side}.txt").write_text(output, encoding="utf-8")
     if args.original:
         print("\n".join(printed["original"]))
         return len(stopped)
