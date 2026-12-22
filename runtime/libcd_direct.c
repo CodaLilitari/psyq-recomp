@@ -189,26 +189,29 @@ static void stream_ingest_sector(const uint8_t raw[2352]) {
     }
 }
 
-/* Pull one sector from the disc image: XA audio goes straight to the SPU; video/data goes
- * to the STR ring or last_sector (firing data_cb when registered). */
-static void dispatch_cd_cb(psx_cpu *c, uint32_t pc, uint32_t cb, uint32_t intr_code, const uint8_t st[8]) {
-    if (!cb) return;
-    /* Preserve full guest register context across interrupt-like callback dispatch. */
-    uint32_t saved_r[32];
-    uint32_t saved_hi = c->hi, saved_lo = c->lo, saved_pc = c->pc;
-    memcpy(saved_r, c->r, sizeof saved_r);
-    uint32_t sp = (c->r[29] - 32u) & ~3u;
-    c->r[29] = sp;
-    psx_guest_write(sp + 16u, st, 8u);
-    c->r[4] = intr_code;
-    c->r[5] = sp + 16u;
-    psx_call(c, cb, pc);
-    memcpy(c->r, saved_r, sizeof saved_r);
-    c->hi = saved_hi;
-    c->lo = saved_lo;
-    c->pc = saved_pc;
+/* Until the game sets callbacks of its own, CdInit's deliver the BIOS event of class F0000003h: 20h for a
+ * finished command, 40h for data. They are addresses in the kernel area, so a game can put them back. */
+enum { DEFAULT_SYNC = 0x80008D00u, DEFAULT_READY = 0x80008D04u, CD_EVENTS = 0xF0000003u };
+
+static void default_callback(psx_cpu *c, uint32_t address, uint32_t pc) {
+    c->r[4] = CD_EVENTS;
+    c->r[5] = ((address ^ DEFAULT_SYNC) & 0xFFFFu) == 0 ? 0x20u : 0x40u;
+    psx_bios_call(c, 'B', 0x07, pc);                   /* DeliverEvent(class, spec) */
 }
 
+/* Is the game waiting to be told, by a callback of its own or by events? */
+static int listening(uint32_t function) {
+    if (function == DEFAULT_SYNC || function == DEFAULT_READY) return psx_bios_event_open(CD_EVENTS);
+    return function != 0;
+}
+
+/* Tell it of a finished command (code 2) or of a sector or report (1), from the CD interrupt. */
+static void notify(psx_cpu *c, uint32_t pc, uint32_t function, uint32_t code, const uint8_t result[8]) {
+    if (listening(function)) psx_libetc_deliver(c, pc, IRQ_CDROM, function, code, result);
+}
+
+/* Pull one sector from the disc image: XA audio goes straight to the SPU; video and data go
+ * to the STR ring or last_sector, and data_cb is told. */
 static void step_sector(psx_cpu *c, uint32_t pc, int fire_cb) {
     uint8_t raw[2352];
     psx_disc_read_sector(cur_lba, raw);
@@ -228,9 +231,9 @@ static void step_sector(psx_cpu *c, uint32_t pc, int fire_cb) {
     memcpy(last_sector, raw, sizeof last_sector);
     sector_pos = 0;
     sector_ready = 1;
-    if (fire_cb && data_cb) {
+    if (fire_cb) {
         uint8_t st[8] = {drive_status(), 0, 0, 0, 0, 0, 0, 0};
-        dispatch_cd_cb(c, pc, data_cb, 1u, st);   /* CdlDataReady */
+        notify(c, pc, data_cb, 1u, st);   /* CdlDataReady */
     }
 }
 
@@ -264,14 +267,14 @@ void psx_libcd_direct_event(psx_cpu *c, uint64_t when) {
             next_sector_at = UINT64_MAX;
             psx_schedule(PSX_EVENT_LIBCD, UINT64_MAX);
             uint8_t st[8] = {drive_status(), 0, 0, 0, 0, 0, 0, 0};
-            dispatch_cd_cb(c, c->pc, data_cb, 4u, st);   /* CdlDataEnd */
+            notify(c, c->pc, data_cb, 4u, st);   /* CdlDataEnd */
             return;
         }
         if ((cd_mode & 0x04u) && ((cdda_report_tick++ & 15u) == 0u) && psx_disc_track_count() > 1u) {
             uint32_t abs_sec = played_lba + 150u;
             uint8_t rep[8] = {drive_status(), to_bcd(tr_before), 1u,
                               to_bcd(abs_sec / 4500u), to_bcd((abs_sec / 75u) % 60u), to_bcd(abs_sec % 75u), 0u, 0u};
-            dispatch_cd_cb(c, c->pc, data_cb, 1u, rep);  /* CdlDataReady report */
+            notify(c, c->pc, data_cb, 1u, rep);  /* CdlDataReady report */
         }
         if (playing) {
             next_sector_at += 33868800u / 75u;
@@ -382,11 +385,17 @@ static int iso_lookup(const char *path, iso_entry *out) {
 }
 
 /* ---- public native libcd entry points ---------------------------------------------------------- */
-void psx_libcd_direct_init(psx_cpu *c, uint32_t pc) {
-    (void)pc;
+/* CdInit() sets callbacks up first, like every library's init, and lets the CD interrupt through. */
+void psx_libcd_direct_init(psx_cpu *c, uint32_t pc, uint32_t reset_cb_addr) {
+    if (reset_cb_addr) psx_call(c, reset_cb_addr, pc);
     psx_libcd_direct_reset();
     psx_disc_reset_xa();
     psx_spu_enable_cd_audio();
+    psx_register_native(DEFAULT_SYNC, default_callback);
+    psx_register_native(DEFAULT_READY, default_callback);
+    sync_cb = DEFAULT_SYNC;
+    data_cb = DEFAULT_READY;
+    psx_irq_set_mask(psx_i_mask | (1u << IRQ_CDROM));
     c->r[2] = 1u;
 }
 
@@ -425,10 +434,17 @@ void psx_libcd_direct_data_callback(psx_cpu *c, uint32_t pc) {
     c->r[2] = old;
 }
 
-static void run_control(psx_cpu *c, uint32_t pc, int write_result) {
+/* The last command's result, always 8 bytes. */
+static void write_result(uint32_t address, uint8_t all[8]) {
+    memset(all, 0, 8);
+    memcpy(all, last_result, last_result_len < 8u ? last_result_len : 8u);
+    if (address) psx_guest_write(address, all, 8u);
+}
+
+static void run_control(psx_cpu *c, uint32_t pc, int wants_result) {
     uint8_t com = (uint8_t)(c->r[4] & 0xFFu);
     uint32_t param = c->r[5];
-    uint32_t result = write_result ? c->r[6] : 0u;
+    uint32_t result = wants_result ? c->r[6] : 0u;
 
     /* Commands that take an optional CdlLOC parameter (Setloc-first, matching PSY-Q CdControl). */
     if (param && (com == 0x03u || com == 0x06u || com == 0x15u || com == 0x16u || com == 0x1Bu)) {
@@ -466,7 +482,7 @@ static void run_control(psx_cpu *c, uint32_t pc, int write_result) {
         playing = 0;
         reading = (com == 0x1Bu) ? 2 : 1;
         sector_ready = 0;
-        if (instant_reads && !stream_active && !data_cb && !(cd_mode & 0x40u)) {
+        if (instant_reads && !stream_active && !listening(data_cb) && !(cd_mode & 0x40u)) {
             next_sector_at = UINT64_MAX;
         } else {
             next_sector_at = c->cycles + sector_cycles();
@@ -569,12 +585,9 @@ static void run_control(psx_cpu *c, uint32_t pc, int write_result) {
         last_result[0] = drive_status();
         last_result_len = 1u;
     }
-    if (result) psx_guest_write(result, last_result, last_result_len);
-    if (sync_cb) {
-        uint8_t st[8] = {0};
-        memcpy(st, last_result, last_result_len <= 8u ? last_result_len : 8u);
-        dispatch_cd_cb(c, pc, sync_cb, 2u, st);   /* CdlComplete */
-    }
+    uint8_t all[8];
+    write_result(result, all);
+    notify(c, pc, sync_cb, 2u, all);     /* CdlComplete */
     c->r[2] = 1u;
 }
 
@@ -584,14 +597,15 @@ void psx_libcd_direct_control_b(psx_cpu *c, uint32_t pc) { run_control(c, pc, 1)
 
 void psx_libcd_direct_sync(psx_cpu *c, uint32_t pc) {
     (void)pc;
-    if (c->r[5]) psx_guest_write(c->r[5], last_result, last_result_len);
+    uint8_t all[8];
+    write_result(c->r[5], all);
     c->r[2] = 2u;   /* CdlComplete */
 }
 
 void psx_libcd_direct_ready(psx_cpu *c, uint32_t pc) {
     uint32_t mode = c->r[4], result = c->r[5];
     if (!sector_ready && mode == 0u && reading) {
-        if (instant_reads && !stream_active && !data_cb && !(cd_mode & 0x40u)) {
+        if (instant_reads && !stream_active && !listening(data_cb) && !(cd_mode & 0x40u)) {
             /* Pull sectors directly until a non-XA data sector lands. */
             for (unsigned guard = 0; guard < 1024u && reading && !sector_ready; guard++)
                 step_sector(c, pc, 0);
@@ -600,8 +614,8 @@ void psx_libcd_direct_ready(psx_cpu *c, uint32_t pc) {
         }
     }
     if (result) {
-        uint8_t st = drive_status();
-        psx_guest_write(result, &st, 1u);
+        uint8_t all[8] = {drive_status()};
+        psx_guest_write(result, all, sizeof all);
     }
     c->r[2] = sector_ready ? 1u : 0u;   /* CdlDataReady or CdlNoIntr */
 }
@@ -655,7 +669,7 @@ void psx_libcd_direct_read_file(psx_cpu *c, uint32_t pc) {
     psx_guest_string(name_addr, name, sizeof name);
     iso_entry e;
     if (!iso_lookup(name, &e)) {
-        c->r[2] = 0xFFFFFFFFu;
+        c->r[2] = 0u;
         return;
     }
     uint32_t to_read = nbyte ? nbyte : e.size;

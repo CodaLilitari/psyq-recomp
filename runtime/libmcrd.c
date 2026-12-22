@@ -98,6 +98,7 @@ void psx_libmcrd_exist(psx_cpu *c, uint32_t pc) {
     c->r[2] = 1u;
 }
 
+/* MemCardAccept(channel): the first time, a formatted card is accepted as a new one (3); then it is just there. */
 void psx_libmcrd_accept(psx_cpu *c, uint32_t pc) {
     (void)pc;
     unsigned slot = 0;
@@ -106,8 +107,8 @@ void psx_libmcrd_accept(psx_cpu *c, uint32_t pc) {
         if (!psx_card_formatted(slot)) {
             rslt = MC_ERR_NOT_FORMAT;
         } else {
+            rslt = slot_accepted[slot] ? MC_ERR_NONE : MC_ERR_NEW_CARD;
             slot_accepted[slot] = 1;
-            rslt = MC_ERR_NONE;
         }
     }
     has_pending = 1;

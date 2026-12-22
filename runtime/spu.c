@@ -114,7 +114,7 @@ static int32_t noise_level, noise_timer;
 static unsigned capture_at;       /* sample index within the 512-sample capture buffers */
 static int irq_flag;
 static uint64_t next_sample;      /* cycle of the next output sample */
-static int16_t cd_in[2];          /* the current CD input sample (XA), until the CD model sends more */
+static int16_t cd_in[2];          /* the current CD input sample (XA or CD-DA) */
 static uint64_t stat_samples, stat_keyed;
 
 void (*psx_spu_sink)(const int16_t *stereo, unsigned pairs);
@@ -340,6 +340,11 @@ static void cd_tick(void) {
             cd_cur[0] = cd_fifo[0][cd_head];
             cd_cur[1] = cd_fifo[1][cd_head];
             cd_head = (cd_head + 1) & 8191;
+        } else {                                       /* the stream has ended: silence, 12 ms from full volume */
+            for (int side = 0; side < 2; side++) {
+                cd_prev[side] = cd_cur[side];
+                cd_cur[side] = (int16_t)(cd_cur[side] * 63 / 64);
+            }
         }
     }
     unsigned frac = cd_phase >> 8;
@@ -651,5 +656,12 @@ void psx_spu_reset(void) {
 void psx_spu_report(FILE *out) {
     fprintf(out, "SPU: %llu samples mixed, %llu voices keyed on\n",
             (unsigned long long)stat_samples, (unsigned long long)stat_keyed);
+    fprintf(out, "  control %04x, main volume %04x %04x, reverb volume %04x %04x from %05x, CD volume %04x %04x\n",
+            reg_at(0x1F801DAAu), reg_at(0x1F801D80u), reg_at(0x1F801D82u), reg_at(0x1F801D84u), reg_at(0x1F801D86u),
+            reg_at(0x1F801DA2u) * 8u, reg_at(0x1F801DB0u), reg_at(0x1F801DB2u));
+    for (int n = 0; n < 24; n++)
+        if (voices[n].env_phase != ENV_OFF && voices[n].env_level > 0)
+            fprintf(out, "  voice %d: envelope %04x, volume %04x %04x, pitch %04x, starts at %05x, repeats at %05x, ADSR %04x %04x\n",
+                    n, (unsigned)voices[n].env_level, vreg(n, 0), vreg(n, 1), vreg(n, 2), vreg(n, 3) * 8u, vreg(n, 7) * 8u, vreg(n, 4), vreg(n, 5));
 }
 

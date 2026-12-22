@@ -1,14 +1,17 @@
-/* psyq-recomp runtime: clean-room direct libgpu replacement (Phase 4).
+/* psyq-recomp runtime: native libgpu (Phase 4).
  *
- * Replaces the hardware-touching PSY-Q libgpu boundary (ResetGraph, SetGraphDebug,
- * DrawSyncCallback, SetDispMask, DrawSync, ClearImage, LoadImage, StoreImage, MoveImage,
- * ClearOTagR, DrawPrim, DrawOTag, PutDrawEnv, PutDispEnv, SetVideoMode/GetVideoMode)
- * directly over the host GPU renderer (psx_gpu_gp0, psx_gpu_gp1, psx_gpu_read_word,
- * psx_gpu_direct_otag, psx_gpu_direct_otc_clear), with zero GPU MMIO (1F801810..1F801817),
- * zero DMA2 (GPU), and zero DMA6 (OTC).
+ * The library's calls that reach the GPU, over the runtime's renderer (psx_gpu_gp0, psx_gpu_gp1,
+ * psx_gpu_direct_*): ResetGraph, SetGraphDebug, DrawSyncCallback, SetDispMask, DrawSync, ClearImage,
+ * ClearImage2, LoadImage, StoreImage, MoveImage, ClearOTagR, DrawPrim, DrawOTag, PutDrawEnv,
+ * PutDispEnv, GetDrawEnv, GetDispEnv, SetVideoMode and GetVideoMode. No GPU register, DMA2 or DMA6 is
+ * touched, so those models can be switched off (--disable-device gpu).
  *
- * Once a game routes its libgpu boundary here, `--disable-device gpu` switches off the
- * GPU register model, DMA2, and DMA6 completely while preserving pixel-accurate rendering.
+ * Every operation is finished when its call returns, so the drawing queue is always empty: the calls
+ * that answer a place in the queue answer 0, and DrawSync has nothing to wait for. Checked against the
+ * original with tools/compare_calls.py (OpenMKSF's probes/libgpu.txt). Three things are left different
+ * on purpose: an empty rectangle clears nothing (the original clears as far as it can); a clear reaches
+ * the displayed area whatever the drawing environment says (the original's depends on the rectangle); and
+ * the last entry ClearOTagR writes ends the list, where the original's points to a terminator of its own.
  */
 #include <string.h>
 
@@ -35,19 +38,33 @@ static uint16_t rd_u16(const uint8_t *p) {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }
 
-static void invoke_draw_sync_cb(psx_cpu *c, uint32_t pc) {
-    if (!draw_sync_cb) return;
-    uint32_t saved_r[32];
-    uint32_t saved_hi = c->hi, saved_lo = c->lo, saved_pc = c->pc;
-    memcpy(saved_r, c->r, sizeof saved_r);
-    c->r[29] = (c->r[29] - 32u) & ~3u;
-    psx_call(c, draw_sync_cb, pc);
-    memcpy(c->r, saved_r, sizeof saved_r);
-    c->hi = saved_hi;
-    c->lo = saved_lo;
-    c->pc = saved_pc;
+typedef struct rect { int x, y, w, h; } rect;          /* a RECT: four signed halfwords */
+
+static rect parse_rect(const uint8_t *p) {
+    rect r = { rd_i16(p), rd_i16(p + 2), rd_i16(p + 4), rd_i16(p + 6) };
+    return r;
+}
+static rect guest_rect(uint32_t address) {
+    uint8_t raw[8];
+    psx_guest_read(address, raw, sizeof raw);
+    return parse_rect(raw);
+}
+static uint32_t pair(int low, int high) { return ((uint32_t)high << 16) | ((uint32_t)low & 0xFFFFu); }
+static int clamp(int v, int low, int high) { return v < low ? low : v > high ? high : v; }
+
+/* The queue has run dry: the game's draw-sync callback, from the interrupt that would have told it. */
+static void queue_done(psx_cpu *c, uint32_t pc) { psx_libetc_deliver(c, pc, IRQ_DMA, draw_sync_cb, 0, NULL); }
+
+/* A rectangle of VRAM in one colour: exactly the part of it that exists, whatever the mask settings,
+ * which are left off. No more than 1023 x 511 at a time. */
+static void clear(rect r, uint32_t rgb) {
+    int x1 = clamp(r.x, 0, 1024), y1 = clamp(r.y, 0, 512);
+    int x2 = clamp(r.x + clamp(r.w, 0, 1023), x1, 1024), y2 = clamp(r.y + clamp(r.h, 0, 511), y1, 512);
+    psx_gpu_gp0(0xE6000000u);
+    psx_gpu_direct_fill((uint32_t)x1, (uint32_t)y1, (uint32_t)(x2 - x1), (uint32_t)(y2 - y1), rgb);
 }
 
+/* ResetGraph(mode): 0 and 5 reset everything, 3 leaves the display as it is, 1 only empties the queue. */
 void psx_libgpu_direct_reset_graph(psx_cpu *c, uint32_t pc, uint32_t reset_cb_addr) {
     uint32_t mode = c->r[4] & 7u;
     if (mode == 0u || mode == 3u || mode == 5u) {
@@ -70,7 +87,7 @@ void psx_libgpu_direct_reset_graph(psx_cpu *c, uint32_t pc, uint32_t reset_cb_ad
         psx_gpu_gp1(0x02000000u);   /* GP1(02h): acknowledge GPU IRQ */
         psx_gpu_gp1(0x01000000u);   /* GP1(01h): reset command buffer */
     }
-    c->r[2] = 0u;
+    c->r[2] = mode == 0u;           /* the kind of GPU found */
 }
 
 void psx_libgpu_direct_init_guest_env(uint32_t env_addr) {
@@ -97,7 +114,6 @@ void psx_libgpu_direct_set_disp_mask(psx_cpu *c, uint32_t pc) {
     (void)pc;
     psx_gpu_gp1(0x03000000u | (c->r[4] ? 0u : 1u));
     psx_note_progress();
-    c->r[2] = 0u;
 }
 
 void psx_libgpu_direct_draw_sync(psx_cpu *c, uint32_t pc) {
@@ -105,72 +121,64 @@ void psx_libgpu_direct_draw_sync(psx_cpu *c, uint32_t pc) {
     c->r[2] = 0u;   /* host GPU commands complete synchronously */
 }
 
+/* ClearImage(rect, r, g, b), and ClearImage2, which also allows drawing to the displayed area. */
 void psx_libgpu_direct_clear_image(psx_cpu *c, uint32_t pc) {
-    (void)pc;
-    uint8_t rb[8];
-    psx_guest_read(c->r[4], rb, sizeof rb);
-    int16_t x = rd_i16(rb + 0), y = rd_i16(rb + 2), w = rd_i16(rb + 4), h = rd_i16(rb + 6);
-    if (w <= 0 || h <= 0) { c->r[2] = 0xFFFFFFFFu; return; }
-    uint32_t r = c->r[5] & 0xFFu, g = c->r[6] & 0xFFu, b = c->r[7] & 0xFFu;
-    psx_gpu_gp0(0x02000000u | (b << 16) | (g << 8) | r);
-    psx_gpu_gp0(((uint32_t)(uint16_t)y << 16) | (uint16_t)x);
-    psx_gpu_gp0(((uint32_t)(uint16_t)h << 16) | (uint16_t)w);
+    clear(guest_rect(c->r[4]), (c->r[5] & 0xFFu) | (c->r[6] & 0xFFu) << 8 | (c->r[7] & 0xFFu) << 16);
     psx_note_progress();
-    c->r[2] = 1u;
+    queue_done(c, pc);
+    c->r[2] = 0u;
 }
 
+void psx_libgpu_direct_clear_image2(psx_cpu *c, uint32_t pc) {
+    psx_gpu_gp0(0xE1000400u | (psx_gpu_stat(c->cycles) & 0x3FFu));
+    psx_libgpu_direct_clear_image(c, pc);
+}
+
+/* LoadImage(rect, pixels) and StoreImage(rect, pixels). An empty rectangle moves nothing. */
 void psx_libgpu_direct_load_image(psx_cpu *c, uint32_t pc) {
-    (void)pc;
-    uint8_t rb[8];
-    psx_guest_read(c->r[4], rb, sizeof rb);
-    int16_t x = rd_i16(rb + 0), y = rd_i16(rb + 2), w = rd_i16(rb + 4), h = rd_i16(rb + 6);
-    if (w <= 0 || h <= 0) { c->r[2] = 0xFFFFFFFFu; return; }
+    rect r = guest_rect(c->r[4]);
     uint32_t src = c->r[5];
-    uint32_t nwords = ((uint32_t)(uint16_t)w * (uint32_t)(uint16_t)h + 1u) / 2u;
+    c->r[2] = 0u;
+    if (r.w <= 0 || r.h <= 0) return;
     psx_gpu_gp0(0xA0000000u);
-    psx_gpu_gp0(((uint32_t)(uint16_t)y << 16) | (uint16_t)x);
-    psx_gpu_gp0(((uint32_t)(uint16_t)h << 16) | (uint16_t)w);
-    for (uint32_t i = 0; i < nwords; i++) {
+    psx_gpu_gp0(pair(r.x, r.y));
+    psx_gpu_gp0(pair(r.w, r.h));
+    for (uint32_t i = 0; i < ((uint32_t)r.w * (uint32_t)r.h + 1u) / 2u; i++) {
         uint32_t word;
         psx_guest_read(src + i * 4u, &word, 4u);
         psx_gpu_gp0(word);
     }
     psx_note_progress();
-    c->r[2] = 1u;
+    queue_done(c, pc);
 }
 
 void psx_libgpu_direct_store_image(psx_cpu *c, uint32_t pc) {
-    (void)pc;
-    uint8_t rb[8];
-    psx_guest_read(c->r[4], rb, sizeof rb);
-    int16_t x = rd_i16(rb + 0), y = rd_i16(rb + 2), w = rd_i16(rb + 4), h = rd_i16(rb + 6);
-    if (w <= 0 || h <= 0) { c->r[2] = 0xFFFFFFFFu; return; }
+    rect r = guest_rect(c->r[4]);
     uint32_t dst = c->r[5];
-    uint32_t nwords = ((uint32_t)(uint16_t)w * (uint32_t)(uint16_t)h + 1u) / 2u;
+    c->r[2] = 0u;
+    if (r.w <= 0 || r.h <= 0) return;
     psx_gpu_gp0(0xC0000000u);
-    psx_gpu_gp0(((uint32_t)(uint16_t)y << 16) | (uint16_t)x);
-    psx_gpu_gp0(((uint32_t)(uint16_t)h << 16) | (uint16_t)w);
-    for (uint32_t i = 0; i < nwords; i++) {
+    psx_gpu_gp0(pair(r.x, r.y));
+    psx_gpu_gp0(pair(r.w, r.h));
+    for (uint32_t i = 0; i < ((uint32_t)r.w * (uint32_t)r.h + 1u) / 2u; i++) {
         uint32_t word = psx_gpu_read_word();
         psx_guest_write(dst + i * 4u, &word, 4u);
     }
     psx_note_progress();
-    c->r[2] = 1u;
+    queue_done(c, pc);
 }
 
+/* MoveImage(rect, x, y): -1 for an empty rectangle. */
 void psx_libgpu_direct_move_image(psx_cpu *c, uint32_t pc) {
-    (void)pc;
-    uint8_t rb[8];
-    psx_guest_read(c->r[4], rb, sizeof rb);
-    int16_t sx = rd_i16(rb + 0), sy = rd_i16(rb + 2), w = rd_i16(rb + 4), h = rd_i16(rb + 6);
-    if (w <= 0 || h <= 0) { c->r[2] = 0xFFFFFFFFu; return; }
-    uint16_t dx = (uint16_t)c->r[5], dy = (uint16_t)c->r[6];
+    rect r = guest_rect(c->r[4]);
+    if (r.w <= 0 || r.h <= 0) { c->r[2] = 0xFFFFFFFFu; return; }
     psx_gpu_gp0(0x80000000u);
-    psx_gpu_gp0(((uint32_t)(uint16_t)sy << 16) | (uint16_t)sx);
-    psx_gpu_gp0(((uint32_t)dy << 16) | dx);
-    psx_gpu_gp0(((uint32_t)(uint16_t)h << 16) | (uint16_t)w);
+    psx_gpu_gp0(pair(r.x, r.y));
+    psx_gpu_gp0(pair((int)c->r[5], (int)c->r[6]));
+    psx_gpu_gp0(pair(r.w, r.h));
     psx_note_progress();
-    c->r[2] = 1u;
+    queue_done(c, pc);
+    c->r[2] = 0u;
 }
 
 void psx_libgpu_direct_clear_otag_r(psx_cpu *c, uint32_t pc) {
@@ -192,117 +200,70 @@ void psx_libgpu_direct_draw_prim(psx_cpu *c, uint32_t pc) {
         psx_gpu_gp0(word);
     }
     psx_note_progress();
-    c->r[2] = 0u;
 }
 
 void psx_libgpu_direct_draw_otag(psx_cpu *c, uint32_t pc) {
     psx_gpu_direct_otag(c->r[4]);
-    invoke_draw_sync_cb(c, pc);
-    c->r[2] = 0u;
+    queue_done(c, pc);
 }
 
+/* PutDrawEnv(env): a DRAWENV is the drawing area (a RECT), the offset, the texture window (a RECT), the
+ * texture page, then dither, draw-to-display, background and its colour as bytes. */
 void psx_libgpu_direct_put_draw_env(psx_cpu *c, uint32_t pc) {
-    (void)pc;
-    uint32_t addr = c->r[4];
-    uint8_t env[92];
-    psx_guest_read(addr, env, sizeof env);
-    memcpy(saved_draw_env, env, sizeof env);
+    uint8_t *env = saved_draw_env;
+    psx_guest_read(c->r[4], env, sizeof saved_draw_env);
+    rect area = parse_rect(env), window = parse_rect(env + 12);
+    int ox = rd_i16(env + 8), oy = rd_i16(env + 10);
 
-    int16_t cx = rd_i16(env + 0), cy = rd_i16(env + 2);
-    int16_t cw = rd_i16(env + 4), ch = rd_i16(env + 6);
-    int16_t ox = rd_i16(env + 8), oy = rd_i16(env + 10);
-    int16_t twx = rd_i16(env + 12), twy = rd_i16(env + 14);
-    int16_t tww = rd_i16(env + 16), twh = rd_i16(env + 18);
-    uint16_t tpage = rd_u16(env + 20);
-    uint8_t dtd = env[22], dfe = env[23], isbg = env[24];
-    uint8_t r0 = env[25], g0 = env[26], b0 = env[27];
+    /* The texture window's mask and offset count in 8-pixel steps (psx-spx, "GP0(E2h)"). */
+    uint32_t mask_x = (uint32_t)(-window.w & 0xFF) >> 3, mask_y = (uint32_t)(-window.h & 0xFF) >> 3;
+    uint32_t from_x = (uint32_t)(window.x & 0xFF) >> 3, from_y = (uint32_t)(window.y & 0xFF) >> 3;
+    int x1 = clamp(area.x, 0, 1023), y1 = clamp(area.y, 0, 511);
+    int x2 = clamp(area.x + area.w - 1, 0, 1023), y2 = clamp(area.y + area.h - 1, 0, 511);
 
-    /* GP0(E1h): draw mode (tpage, dither, draw-to-display). */
-    uint32_t e1 = 0xE1000000u | (tpage & 0x09FFu) | (dtd ? 0x0200u : 0u) | (dfe ? 0x0400u : 0u);
-    /* GP0(E2h): texture window (psx-spx "Texture Window"). */
-    uint32_t t0 = ((uint32_t)(uint8_t)twx) >> 3;
-    uint32_t t1 = ((0u - (uint32_t)(uint16_t)tww) & 0xFFu) >> 3;
-    uint32_t t2 = ((uint32_t)(uint8_t)twy) >> 3;
-    uint32_t t3 = ((0u - (uint32_t)(uint16_t)twh) & 0xFFu) >> 3;
-    uint32_t e2 = 0xE2000000u | (t0 << 10) | (t2 << 15) | (t3 << 5) | t1;
-    /* GP0(E3h/E4h): drawing area top-left and bottom-right. */
-    int32_t x1 = cx < 0 ? 0 : (cx > 1023 ? 1023 : cx);
-    int32_t y1 = cy < 0 ? 0 : (cy > 511 ? 511 : cy);
-    int32_t x2 = cx + cw - 1;
-    int32_t y2 = cy + ch - 1;
-    if (x2 < 0) x2 = 0; else if (x2 > 1023) x2 = 1023;
-    if (y2 < 0) y2 = 0; else if (y2 > 511) y2 = 511;
-    uint32_t e3 = 0xE3000000u | ((uint32_t)x1 & 0x3FFu) | (((uint32_t)y1 & 0x3FFu) << 10);
-    uint32_t e4 = 0xE4000000u | ((uint32_t)x2 & 0x3FFu) | (((uint32_t)y2 & 0x3FFu) << 10);
-    /* GP0(E5h): drawing offset. */
-    uint32_t e5 = 0xE5000000u | ((uint32_t)(uint16_t)ox & 0x7FFu) | (((uint32_t)(uint16_t)oy & 0x7FFu) << 11);
-
-    psx_gpu_gp0(e1);
-    psx_gpu_gp0(e2);
-    psx_gpu_gp0(e3);
-    psx_gpu_gp0(e4);
-    psx_gpu_gp0(e5);
-    if (isbg && cw > 0 && ch > 0) {
-        psx_gpu_gp0(0x02000000u | ((uint32_t)b0 << 16) | ((uint32_t)g0 << 8) | r0);
-        psx_gpu_gp0(((uint32_t)(uint16_t)cy << 16) | (uint16_t)cx);
-        psx_gpu_gp0(((uint32_t)(uint16_t)ch << 16) | (uint16_t)cw);
-    }
+    psx_gpu_gp0(0xE1000000u | (rd_u16(env + 20) & 0x09FFu) | (env[22] ? 0x0200u : 0u) | (env[23] ? 0x0400u : 0u));
+    psx_gpu_gp0(0xE2000000u | from_y << 15 | from_x << 10 | mask_y << 5 | mask_x);
+    psx_gpu_gp0(0xE3000000u | (uint32_t)y1 << 10 | (uint32_t)x1);
+    psx_gpu_gp0(0xE4000000u | (uint32_t)y2 << 10 | (uint32_t)x2);
+    psx_gpu_gp0(0xE5000000u | ((uint32_t)oy & 0x7FFu) << 11 | ((uint32_t)ox & 0x7FFu));
+    if (env[24]) clear(area, (uint32_t)env[25] | (uint32_t)env[26] << 8 | (uint32_t)env[27] << 16);
     psx_note_progress();
-    c->r[2] = addr;
+    queue_done(c, pc);
+    c->r[2] = c->r[4];
 }
 
+/* PutDispEnv(env): a DISPENV is the area of VRAM to show, the screen area to show it in (both RECTs),
+ * then interlace and 24-bit colour as bytes. A screen area counts pixels from the usual corner and
+ * 256ths of the usual width; 0 is all of it. The edges were measured from the original for each width. */
 void psx_libgpu_direct_put_disp_env(psx_cpu *c, uint32_t pc) {
     (void)pc;
-    uint32_t addr = c->r[4];
-    uint8_t env[20];
-    psx_guest_read(addr, env, sizeof env);
-    memcpy(saved_disp_env, env, sizeof env);
+    static const struct { int up_to; uint32_t mode; int clocks, left, wide; } widths[] = {
+        {280, 0x00, 10, 590, 2560}, {352, 0x01, 8, 600, 2560}, {400, 0x40, 7, 539, 2688},     /* 256, 320, 368 */
+        {560, 0x02, 5, 615, 2560}, {INT16_MAX, 0x03, 4, 620, 2560},                           /* 512, 640 */
+    };
+    uint8_t *env = saved_disp_env;
+    psx_guest_read(c->r[4], env, sizeof saved_disp_env);
+    rect area = parse_rect(env), screen = parse_rect(env + 8);
+    unsigned n = 0;
+    while (area.w > widths[n].up_to) n++;
 
-    int16_t dx = rd_i16(env + 0), dy = rd_i16(env + 2);
-    int16_t dw = rd_i16(env + 4), dh = rd_i16(env + 6);
-    int16_t sx = rd_i16(env + 8), sy = rd_i16(env + 10);
-    int16_t sw = rd_i16(env + 12), sh = rd_i16(env + 14);
-    uint8_t isinter = env[16], isrgb24 = env[17];
+    int pal = video_mode != 0, lines = pal ? 256 : 240, last = pal ? 314 : 258;
+    int left = widths[n].left + screen.x * widths[n].clocks;
+    int right = left + (screen.w ? screen.w : 256) * widths[n].wide / 256;
+    left = clamp(left, 500, 3250);
+    right = clamp(right, left + 4 * widths[n].clocks, 3290);
+    int top = (pal ? 19 : 16) + screen.y;
+    int bottom = top + (screen.h ? screen.h : lines);
+    top = clamp(top, 16, last - 1);
+    bottom = clamp(bottom, top + 2, last);
 
-    /* GP1(05h): display VRAM start. */
-    psx_gpu_gp1(0x05000000u | ((uint32_t)(uint16_t)dx & 0x3FFu) | (((uint32_t)(uint16_t)dy & 0x3FFu) << 10));
-
-    /* GP1(08h): display mode (psx-spx "GP1(08h) - Display mode"). */
-    uint32_t mode = 0x08000000u;
-    if (video_mode) mode |= 0x0008u;
-    if (isrgb24) mode |= 0x0010u;
-    if (isinter) mode |= 0x0020u;
-    if (dw < 281) {
-        /* 256: hres1=0 */
-    } else if (dw < 353) {
-        mode |= 0x0001u;   /* 320 */
-    } else if (dw < 401) {
-        mode |= 0x0040u;   /* 368 */
-    } else if (dw < 561) {
-        mode |= 0x0002u;   /* 512 */
-    } else {
-        mode |= 0x0003u;   /* 640 */
-    }
-    if ((video_mode && dh >= 289) || (!video_mode && dh >= 257)) mode |= 0x0024u;
-    psx_gpu_gp1(mode);
-
-    /* GP1(06h): horizontal display range. */
-    int32_t left = 0x260 + sx * 8;
-    int32_t spread = sw ? (sw * 10) : 0xA00;
-    int32_t right = left + spread;
-    if (left < 500) left = 500; else if (left > 3250) left = 3250;
-    if (right < left + 32) right = left + 32; else if (right > 3290) right = 3290;
-    psx_gpu_gp1(0x06000000u | ((uint32_t)left & 0xFFFu) | (((uint32_t)right & 0xFFFu) << 12));
-
-    /* GP1(07h): vertical display range. */
-    int32_t top = (video_mode ? 19 : 16) + sy;
-    int32_t bottom = top + (sh ? sh : (video_mode ? 256 : 240));
-    if (top < 16) top = 16; else if (top > 257) top = 257;
-    if (bottom < top + 2) bottom = top + 2; else if (bottom > (video_mode ? 314 : 258)) bottom = video_mode ? 314 : 258;
-    psx_gpu_gp1(0x07000000u | ((uint32_t)top & 0x3FFu) | (((uint32_t)bottom & 0x3FFu) << 10));
-
+    psx_gpu_gp1(0x05000000u | ((uint32_t)area.y & 0x3FFu) << 10 | ((uint32_t)area.x & 0x3FFu));
+    psx_gpu_gp1(0x06000000u | (uint32_t)right << 12 | (uint32_t)left);
+    psx_gpu_gp1(0x07000000u | (uint32_t)bottom << 10 | (uint32_t)top);
+    psx_gpu_gp1(0x08000000u | widths[n].mode | (pal ? 0x08u : 0u) | (env[17] ? 0x10u : 0u) | (env[16] ? 0x20u : 0u) |
+                (area.h > lines + (pal ? 32 : 16) ? 0x24u : 0u));      /* more than fits: 480 lines, interlaced */
     psx_note_progress();
-    c->r[2] = addr;
+    c->r[2] = c->r[4];
 }
 
 void psx_libgpu_direct_get_draw_env(psx_cpu *c, uint32_t pc) {

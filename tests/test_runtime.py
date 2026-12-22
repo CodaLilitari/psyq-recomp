@@ -93,7 +93,7 @@ class Runtime(unittest.TestCase):
     def run_program(self, a: Asm, entry: str, name: str, env: dict | None = None,
                     overlays: list[tuple[str, Asm, list[str]]] | None = None,
                     overrides: dict[str, str] | None = None,
-                    roots: list[str] | None = None) -> tuple[int, list[int], bytes]:
+                    roots: list[str] | None = None, window: int = 512) -> tuple[int, list[int], bytes]:
         code = a.assemble()
         image = analysis.Image(BASE, code)
         starts = {a.labels[entry]} | {a.labels[r] for r in roots or []} | {a.labels[k] for k in overrides or {}}
@@ -121,7 +121,7 @@ class Runtime(unittest.TestCase):
         regs[RA] = 0xFFFFFFF0
         (work / "regs.txt").write_text(" ".join(f"{v:08x}" for v in regs))
         result = subprocess.run([str(binary), str(work / "image.bin"), hex(BASE), str(work / "regs.txt"), hex(DATA),
-                                 "512", hex(a.labels[entry])], capture_output=True, text=True,
+                                 str(window), hex(a.labels[entry])], capture_output=True, text=True,
                                 env={**os.environ, "HARNESS_VERBOSE": "1", "HARNESS_TRACE": str(work / "trace.txt"),
                                      **(env or {})},
                                 timeout=120)
@@ -162,11 +162,12 @@ class Runtime(unittest.TestCase):
     }
     GAME_GP = 0x80123450
 
-    def native_calls(self, name: str, calls: list, disable: str | None, bios: dict | None = None):
+    def native_calls(self, name: str, calls: list, disable: str | None, bios: dict | None = None, env: dict | None = None):
         """Make `calls` in order from guest code: (function, a0, a1, a2, a3), each answer kept. An argument
         "cb1" to "cb3" is a callback that logs (its number, sp, gp, CheckCallback) and then spoils every
         caller-saved register. ("spin", n) loops in guest code until n callbacks have run, and answers 1 if
-        its registers survived them. Returns the answers and the log."""
+        its registers survived them. ("text", address, string) and ("poke", address, words...) write memory and
+        ("peek", address) answers the word there. Returns the answers and the log."""
         a = Asm(BASE)
         for label in self.NATIVES:
             a.label(label); a.jr(RA); a.nop()
@@ -194,6 +195,15 @@ class Runtime(unittest.TestCase):
                 a.li(T0, 0x7654321); a.xor(T0, T0, T3); a.or_(T1, T1, T0)
                 a.addiu(T0, A3, -77); a.or_(T1, T1, T0); a.addiu(T0, T2, -3); a.or_(T1, T1, T0)
                 a.sltiu(V0, T1, 1)
+            elif function == "text":
+                a.li(T0, args[0])
+                for k, byte in enumerate(args[1].encode() + b"\0"):
+                    a.addiu(T1, ZERO, byte); a.sb(T1, k, T0)
+            elif function in ("poke", "peek"):
+                a.li(T0, args[0])
+                for k, value in enumerate(args[1:]):
+                    a.li(T1, value & 0xFFFFFFFF); a.sw(T1, 4 * k, T0)
+                a.lw(V0, 0, T0); a.nop()
             else:
                 for r, v in zip((A0, A1, A2, A3), args):
                     a.li(r, a.labels[v] if isinstance(v, str) else v & 0xFFFFFFFF)
@@ -201,7 +211,8 @@ class Runtime(unittest.TestCase):
             a.sw(V0, 0x100 + 4 * i, S0)
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
         stop, _, ram = self.run_program(a, "main", name, overrides=self.NATIVES, roots=["cb1", "cb2", "cb3"],
-                                        env={"HARNESS_DISABLE_DEVICE": disable} if disable else None)
+                                        window=max(512, 0x100 + 4 * len(calls)),
+                                        env={**(env or {}), **({"HARNESS_DISABLE_DEVICE": disable} if disable else {})})
         self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
         word = lambda o: int.from_bytes(ram[o:o + 4], "little")       # noqa: E731
         log = [tuple(word(0x10 + 16 * k + 4 * j) for j in range(4)) for k in range(min(word(0), 15))]
@@ -300,6 +311,137 @@ class Runtime(unittest.TestCase):
         self.assertGreater(out[11], 200)                              # hblanks: most of a frame has passed
         self.assertEqual((out[12], out[14], out[15], out[16]), (1, 0, 0, 0))
         self.assertLess(out[13], 3)
+
+    def test_bios_card_events(self):
+        """A non-blocking card file answers 0 for "started" and ends with the file's and SwCARD's events; a format
+        ends with HwCARD's (what PSY-Q's libmcrd waits for)."""
+        card = self.tmp / "events.mcd"
+        card.unlink(missing_ok=True)
+        bios = {"OpenEvent": (0xB0, 0x08), "EnableEvent": (0xB0, 0x0C), "FileOpen": (0xB0, 0x32), "FileSeek": (0xB0, 0x33),
+                "FileRead": (0xB0, 0x34), "FileWrite": (0xB0, 0x35), "FileClose": (0xB0, 0x36),
+                "FormatDevice": (0xB0, 0x41), "InitCard": (0xB0, 0x4A), "StartCard": (0xB0, 0x4B)}
+        name = DATA + 0x400
+        calls = [("ResetCallback",), ("text", name, "bu00:TEST"), ("text", name + 32, "bu00:"),
+                 ("OpenEvent", 0, 4, 0x1000, "cb1"), ("EnableEvent", 0xF1000000),
+                 ("OpenEvent", 0xF4000001, 4, 0x1000, "cb2"), ("EnableEvent", 0xF1000001),
+                 ("OpenEvent", 0xF0000011, 4, 0x1000, "cb3"), ("EnableEvent", 0xF1000002),
+                 ("InitCard", 1), ("StartCard",), ("FileOpen", name, 0x00010200), ("FileClose", 0),
+                 ("FileOpen", name, 0x8002), ("FileWrite", 0, name, 128), ("VSync", 2),
+                 ("FileSeek", 0, 0, 0), ("FileRead", 0, name + 0x200, 128), ("VSync", 2), ("FileClose", 0),
+                 ("FileOpen", name, 0x0001), ("FileRead", 0, name + 0x300, 128), ("VSync", 2), ("FileClose", 0),
+                 ("FormatDevice", name + 32), ("VSync", 2)]
+        out, log, _ = self.native_calls("card-events", calls, None, bios=bios, env={"HARNESS_CARD": str(card)})
+        self.assertEqual(out[11:16], [0, 0, 0, 0, out[15]])           # file 0 made, closed, opened; a write started
+        self.assertEqual((out[17], out[21], out[24]), (0, 128, 1))    # a read started; a blocking one done; formatted
+        self.assertEqual([entry[0] for entry in log], [1, 2, 1, 2, 3])
+
+    def test_native_libgpu_clears_and_environments(self):
+        """A clear covers exactly its rectangle, clipped to VRAM, whatever the mask settings; GetDispEnv answers 20
+        bytes; the display range is the original's for each width (measured with tools/compare_calls.py)."""
+        names = ("clear_image", "clear_image2", "store_image", "put_disp_env", "get_disp_env", "draw_prim")
+        extra = {n: f"harness_gpu_direct_{n}" for n in names} | {"range": "harness_gpu_display_control", "mode": "harness_gpu_draw_mode"}
+        rect, pixels, env = DATA + 0x400, DATA + 0x500, DATA + 0x600
+        xy = lambda x, y: (x & 0xFFFF) | ((y & 0xFFFF) << 16)                              # noqa: E731
+        calls, at = [("ResetCallback",)], {}
+
+        def add(name, *more):
+            """Append calls, and remember where the answers of the last len(more) of them start."""
+            at[name] = len(calls)
+            calls.extend(more)
+
+        def show(x, y):                                                                  # 16 pixels of VRAM, as 8 words
+            calls.extend([("poke", rect, xy(x, y), xy(16, 1)), ("store_image", rect, pixels)])
+            add((x, y), *[("peek", pixels + 4 * k) for k in range(8)])
+
+        add("mask bits on", ("poke", DATA + 0x700, 0x01FFFFFF, 0xE6000003), ("draw_prim", DATA + 0x700))
+        add("red", ("poke", rect, xy(5, 7), xy(10, 2)), ("clear_image", rect, 0xFF, 0, 0))
+        show(0, 7); show(0, 9)
+        add("blue", ("poke", rect, xy(1020, 511), xy(16, 4)), ("clear_image2", rect, 0, 0, 0xFF))
+        add("mode", ("mode",))
+        show(1008, 511); show(0, 511); show(1008, 0)
+        add("env", ("poke", env, xy(16, 256), xy(320, 240), 0, 0, 0), ("put_disp_env", env))
+        add("start", ("range", 5), ("range", 6), ("range", 7))
+        add("sentinel", ("poke", env, *[0xEEEEEEEE] * 6), ("get_disp_env", env))
+        add("got", *[("peek", env + 4 * k) for k in range(6)])
+        ranges = {(256, 0): (590, 3150, 16, 256), (368, 0): (539, 3227, 16, 256), (512, 0): (615, 3175, 16, 256),
+                  (640, 0): (620, 3180, 16, 256), (320, xy(10, 8)): (680, 3240, 24, 258),
+                  (320, xy(-40, -40)): (500, 2840, 16, 216), (320, xy(400, 300)): (3250, 3290, 257, 258)}
+        for width, screen in ranges:
+            calls.extend([("poke", env, 0, xy(width, 240), screen, 0, 0), ("put_disp_env", env)])
+            add((width, screen, "range"), ("range", 6), ("range", 7))
+        old = dict(Runtime.NATIVES)
+        Runtime.NATIVES.update(extra)
+        try:
+            out, _, _ = self.native_calls("libgpu", calls, "irq,dma,timers,gpu")
+        finally:
+            Runtime.NATIVES.clear()
+            Runtime.NATIVES.update(old)
+        row = lambda where: [h for w in out[at[where]:at[where] + 8] for h in (w & 0xFFFF, w >> 16)]   # noqa: E731
+        self.assertEqual(row((0, 7)), [0] * 5 + [0x001F] * 10 + [0])
+        self.assertEqual(row((0, 9)), [0] * 16)
+        self.assertEqual(out[at["mode"]], 0x400)                      # drawing to the display allowed, mask bits off
+        self.assertEqual(row((1008, 511)), [0] * 12 + [0x7C00] * 4)
+        self.assertEqual((row((0, 511)), row((1008, 0))), ([0] * 16, [0] * 16))          # and no further round
+        self.assertEqual(out[at["start"]:at["start"] + 3], [256 << 10 | 16, 3160 << 12 | 600, 256 << 10 | 16])
+        self.assertEqual(out[at["got"]:at["got"] + 6], [xy(16, 256), xy(320, 240), 0, 0, 0, 0xEEEEEEEE])
+        for key, (left, right, top, bottom) in ranges.items():
+            with self.subTest(width=key[0], screen=hex(key[1])):
+                where = at[(*key, "range")]
+                self.assertEqual(out[where:where + 2], [right << 12 | left, bottom << 10 | top])
+
+    def test_native_libspu_pitch_and_reverb(self):
+        """A pitch worked out from notes is the equal-tempered one; a new reverb mode starts at depth 0; a delay and a
+        feedback set apart both stay."""
+        attr, reverb, reg = DATA + 0x400, DATA + 0x480, lambda r: ("register", r)
+        extra = {"set_voice": "harness_spu_voice_attr", "reverb_mode": "harness_spu_set_rev_param",
+                 "register": "harness_spu_register"}
+        calls = [("ResetCallback",)]
+        notes = ((0x3C00, 0x3C00, 0x1000), (0x3C40, 0x3C00, 0x1078), (0x3C40, 0x3D00, 0x1173), (0x3C00, 0x3C01, 0x1002),
+                 (0x3C00, 0x4800, 0x2000), (0x3C00, 0x3000, 0x0800), (0x3C00, 0x5400, 0x3FFF), (0x4500, 0x0000, 0x004C))
+        for center, note, _ in notes:
+            calls += [("poke", attr, 1, 0x60, 0, 0, 0, note << 16, center), ("set_voice", attr), reg(4)]
+        calls += [("poke", reverb, 7, 4, 0x20003000, 0, 0), ("reverb_mode", reverb), reg(0x184), reg(0x1C0),
+                  ("poke", reverb, 6, 4, 0x20003000, 0, 0), ("reverb_mode", reverb), reg(0x184), reg(0x186),
+                  ("poke", reverb, 9, 7, 0, 64, 0), ("reverb_mode", reverb), reg(0x1D4),
+                  ("poke", reverb, 16, 7, 0, 0, 100), ("reverb_mode", reverb), reg(0x1D4), reg(0x1CE)]
+        old = dict(Runtime.NATIVES)
+        Runtime.NATIVES.update(extra)
+        try:
+            out, _, _ = self.native_calls("libspu", calls, "irq,dma,timers,spu")
+        finally:
+            Runtime.NATIVES.clear()
+            Runtime.NATIVES.update(old)
+        self.assertEqual([out[3 + 3 * k] for k in range(len(notes))], [pitch for _, _, pitch in notes])
+        self.assertEqual((out[27], out[28]), (0, 0x00E3))
+        self.assertEqual((out[31], out[32]), (0x3000, 0x2000))
+        self.assertEqual((out[35], out[38]), (out[35], out[35]))      # the feedback left the delay alone
+        self.assertNotEqual(out[35], 0x1FFF)
+        self.assertEqual(out[39], (100 * 129 << 8) // 127 & 0xFFFF)
+
+    def test_native_libraries_deliver_callbacks_as_interrupts(self):
+        """A draw-sync or CD callback waits while interrupts are off, runs once they are on, on the kernel's stack,
+        and one that sets off another is followed by it, not interrupted."""
+        natives = {"DrawSyncCallback": "harness_gpu_direct_draw_sync_cb", "ClearImage": "harness_gpu_direct_clear_image",
+                   "CdInit": "harness_cd_direct_init", "CdSyncCallback": "harness_cd_direct_sync_callback",
+                   "CdControlF": "harness_cd_direct_control_f"}
+        old = dict(Runtime.NATIVES)
+        Runtime.NATIVES.update(natives)
+        try:
+            calls = [("ResetCallback",), ("CdInit",), ("GetIntrMask",), ("DrawSyncCallback", "cb1"), ("CdSyncCallback", "cb2"),
+                     ("SetIntrMask", 0), ("ClearImage", DATA + 0x400, 0, 0, 0), ("ClearImage", DATA + 0x400, 0, 0, 0),
+                     ("CdControlF", 1), ("CdControlF", 1), ("CheckCallback",), ("SetIntrMask", 0x00D), ("spin", 3),
+                     ("DrawSyncCallback", 0), ("ClearImage", DATA + 0x400, 0, 0, 0), ("VSync", 0)]
+            out, log, labels = self.native_calls("deliveries", calls, "irq,dma,timers,gpu,cdrom")
+        finally:
+            Runtime.NATIVES.clear()
+            Runtime.NATIVES.update(old)
+        self.assertEqual(out[2], 0x00D)                               # CdInit lets the CD interrupt through
+        self.assertEqual(out[12], 1)                                  # the loop's registers survived
+        # interrupts go by number: the CD's (2), once for each command, then the DMA's (3), once for both clears
+        self.assertEqual([entry[0] for entry in log], [2, 2, 1])
+        for _, sp, gp, inside in log:
+            self.assertEqual((sp, gp, inside), (0x8000EFF0 - 32 - 24, self.GAME_GP, 1))
+        self.assertEqual(out[13], labels["cb1"])
 
     def test_vblank_interrupt_reaches_a_custom_exit(self):
         """The libetc pattern: SaveState + SetCustomExitFromException, then interrupts arrive there."""
@@ -635,9 +777,9 @@ class Runtime(unittest.TestCase):
             out += s
         return bytes(out)
 
-    def test_xa_audio_reaches_the_spu(self):
-        """Setmode asks for XA to the SPU, ReadN streams the disc, and the mix carries the decoded level."""
-        (self.tmp / "xa.bin").write_bytes(self.xa_disc())
+    def play_xa(self, name: str, sectors: int, spins: int = 1000000) -> tuple[bytes, list]:
+        """Setmode asks for XA to the SPU, ReadN streams the disc; the RAM window and the mix."""
+        (self.tmp / "xa.bin").write_bytes(self.xa_disc(sectors))
         a = Asm(BASE)
         a.label("main")
         a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
@@ -658,7 +800,7 @@ class Runtime(unittest.TestCase):
         a.sb(ZERO, 0x1800, T0)                                         # ReadN
         a.addiu(T1, ZERO, 0x06); a.sb(T1, 0x1801, T0)
         a.jal("cdwait"); a.nop(); a.sw(V0, 4, S0)
-        a.li(T3, 1000000)
+        a.li(T3, spins)
         a.label("spin"); a.addiu(T3, T3, -1); a.bne(T3, ZERO, "spin"); a.nop()
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
         a.label("cdwait")                                              # one INT, answered: stat in v0
@@ -669,14 +811,27 @@ class Runtime(unittest.TestCase):
         a.lbu(V0, 0x1801, T0)
         a.addiu(T1, ZERO, 0x1F); a.sb(T1, 0x1803, T0)                  # acknowledge
         a.jr(RA); a.nop()
-        sound = str(self.tmp / "cdxa" / "sound.raw")
-        stop, _, ram = self.run_program(a, "main", "cdxa",
+        sound = str(self.tmp / name / "sound.raw")
+        stop, _, ram = self.run_program(a, "main", name,
                                         env={"HARNESS_SOUND": sound, "HARNESS_DISC": str(self.tmp / "xa.bin")})
-        word = lambda o: int.from_bytes(ram[o:o + 4], "little")        # noqa: E731
         self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        return ram, self.sound_pairs(name)
+
+    def test_xa_audio_ends_in_silence(self):
+        """After the last sector the CD input fades out; it does not stay at its last sample, nor click."""
+        _, pairs = self.play_xa("cdxa-end", 1, spins=2000000)
+        left = [l for l, _ in pairs]
+        last = max(i for i, v in enumerate(left) if v > 28000)         # one sector: 2,016 pairs at 37.8 kHz
+        self.assertGreater(len(left), last + 600)
+        self.assertEqual(set(left[last + 600:]), {0})
+        self.assertLess(max(a - b for a, b in zip(left[last:], left[last + 1:])), 500)
+
+    def test_xa_audio_reaches_the_spu(self):
+        """The mix carries the decoded level for as long as sectors arrive."""
+        ram, pairs = self.play_xa("cdxa", 8)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")        # noqa: E731
         self.assertEqual(word(0), 0x2)                                 # Setmode answered: motor on
         self.assertEqual(word(4) & 0x20, 0x20)                         # ReadN answered: reading
-        pairs = self.sound_pairs("cdxa")
         self.assertGreater(len(pairs), 3000)
         for left, right in pairs[1200:]:
             self.assertEqual(left, right)                              # the same level on both sides
@@ -1629,13 +1784,14 @@ class Runtime(unittest.TestCase):
         a.li(A0, 0x10); a.jal("mc_exist"); a.nop()
         a.li(A0, 0); a.addiu(A1, S0, 0x20); a.addiu(A2, S0, 0x24)
         a.jal("mc_sync"); a.nop(); a.lw(T0, 0x24, S0); a.nop(); a.sw(T0, 0x44, S0)
-        # 3) Exist(0x00) slot 1 -> sync rslt=3 (NewCard); Accept(0x00) -> sync rslt=0 (None)
+        # 3) Exist(0x00) slot 1 -> sync rslt=3 (NewCard); Accept(0x00) -> 3 the first time, then rslt=0 (None)
         a.li(A0, 0); a.jal("mc_exist"); a.nop()
         a.li(A0, 0); a.addiu(A1, S0, 0x20); a.addiu(A2, S0, 0x24)
         a.jal("mc_sync"); a.nop(); a.lw(T0, 0x24, S0); a.nop(); a.sw(T0, 0x48, S0)
-        a.li(A0, 0); a.jal("mc_accept"); a.nop()
-        a.li(A0, 0); a.addiu(A1, S0, 0x20); a.addiu(A2, S0, 0x24)
-        a.jal("mc_sync"); a.nop(); a.lw(T0, 0x24, S0); a.nop(); a.sw(T0, 0x4C, S0)
+        for answer in (0x68, 0x4C):
+            a.li(A0, 0); a.jal("mc_accept"); a.nop()
+            a.li(A0, 0); a.addiu(A1, S0, 0x20); a.addiu(A2, S0, 0x24)
+            a.jal("mc_sync"); a.nop(); a.lw(T0, 0x24, S0); a.nop(); a.sw(T0, answer, S0)
         # 4) CreateFile(0, name, 1) -> 0; duplicate CreateFile -> 6 (AlreadyExist)
         a.li(A0, 0); a.addu(A1, S0, ZERO); a.li(A2, 1)
         a.jal("mc_create"); a.nop(); a.sw(V0, 0x50, S0)
@@ -1683,6 +1839,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x40), 0xFFFFFFFF)  # idle sync == -1
         self.assertEqual(word(0x44), 1)           # slot 2 not present
         self.assertEqual(word(0x48), 3)           # slot 1 new card
+        self.assertEqual(word(0x68), 3)           # accepted, as a new card
         self.assertEqual(word(0x4C), 0)           # slot 1 accepted
         self.assertEqual(word(0x50), 0)           # create ok
         self.assertEqual(word(0x54), 6)           # duplicate create -> AlreadyExist

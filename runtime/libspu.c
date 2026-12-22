@@ -44,13 +44,11 @@ static const uint32_t rev_wa_size[10] = {
     0x0ADE0u, 0x0F6C0u, 0x18040u, 0x18040u, 0x03C00u,
 };
 
-/* 32 reverb configuration registers (1F801DC0..1F801DFE) per mode (psx-spx, "SPU Reverb Examples"). */
+/* 32 reverb configuration registers (1F801DC0..1F801DFE) per mode (psx-spx, "SPU Reverb Examples"). For
+ * OFF psx-spx has 1 in some of them; the library in SLUS-00824 leaves them all 0. Both are silent. */
 static const uint16_t rev_presets[10][32] = {
     /* 0: OFF */
-    { 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-      0x0000, 0x0000, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001,
-      0x0000, 0x0000, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001,
-      0x0000, 0x0000, 0x0001, 0x0001, 0x0001, 0x0001, 0x0000, 0x0000 },
+    { 0 },
     /* 1: ROOM */
     { 0x007D, 0x005B, 0x6D80, 0x54B8, 0xBED0, 0x0000, 0x0000, 0xBA80,
       0x5800, 0x5300, 0x04D6, 0x0333, 0x03F0, 0x0227, 0x0374, 0x01EF,
@@ -98,18 +96,13 @@ static const uint16_t rev_presets[10][32] = {
       0x01A0, 0x00E3, 0x0058, 0x0040, 0x0028, 0x0014, 0x8000, 0x8000 },
 };
 
-/* 12-TET equal temperament ratios: round(16384 * 2^(k/12)) for k = 0..11. */
-static const uint16_t semitone_ratio[12] = {
-    16384, 17358, 18390, 19484, 20643, 21870,
-    23170, 24548, 26008, 27554, 29193, 30929,
-};
-
 static uint32_t transfer_mode;        /* 0 = DMA, 1 = IO */
 static uint32_t transfer_start_addr;  /* SPU RAM byte address (8-byte aligned) */
 static uint32_t transfer_cb;
 static uint32_t key_status_mask;      /* voices currently keyed on (for SpuGetAllKeysStatus) */
 static uint32_t rev_enabled;          /* 0 = off, 1 = on */
 static uint32_t rev_mode;             /* 0..9 */
+static uint16_t rev_params[32];       /* the mode's registers as set now */
 static uint16_t rev_depth_l, rev_depth_r;
 static uint16_t voice_center_note[24];
 
@@ -120,6 +113,7 @@ void psx_libspu_reset(void) {
     key_status_mask = 0;
     rev_enabled = 0;
     rev_mode = 0;
+    memset(rev_params, 0, sizeof rev_params);
     rev_depth_l = 0;
     rev_depth_r = 0;
     for (int i = 0; i < 24; i++) voice_center_note[i] = 0xC000u;
@@ -154,28 +148,25 @@ static uint16_t pack_volume(int16_t vol, int16_t mode, int has_mode) {
     return (uint16_t)((uint16_t)vol & 0x7FFFu);
 }
 
-/* Convert (center_note, target_note) in 8.7 semitone format to SPU pitch (0x1000 = 44.1 kHz). */
+/* The pitch that plays a sample whose own note is `center` at `note`: 1000h (44.1 kHz) times a power of
+ * two, to the nearest unit (the original's own tables can land one unit away). Notes are semitones with a
+ * fraction of 128ths; the centre's fraction raises it. */
 static uint16_t note_to_pitch(uint16_t center, uint16_t note) {
-    int32_t c_semi = (int32_t)(center >> 8);
-    int32_t c_frac = (int32_t)(center & 0xFFu);
-    int32_t n_semi = (int32_t)(note >> 8);
-    int32_t n_frac = (int32_t)(note & 0xFFu);
-    int32_t frac_sum = n_frac + c_frac;
-    int32_t semi = n_semi + (frac_sum >> 7) - c_semi;
-    int32_t frac = frac_sum & 0x7F;
-    int32_t oct = semi / 12;
-    int32_t rem = semi % 12;
-    if (rem < 0) { rem += 12; oct--; }
-    oct -= 2;
-    if (oct >= 0) return 0x3FFFu;
-    /* Linear interpolation across the semitone interval (max error < 0.01% vs 2^(f/1536)). */
-    uint32_t r0 = semitone_ratio[rem];
-    uint32_t r1 = (rem == 11) ? 32768u : semitone_ratio[rem + 1];
-    uint32_t base = r0 + (((r1 - r0) * (uint32_t)frac + 64u) >> 7);
-    uint32_t shift = (uint32_t)(-oct);
-    if (shift >= 16u) return 0u;
-    uint32_t pitch = (base + (1u << (shift - 1u))) >> shift;
-    return pitch > 0x3FFFu ? 0x3FFFu : (uint16_t)pitch;
+    /* 2^(2^n / 1536) - 1 with 32 fraction bits: an octave has 12 semitones of 128 steps. */
+    static const uint32_t power[11] = {
+        1938617u, 3878110u, 7759721u, 15533462u, 31123104u, 62471738u,
+        125852148u, 255392046u, 525970492u, 1116352409u, 2522868308u,
+    };
+    int32_t steps = ((int32_t)(note >> 8) - (int32_t)(center >> 8)) * 128 + (note & 0xFF) + (center & 0xFF);
+    int32_t octave = steps >= 0 ? steps / 1536 : -((1535 - steps) / 1536);
+    uint32_t rest = (uint32_t)(steps - octave * 1536);
+    if (octave >= 2) return 0x3FFFu;                   /* the highest pitch the SPU has */
+    if (octave < -14) return 0u;
+    uint64_t factor = 1ull << 32;
+    for (unsigned n = 0; n < 11; n++)
+        if (rest & (1u << n)) factor += ((factor >> 2) * power[n]) >> 30;
+    unsigned shift = (unsigned)(20 - octave);          /* 32 fraction bits, less the 12 of 1000h */
+    return (uint16_t)((factor + (1ull << (shift - 1))) >> shift);
 }
 
 static uint32_t align8_up(uint32_t addr) {
@@ -210,9 +201,10 @@ void psx_libspu_init(psx_cpu *c, uint32_t pc, uint32_t reset_cb_addr) {
     psx_spu_direct_write_reg(SPU_EXT_L, 0);
     psx_spu_direct_write_reg(SPU_EXT_R, 0);
 
-    /* Write silent dummy 16-byte looping ADPCM block at 0x1000 and point all 24 voices there. */
-    static const uint8_t dummy_block[16] = { 0x07, 0x07 };
-    psx_spu_direct_write_ram(0x1000u, dummy_block, sizeof dummy_block);
+    /* A block that loops on itself at 1000h, with every voice pointed at it. */
+    uint8_t quiet[16];
+    memset(quiet, 0x07, sizeof quiet);
+    psx_spu_direct_write_ram(0x1000u, quiet, sizeof quiet);
     for (unsigned v = 0; v < 24; v++) {
         uint32_t off = v * 16u;
         psx_spu_direct_write_reg(off + 0u, 0);
@@ -226,6 +218,7 @@ void psx_libspu_init(psx_cpu *c, uint32_t pc, uint32_t reset_cb_addr) {
 
     /* Reverb off by default (ESA = (0x80000 - 0x10) / 8 = 0xFFFE). */
     rev_mode = 0;
+    memset(rev_params, 0, sizeof rev_params);
     rev_enabled = 0;
     rev_depth_l = 0;
     rev_depth_r = 0;
@@ -362,7 +355,7 @@ void psx_libspu_set_reverb_mode_param(psx_cpu *c, uint32_t pc) {
     int set_fb   = (mask == 0u || (mask & 0x10u));
 
     int clear_wa = 0;
-    uint16_t params[32];
+    uint16_t *params = rev_params;           /* a delay or feedback set earlier stays until the mode changes */
     int write_params = 0;
 
     if (set_mode) {
@@ -373,10 +366,8 @@ void psx_libspu_set_reverb_mode_param(psx_cpu *c, uint32_t pc) {
         }
         if (raw >= 10u) { c->r[2] = 0xFFFFFFFFu; return; }
         rev_mode = raw;
-        memcpy(params, rev_presets[rev_mode], sizeof params);
+        memcpy(params, rev_presets[rev_mode], sizeof rev_params);
         write_params = 1;
-    } else {
-        memcpy(params, rev_presets[rev_mode], sizeof params);
     }
 
     if (set_del && (rev_mode == 7u || rev_mode == 8u)) {
@@ -404,18 +395,17 @@ void psx_libspu_set_reverb_mode_param(psx_cpu *c, uint32_t pc) {
         uint16_t cnt = psx_spu_direct_read_reg(SPU_CNT);
         was_reverb = (uint16_t)(cnt & 0x0080u);
         if (was_reverb) psx_spu_direct_write_reg(SPU_CNT, (uint16_t)(cnt & ~0x0080u));
-        if (!set_dl && !set_dr) {
-            rev_depth_l = 0;
-            rev_depth_r = 0;
-            psx_spu_direct_write_reg(SPU_EVOL_L, 0);
-            psx_spu_direct_write_reg(SPU_EVOL_R, 0);
-        }
+        /* A new mode starts at depth 0, whatever depth comes with it: the game sets it afterwards. */
+        rev_depth_l = 0;
+        rev_depth_r = 0;
+        psx_spu_direct_write_reg(SPU_EVOL_L, 0);
+        psx_spu_direct_write_reg(SPU_EVOL_R, 0);
     }
-    if (set_dl) {
+    if (set_dl && !set_mode) {
         rev_depth_l = rd_u16(buf + 8);
         psx_spu_direct_write_reg(SPU_EVOL_L, rev_depth_l);
     }
-    if (set_dr) {
+    if (set_dr && !set_mode) {
         rev_depth_r = rd_u16(buf + 10);
         psx_spu_direct_write_reg(SPU_EVOL_R, rev_depth_r);
     }

@@ -57,7 +57,7 @@ class CompareCalls(unittest.TestCase):
             f"let fill {cls.labels['fill']:#x}\nlet visit {cls.labels['visit']:#x}\n"
             "poke 0x80100000 0x11111111 0x22222222 0x33333333\n"
             "fill 0x80100001 0xAB 6    # a comment\npeek 0x80100000 3\n"
-            "arguments 1 1\nvisit @1 3\nvisit? @2 0\nwatch time irq\nframes 2\n", encoding="utf-8")
+            "arguments 1 1\nvisit @1 3\nvisit? @2 0\ncount 3\nvisit! @3 5\nwatch time irq\nframes 2\n", encoding="utf-8")
 
     @classmethod
     def tearDownClass(cls):
@@ -82,6 +82,8 @@ class CompareCalls(unittest.TestCase):
         self.assertIn("peek 80100000: ababab11 22ababab 33333333", original)
         self.assertEqual([line.strip() for line in original.splitlines() if "@1" in line], ["@1 0", "@1 1", "@1 2"])
         self.assertIn("    = 0\n", original)                    # visit? with nothing to visit
+        self.assertIn("    returned\n", original)
+        self.assertIn("    @3 ran 5 times\n", original)
         # one byte short, and a callback argument off by one: both show, and the exit status says so
         wrong = self.compare(RIGHT.replace("i < c->r[6]", "i + 1 < c->r[6]").replace("c->r[4] = i;", "c->r[4] = i + 1;"))
         self.assertEqual(wrong.returncode, 1, wrong.stdout + wrong.stderr)

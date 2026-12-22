@@ -17,12 +17,17 @@ once to keep one build's addresses apart from calls that every build shares:
     let NAME ADDRESS         name an entry point of this game's build
     NAME args...             call it; @1 to @9 are callbacks that log when they run
     NAME? args...            the same, but its answer is only compared as 0 or not 0
+    NAME! args...            the same, for a function that answers nothing
     arguments N COUNT        log this many of callback N's arguments
+    count N                  callback N comes when the hardware is ready: count its runs until `frames`
     watch time irq dma timers gpu sound      also compare these; nothing after `watch` stops it
     frames N                 let N vertical blanks pass
-    poke ADDRESS words...    write words; peek ADDRESS COUNT prints them
-    load ADDRESS FILE        put a file in memory (an overlay, with --overlay)
+    poke ADDRESS words...    write words; peek ADDRESS COUNT prints them; text ADDRESS LETTERS... writes a string
+    pixels X Y W H           print a rectangle of VRAM; sound ADDRESS COUNT prints words of sound RAM
+    load ADDRESS FILE        put a file in memory (what --overlay names is there from the start)
     gp VALUE                 the $gp the calls are made with
+    card PORT [0]            put a new memory card in port 1 or 2, formatted unless a 0 follows
+    trace 1                  also print every BIOS call and register access until `trace 0` (for --original)
 
 Needs a C11 compiler ($CC, gcc or clang). Everything built comes from your copy of the game and stays
 under --out.
@@ -73,13 +78,14 @@ def resolve(lines: list[tuple[str, str]]) -> list[str]:
             if unknown:
                 raise SystemExit(f"{where}: cannot watch {', '.join(sorted(unknown))}")
             out.append(f"watch {sum(WATCH[w] for w in set(rest))}")
-        elif verb == "load":
-            out.append(f"load {value(rest[0])} {' '.join(rest[1:])}")
-        elif verb in ("arguments", "frames", "poke", "peek", "gp"):
+        elif verb in ("load", "text"):
+            out.append(f"{verb} {value(rest[0])} {' '.join(rest[1:])}")
+        elif verb in ("arguments", "count", "frames", "poke", "peek", "pixels", "sound", "gp", "card", "trace"):
             out.append(" ".join([verb, *map(value, rest)]))
-        elif verb.rstrip("?") in names:
-            name = verb.rstrip("?")
-            out.append(" ".join(["test" if verb.endswith("?") else "call", value(name), name, *map(value, rest)]))
+        elif verb.rstrip("?!") in names:
+            name = verb.rstrip("?!")
+            kind = {"?": "test", "!": "void"}.get(verb[-1], "call")
+            out.append(" ".join([kind, value(name), name, *map(value, rest)]))
         else:
             raise SystemExit(f"{where}: {verb!r} is neither a command nor a name")
     return out
@@ -141,7 +147,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", required=True, type=Path, help="its recompiler config, with the overrides")
     parser.add_argument("--src", type=Path, action="append", default=[], help="a folder with the game's native C (repeatable)")
     parser.add_argument("--script", required=True, type=Path, action="append", help="names and calls to make (repeatable)")
-    parser.add_argument("--overlay", action="append", default=[], metavar="NAME=FILE@BASE", help="as for psxrecomp.py")
+    parser.add_argument("--overlay", action="append", default=[], metavar="NAME=FILE@BASE",
+                        help="recompile this overlay too (as for psxrecomp.py), and have it in memory")
     parser.add_argument("--keep", action="append", default=[], metavar="ADDRESS", help="an override the original keeps too")
     parser.add_argument("--disc", type=Path, help="your disc's .bin, for functions that read it")
     parser.add_argument("--original", action="store_true", help="only run the original, and print what it does")
@@ -150,9 +157,12 @@ def main(argv: list[str] | None = None) -> int:
 
     script = resolve([(f"{path.name}:{number}", line) for path in args.script
                       for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)])
+    for overlay in args.overlay:
+        path, address = overlay.split("=", 1)[1].rsplit("@", 1)
+        script.insert(0, f"load {address} {Path(path).resolve()}")
     config = json.loads(args.config.read_text(encoding="utf-8"))
     base, size = struct.unpack_from("<2I", args.exe.read_bytes(), 0x18)          # t_addr, t_size (psx-spx, "PSX EXE")
-    called = {line.split()[1] for line in script if line.startswith(("call ", "test "))}
+    called = {line.split()[1] for line in script if line.startswith(("call ", "test ", "void "))}
     config["roots"] = sorted({*config.get("roots", []), *(a for a in called if base <= int(a, 0) < base + size)})
     kept = {int(a, 0) for a in args.keep}
     plain = dict(config, overrides={a: n for a, n in config.get("overrides", {}).items() if int(a, 0) in kept},
@@ -175,12 +185,12 @@ def main(argv: list[str] | None = None) -> int:
             break
         program = build(side, args.exe.resolve(), settings, shared, args.overlay, out)
         command = [program, args.exe.resolve(), out / "script.txt", *([args.disc.resolve()] if args.disc else [])]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=600)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=600, cwd=out / side)
         if result.returncode not in (0, 1):
             raise SystemExit(f"{side}: exit {result.returncode}\n{result.stderr}")
         if result.returncode:
             stopped.append(side)
-        printed[side] = result.stdout.splitlines()
+        printed[side] = [line for line in result.stdout.splitlines() if not line.startswith("[game]")]    # debug text
         (out / f"{side}.txt").write_text(result.stdout, encoding="utf-8")
     if args.original:
         print("\n".join(printed["original"]))

@@ -21,18 +21,22 @@
 
 #include "devices.h"
 
-enum { INTERRUPTS = 11, DMA_CHANNELS = 7, VSYNC_SLOTS = 8 };
+enum { INTERRUPTS = 11, DMA_CHANNELS = 7, VSYNC_SLOTS = 8, DELIVERIES = 16 };
 enum { VSYNC_GAME_SLOT = 4 };          /* the slot VSyncCallback sets, between the libraries' own */
 enum { DPCR = 0x1F8010F0u,             /* four bits a channel: priority, and bit 3 to enable it (psx-spx) */
        DICR = 0x1F8010F4u };           /* bits 16-22 enable a channel, 23 all, 24-30 its flag */
 
 int psx_libetc_in_callback;
 
+typedef struct delivery { unsigned interrupt; uint32_t function, a0; int has_result; uint8_t result[8]; } delivery;
+
 static struct {
     int started, stopped;
     uint32_t stopped_mask;             /* what was enabled when StopCallback ran */
     uint32_t gp;                       /* the game's $gp, which its callbacks expect */
     uint32_t interrupt[INTERRUPTS], dma[DMA_CHANNELS], vsync[VSYNC_SLOTS];
+    delivery waiting[DELIVERIES];      /* from the native libraries, until their interrupt is taken */
+    unsigned deliveries;
     uint64_t first_frame;              /* the display's frame count when VSync's count was 0 */
     uint32_t waited_count, waited_line;  /* the count and the scanline when VSync last returned from a wait */
 } etc;
@@ -169,6 +173,51 @@ static void run_dma(psx_cpu *c, uint32_t pc) {
     }
 }
 
+static void run_delivery(psx_cpu *c, uint32_t pc, const delivery *d) {
+    c->r[29] -= 32;                                    /* argument space, with the result above it */
+    if (d->has_result) psx_guest_write(c->r[29] + 16, d->result, sizeof d->result);
+    c->r[4] = d->a0;
+    c->r[5] = d->has_result ? c->r[29] + 16 : 0;
+    psx_call(c, d->function, pc);
+}
+
+void psx_libetc_deliver(psx_cpu *c, uint32_t pc, unsigned interrupt, uint32_t function, uint32_t a0, const uint8_t *result) {
+    delivery d = { interrupt, function, a0, result != NULL, {0} };
+    if (!function) return;
+    if (result) memcpy(d.result, result, sizeof d.result);
+    if (!etc.started) {                                /* the recompiled libetc cannot be told */
+        psx_cpu before = *c;
+        c->r[29] &= ~7u;
+        run_delivery(c, pc, &d);
+        memcpy(c->r, before.r, sizeof c->r);
+        c->hi = before.hi;
+        c->lo = before.lo;
+        c->pc = before.pc;
+        return;
+    }
+    int known = 0;                                     /* with no result, asking twice before it runs is asking once */
+    for (unsigned n = 0; n < etc.deliveries && !result; n++)
+        known |= !etc.waiting[n].has_result && etc.waiting[n].interrupt == interrupt && etc.waiting[n].function == function;
+    if (!known && etc.deliveries < DELIVERIES) etc.waiting[etc.deliveries++] = d;
+    psx_irq_raise(interrupt);
+}
+
+/* What native libraries left for this interrupt. A callback may leave more, for the next one. */
+static void run_deliveries(psx_cpu *c, uint32_t pc, unsigned interrupt) {
+    delivery due[DELIVERIES];
+    unsigned count = 0, kept = 0;
+    for (unsigned n = 0; n < etc.deliveries; n++) {
+        if (etc.waiting[n].interrupt == interrupt) due[count++] = etc.waiting[n];
+        else etc.waiting[kept++] = etc.waiting[n];
+    }
+    etc.deliveries = kept;
+    for (unsigned n = 0; n < count; n++) {
+        c->r[28] = etc.gp;
+        c->r[29] = PSX_EXCEPTION_STACK;
+        run_delivery(c, pc, &due[n]);
+    }
+}
+
 /* Called while the BIOS handles an interrupt, after its own handlers. The interrupted registers are
  * saved and restored there. A request raised by a callback stays pending and is taken next. */
 int psx_libetc_interrupt(psx_cpu *c, uint32_t pc, uint32_t pending) {
@@ -180,6 +229,7 @@ int psx_libetc_interrupt(psx_cpu *c, uint32_t pc, uint32_t pending) {
         if (n == IRQ_VBLANK)
             for (unsigned slot = 0; slot < VSYNC_SLOTS; slot++) run(c, pc, etc.vsync[slot]);
         if (n == IRQ_DMA) run_dma(c, pc);
+        run_deliveries(c, pc, n);
         run(c, pc, etc.interrupt[n]);
     }
     return 1;

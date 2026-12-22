@@ -121,9 +121,11 @@ void psx_gpu_gp1(uint32_t word);                       /* direct GP1 control com
 uint32_t psx_gpu_stat(uint64_t now);                   /* direct GPUSTAT query (bypasses MMIO) */
 uint32_t psx_gpu_read_word(void);                      /* direct VRAM readback word (StoreImage) */
 void psx_gpu_direct_otag(uint32_t addr);               /* direct linked-list OT walk (bypasses DMA2) */
+void psx_gpu_direct_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb);   /* any rectangle */
 void psx_gpu_direct_otc_clear(uint32_t addr, uint32_t count);  /* direct reverse OTC clear (bypasses DMA6) */
 void psx_libgpu_direct_reset(void);
 uint32_t psx_gpu_hres_dots(void);
+uint32_t psx_gpu_display_control(unsigned op);         /* GP1(05h), (06h) or (07h) as last written: start, x and y range */
 void psx_gpu_report(FILE *out);
 void psx_gpu_write_frame(FILE *out);                   /* the display area, as a binary PPM */
 void psx_gpu_load_vram(const uint16_t *src);           /* load raw 1 MB (1024x512x16-bit) VRAM snapshot */
@@ -272,10 +274,15 @@ void psx_libmcrd_reset(void);
 enum { PSX_EXCEPTION_STACK = 0x8000EFF0u };            /* the kernel's own stack, for handlers and callbacks */
 void psx_bios_interrupt(psx_cpu *c, uint32_t pc);      /* an interrupt, as the BIOS handles it */
 int psx_bios_in_exception(void);
+int psx_bios_event_open(uint32_t cls);                 /* has the game opened an event of this class? */
 
 /* ---- native libetc (libetc.c): the game's callbacks, once ResetCallback has run natively -------- */
 void psx_libetc_reset(void);
 int psx_libetc_interrupt(psx_cpu *c, uint32_t pc, uint32_t pending);   /* 0: no native callbacks here */
 extern int psx_libetc_in_callback;                     /* what CheckCallback answers */
+/* A native library has finished something: run the game's callback as that interrupt would have, once
+ * interrupts are allowed. The callback gets a0 and, if there is one, a pointer to the 8-byte result.
+ * While the game's libetc is still the recompiled one, it runs at once instead. */
+void psx_libetc_deliver(psx_cpu *c, uint32_t pc, unsigned interrupt, uint32_t function, uint32_t a0, const uint8_t *result);
 
 #endif

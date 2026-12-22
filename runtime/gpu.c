@@ -158,6 +158,8 @@ void psx_gpu_reset(void) {
     psx_schedule(PSX_EVENT_VBLANK, (uint64_t)PSX_VBLANK_FIRST_LINE * PSX_CYCLES_PER_LINE);
 }
 
+uint32_t psx_gpu_display_control(unsigned op) { return op >= 5 && op <= 7 ? display[op] : 0; }
+
 uint32_t psx_gpu_hres_dots(void) {
     if (stat_bits & (1u << 16)) return 368;
     static const uint32_t widths[4] = {256, 320, 512, 640};
@@ -204,17 +206,25 @@ static unsigned command_length(uint32_t word) {
     return 1;
 }
 
-/* The quick fill (GP0(02h)): its own masking (X in steps of 16, sizes rounded up), no mask bit. */
-static void fill_rect(void) {
-    uint32_t rgb = command[0] & 0xFFFFFFu;
+/* A rectangle of one colour, whatever the drawing area and mask settings. */
+static void fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb) {
     uint8_t r = (uint8_t)(rgb & 0xFFu), g = (uint8_t)((rgb >> 8) & 0xFFu), b = (uint8_t)((rgb >> 16) & 0xFFu);
     uint16_t pixel = (uint16_t)(((rgb >> 3) & 0x1F) | (((rgb >> 8) >> 3 & 0x1F) << 5) | (((rgb >> 16) >> 3 & 0x1F) << 10));
-    uint32_t x = command[1] & 0x3F0, y = (command[1] >> 16) & 0x1FF;
-    uint32_t w = ((command[2] & 0x3FF) + 0xF) & ~0xFu, h = (command[2] >> 16) & 0x1FF;
     if (!w || !h) return;
     for (uint32_t row = 0; row < h; row++)
         for (uint32_t col = 0; col < w; col++) *vram_at(x + col, y + row) = pixel;
     if (psx_gpu_hw && psx_gpu_hw->on_vram_fill) psx_gpu_hw->on_vram_fill(x, y, w, h, r, g, b, pixel);
+}
+
+/* The quick fill (GP0(02h)): its own masking (X in steps of 16, sizes rounded up). */
+static void fill_rect(void) {
+    fill(command[1] & 0x3F0, (command[1] >> 16) & 0x1FF, ((command[2] & 0x3FF) + 0xF) & ~0xFu,
+         (command[2] >> 16) & 0x1FF, command[0] & 0xFFFFFFu);
+}
+
+void psx_gpu_direct_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb) {
+    counts[COUNT_FILL]++;
+    fill(x, y, w, h, rgb);
 }
 
 /* VRAM to VRAM, halfword by halfword in order, under the mask rules. */

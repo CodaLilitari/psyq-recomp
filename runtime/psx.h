@@ -211,7 +211,7 @@ void psx_libpad_set_main_mode(psx_cpu *c, uint32_t pc);
 void psx_libpad_info_mode(psx_cpu *c, uint32_t pc);
 
 /* ---- native direct-disc libcd replacement (runtime/libcd_direct.c; bypasses CD-ROM & DMA3) ---- */
-void psx_libcd_direct_init(psx_cpu *c, uint32_t pc);
+void psx_libcd_direct_init(psx_cpu *c, uint32_t pc, uint32_t reset_cb_addr);   /* ResetCallback, or 0 */
 void psx_libcd_direct_int_to_pos(psx_cpu *c, uint32_t pc);
 void psx_libcd_direct_pos_to_int(psx_cpu *c, uint32_t pc);
 void psx_libcd_direct_mix(psx_cpu *c, uint32_t pc);
@@ -257,6 +257,7 @@ void psx_libgpu_direct_draw_sync_cb(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_set_disp_mask(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_draw_sync(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_clear_image(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_clear_image2(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_load_image(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_store_image(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_move_image(psx_cpu *c, uint32_t pc);

@@ -155,8 +155,7 @@ void psx_libpress_dec_dct_reset(psx_cpu *c, uint32_t pc) {
         in_cb = 0;
         out_cb = 0;
         psx_mdec_direct_reset(0);
-        init_default_iq();
-        upload_iq_table();
+        upload_iq_table();               /* the game's own, if it has set one: a reset does not forget it */
         upload_scale_table();
         psx_note_progress();
     } else if (mode == 1u) {

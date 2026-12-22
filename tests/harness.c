@@ -132,7 +132,7 @@ void harness_pad_set_main_mode(psx_cpu *c) { psx_libpad_set_main_mode(c, 0); }
 void harness_pad_info_mode(psx_cpu *c) { psx_libpad_info_mode(c, 0); }
 
 /* ---- direct-disc libcd test wrappers ------------------------------------------------------------ */
-void harness_cd_direct_init(psx_cpu *c) { psx_libcd_direct_init(c, 0); }
+void harness_cd_direct_init(psx_cpu *c) { psx_libcd_direct_init(c, 0, 0); }
 void harness_cd_direct_int_to_pos(psx_cpu *c) { psx_libcd_direct_int_to_pos(c, 0); }
 void harness_cd_direct_pos_to_int(psx_cpu *c) { psx_libcd_direct_pos_to_int(c, 0); }
 void harness_cd_direct_mix(psx_cpu *c) { psx_libcd_direct_mix(c, 0); }
@@ -140,6 +140,7 @@ void harness_cd_direct_sync_cb(psx_cpu *c) { psx_libcd_direct_sync_callback(c, 0
 void harness_cd_direct_data_cb(psx_cpu *c) { psx_libcd_direct_data_callback(c, 0); }
 void harness_cd_direct_control(psx_cpu *c) { psx_libcd_direct_control(c, 0); }
 void harness_cd_direct_control_f(psx_cpu *c) { psx_libcd_direct_control_f(c, 0); }
+void harness_cd_direct_sync_callback(psx_cpu *c) { psx_libcd_direct_sync_callback(c, 0); }
 void harness_cd_direct_control_b(psx_cpu *c) { psx_libcd_direct_control_b(c, 0); }
 void harness_cd_direct_sync(psx_cpu *c) { psx_libcd_direct_sync(c, 0); }
 void harness_cd_direct_ready(psx_cpu *c) { psx_libcd_direct_ready(c, 0); }
@@ -177,6 +178,12 @@ void harness_gpu_direct_get_stat(psx_cpu *c) { c->r[2] = psx_gpu_stat(c->cycles)
 void harness_gpu_direct_set_disp_mask(psx_cpu *c) { psx_libgpu_direct_set_disp_mask(c, 0); }
 void harness_gpu_direct_draw_sync(psx_cpu *c) { psx_libgpu_direct_draw_sync(c, 0); }
 void harness_gpu_direct_clear_image(psx_cpu *c) { psx_libgpu_direct_clear_image(c, 0); }
+void harness_gpu_direct_draw_sync_cb(psx_cpu *c) { psx_libgpu_direct_draw_sync_cb(c, 0); }
+void harness_gpu_direct_clear_image2(psx_cpu *c) { psx_libgpu_direct_clear_image2(c, 0); }
+void harness_gpu_direct_get_disp_env(psx_cpu *c) { psx_libgpu_direct_get_disp_env(c, 0); }
+void harness_gpu_display_control(psx_cpu *c) { c->r[2] = psx_gpu_display_control(c->r[4]); }
+void harness_gpu_draw_mode(psx_cpu *c) { c->r[2] = psx_gpu_stat(c->cycles) & 0x1FFFu; }
+void harness_spu_register(psx_cpu *c) { c->r[2] = psx_spu_direct_read_reg(c->r[4]); }
 void harness_gpu_direct_load_image(psx_cpu *c) { psx_libgpu_direct_load_image(c, 0); }
 void harness_gpu_direct_store_image(psx_cpu *c) { psx_libgpu_direct_store_image(c, 0); }
 void harness_gpu_direct_move_image(psx_cpu *c) { psx_libgpu_direct_move_image(c, 0); }

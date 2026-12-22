@@ -240,6 +240,12 @@ static void deliver_event(psx_cpu *c, uint32_t cls, uint32_t spec, uint32_t pc) 
     }
 }
 
+int psx_bios_event_open(uint32_t cls) {
+    for (unsigned i = 0; i < sizeof events / sizeof events[0]; i++)
+        if (events[i].status != EV_FREE && events[i].cls == cls) return 1;
+    return 0;
+}
+
 /* ---- interrupt chains (C(02h) SysEnqIntRP, C(03h) SysDeqIntRP) ------------------------------- */
 static uint32_t chains[4][16];
 static unsigned chain_used[4];
@@ -285,8 +291,9 @@ static void bios_pad_refresh(void) {
  * for _card_info/_card_load or HwCARD (F0000011h) for sector reads and writes. Cards themselves
  * are card.c's images, inserted only when a front end opens one; with none, every job times out
  * exactly as before. Synchronous file reads and writes copy at once (the hardware spends frames
- * on them); asynchronous ones copy at once too and deliver the file handle's event (class = fd,
- * spec 0004h) at the next vblank. */
+ * on them). Asynchronous ones copy at once too, but answer 0 for "started", and at the next vblank
+ * deliver the file handle's event (class = fd, spec 0004h) and SwCARD's (nothing left to do), which is
+ * the one PSY-Q's libmcrd waits for. */
 enum { SW_CARD = 0xF4000001u, HW_CARD = 0xF0000011u, CARD_DONE = 0x0004u, CARD_TIMEOUT = 0x0100u,
        CARD_NEW = 0x2000u };
 enum { JOB_EVENT, JOB_READ, JOB_WRITE };
@@ -392,7 +399,10 @@ static int32_t bu_transfer(bufile *f, uint32_t guest, uint32_t length, int write
         total += moved;
         if (moved < step) break;
     }
-    if (f->async) f->async_done = 1;
+    if (f->async) {
+        f->async_done = 1;
+        return 0;
+    }
     return (int32_t)total;
 }
 
@@ -525,6 +535,8 @@ static void card_jobs_run(psx_cpu *c, uint32_t pc) {
         bu_files[fd].async_done = 0;
         c->r[29] = PSX_EXCEPTION_STACK;
         deliver_event(c, fd, CARD_DONE, pc);                    /* the file handle's event class is the fd */
+        c->r[29] = PSX_EXCEPTION_STACK;
+        deliver_event(c, SW_CARD, CARD_DONE, pc);
     }
 }
 
@@ -962,6 +974,7 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             psx_card_format((unsigned)slot);
             for (unsigned i = 0; i < 16; i++)
                 if (bu_files[i].used && bu_files[i].slot == slot) bu_files[i].used = 0;
+            card_queue((unsigned)slot, HW_CARD, JOB_EVENT, 0, 0);   /* its last sector's event: libmcrd waits for it */
             RET(1);
             break;
         }
