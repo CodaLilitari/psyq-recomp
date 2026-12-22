@@ -80,11 +80,19 @@ Both games followed these steps. For the next one:
 8. **Record the references again**, after looking at the frames.
 9. **Packaging.** Check that `tools/package_windows.py` lists the new source files. Both games' lists would have missed one, and the release would not have linked.
 
+### Packages for Linux
+
+Until now a release was a Windows ZIP, and Linux players had to build from source. [psxpackage_linux.py](../tools/psxpackage_linux.py) makes the counterpart: one archive with its own launcher, compiler, Python and SDL3, and nothing to install ([packaging.md](packaging.md)). What the games' one-time setups do differently on the two systems moved into [psxhost.py](../tools/psxhost.py); the updater and the MCP adapter know both systems. The first releases with it are OpenEhrgeiz and OpenTerasKasi v0.3.1.
+
+- **To add it to another port:** a `launcher/linux/` with `launcher.h`, `banner.png`, `icon.png` and `Start here.txt`, a `tools/package_linux.py`, `psxhost` in its `setup_game.py`, and the two workflows. The two games have all of these.
+- **Still to be checked:** a real graphics driver, sound and gamepads on Linux. The launcher and both games ran on X11 and on Wayland here, drawn by Mesa's software Vulkan driver.
+
 ### Checks
 
-- `python -B -m unittest discover tests -v`: 235 tests, on Linux with gcc and clang (22 December).
+- `python -B -m unittest discover tests -v`: 260 tests, on Linux with gcc and clang (22 December).
 - **OpenMKSF**, both builds, gives its seven recorded runs and all [33 levels](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/levels.md) exactly, cycle counts included, with everything here up to the movie ring. With the movie ring, retail's `movie-1200` and `title-6000` still match, and `warehouse-16000` ends on almost the same picture, six cycles later: the original writes a header for every sector, ours used to write one for each frame, and *Special Forces* later reads some of that memory before it sets it. All 1,212 movie frames still come at the same moments. OpenMKSF recorded its retail references again with this version, from the Warehouse on; half of the levels end on another moment of the same scene. None of the prototype's 19 changed.
 - **Windows, under Wine.** [psxpackage.py](../tools/psxpackage.py) built both games' release ZIPs with the compiler and Python it bundles, without the launcher window, which needs Microsoft's C# compiler. Each ZIP's one-time setup then built its game from the disc, and those Windows players gave all 19 recorded runs exactly, cycle counts included. The MCP adapter ran every preset the same way. OpenMKSF's headless runners, cross-compiled with mingw-w64 on 22 December, matched in every case tried, three levels among them.
+- **Linux.** Set up from both discs with the Linux packages, the games gave the same 19 runs just as exactly. The packages were built on Ubuntu 22.04 and ran there and on 24.04.
 - **Still to be checked on a real Windows PC:** the launcher window, the player window with Direct3D 12 or Vulkan, sound output and controllers.
 
 ## Earlier handoff (19 December 2026)

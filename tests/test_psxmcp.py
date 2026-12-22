@@ -142,6 +142,17 @@ class Protocol(unittest.TestCase):
         self.assertEqual(wait.call_args_list, [call(0.1), call(0.4)])
         self.assertFalse(Path(folder.name).exists())
 
+    def test_the_setup_module_says_where_the_game_is(self):
+        elsewhere = self.session.app.parent / "elsewhere"
+        (elsewhere / "game").mkdir(parents=True)
+        self.setup.home = lambda: elsewhere
+        self.player()
+        with patch.dict(os.environ):
+            del os.environ["LOCALAPPDATA"]
+            self.state("start")
+        self.assertEqual(self.spawn.call_args.args[0][0], elsewhere / "game/test.exe")
+        self.assertEqual(self.setup.cached.call_args.args[0], elsewhere / "game")
+
     def test_negotiation_and_tool_discovery(self):
         for requested, accepted in (("2024-11-05", "2024-11-05"), ("unknown", mcp.VERSIONS[0])):
             info = self.rpc("initialize", protocolVersion=requested)["result"]

@@ -1,0 +1,38 @@
+# Packages for Windows and Linux
+
+A port's release has no game code in it. The player gives the launcher their own disc once; the package then translates the game, compiles it and links it with the port's engine, on their computer and without a network. Two packages do that for [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi):
+
+| | Windows x64 | Linux x64 |
+| --- | --- | --- |
+| Built by | [psxpackage.py](../tools/psxpackage.py), on Windows | [psxpackage_linux.py](../tools/psxpackage_linux.py), on Ubuntu 22.04 |
+| Launcher | the game's `launcher/Launcher.cs` (.NET Framework 4.8) | [linux/launcher.c](../tools/linux/launcher.c) with the game's `launcher/linux/` (SDL3) |
+| Compiler, from [llvm-mingw 20261215](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215) | Clang and LLD 23.1.8 for Windows | the same release for Linux |
+| Python | 3.13.15, the embeddable package from python.org | 3.13.18 from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), without the modules setup never loads |
+| SDL3 | 3.4.2, the official build | 3.4.22, built by [build_sdl3.sh](../tools/linux/build_sdl3.sh) |
+| Needs | Windows 10 or 11 | glibc 2.35 or newer, and what every desktop has: libstdc++, zlib, zstd |
+| File | `NAME-US-win64.zip` | `NAME-US-linux-x64.tar.gz` |
+
+Every download is pinned by its SHA-256. [get_build_tools.py](../tools/get_build_tools.py) fetches them.
+
+## What the two share
+
+- **`launcher/setup_game.py`** in each game checks the disc, builds the player and starts it. What differs between the systems is in [psxhost.py](../tools/psxhost.py): file names, the folder for the user's files (`%LOCALAPPDATA%` or `$XDG_DATA_HOME`, usually `~/.local/share`), and the commands that compile and link.
+- **[psxupdate.py](../tools/psxupdate.py)** looks for a newer release if the player wants that, and installs the file for its own system beside the current folder. It takes regular files only and checks sizes, the SHA-256 that GitHub publishes and the package's own digest first.
+- **[psxmcp.py](../tools/psxmcp.py)** offers the installed game to a local MCP client ([agent.md](agent.md)).
+- **Online play.** Both packages of a release translate the game with the same recompiler, so a Windows and a Linux player can meet.
+
+## The Linux player
+
+Linking a program normally needs a distribution's development packages. Setup must not ask for those, so the package brings the three things that linking would take from them:
+
+- [`include/string.h`](../tools/linux/include/string.h): all that translated code needs of the C library's headers. A [test](../tests/test_psxhost.py) keeps it that way.
+- [`start.s`](../tools/linux/start.s): the first instructions of a program, written from the System V ABI.
+- `libc-names.so`: a list of the C library functions the engine calls, with their versions and nothing behind them. The packager makes it from a program linked on the build system, then links again with the list alone and checks that both programs start and ask for the same.
+
+The player runs at a fixed address. Position-independent code, or the game's code in a library of its own, took a quarter to a third more processor time in *Ehrgeiz*'s fighter, because the address of the game's RAM then takes a register in every function. The stack, the heap and all libraries are still placed at random.
+
+## Checking a package
+
+[check_package.py](../tests/check_package.py) tries an unpacked package without a disc. A small PlayStation program of our own takes the way a game takes, once for each program of the port; the launcher draws its pages; the updater reaches GitHub. The games' `Packages` workflow does this on Windows and on Ubuntu, Debian, Fedora, Arch Linux and openSUSE.
+
+That leaves the game itself: a release still needs a setup from the real disc and the recorded runs, on both systems, before it goes out. The games' `docs/releasing.md` has the steps.

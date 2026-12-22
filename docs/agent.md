@@ -2,17 +2,21 @@
 
 The [SDL player](../runtime/play.c) has two protocols for deterministic offline tests. Both pause at the same frame boundary. The [headless runner](../runtime/headless.c) speaks the single-player one too, and [psxagent.py](../tools/psxagent.py) drives either from Python ([below](#from-python)). Run the game’s launcher once with your supported disc, then configure the matching MCP adapter. Only the calling client receives requested game images. Use a trusted client as it may forward those images to a model.
 
-| Windows project | Native mode | MCP setup |
+| Project | Native mode | MCP setup |
 | --- | --- | --- |
 | OpenMKSF retail or prototype | `--agent-stdio`, one controller | [OpenMKSF setup and recorded routes](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.2/docs/agent.md) |
 | OpenEhrgeiz and OpenTerasKasi | `--agent`, two controllers | [Shared adapter](#use-from-an-mcp-client) |
 
 ## Use from an MCP client
 
-For OpenEhrgeiz and OpenTerasKasi, complete [one-time Windows setup](../README.md#play-on-windows) with your original disc. Once the launcher shows **Ready to play**, close it before starting a separate MCP session. In the unpacked release folder, print the installation-specific stdio entry.
+For OpenEhrgeiz and OpenTerasKasi, complete the one-time setup of the [Windows](../README.md#play-on-windows) or [Linux package](packaging.md) with your original disc. Once the launcher shows **Ready to play**, close it before starting a separate MCP session. In the unpacked release folder, print the installation-specific stdio entry.
 
 ~~~powershell
 .\app\python\python.exe -I -B -X utf8 .\app\psxmcp.py --print-config
+~~~
+
+~~~sh
+./app/python/bin/python3 -I -B -X utf8 ./app/psxmcp.py --print-config     # Linux
 ~~~
 
 Review the paths before configuring your client. Generate a new entry if you move or update the release. The server reads newline-delimited JSON-RPC on stdin and writes replies on stdout. It supports initialization, ping and [MCP tool discovery and calls](https://modelcontextprotocol.io/specification/2025-11-25/server/tools). Only the client receives requested images. A client may share them with a model.

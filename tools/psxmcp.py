@@ -185,11 +185,12 @@ class Session:
 
     def start(self, preset, deadline):
         import setup_game
-        game = Path(os.environ["LOCALAPPDATA"]) / self.project / "us/game"
+        home = getattr(setup_game, "home", None) or (lambda: Path(os.environ["LOCALAPPDATA"]) / self.project / "us")
+        game = home() / "game"
         manifest = json.loads((self.app / "data/disc-us.json").read_text(encoding="utf-8"))
         build = (self.app / "version.txt").read_text(encoding="ascii").strip()
         if self.project != setup_game.PROJECT or not setup_game.cached(game, manifest, build):
-            raise RuntimeError("Run the matching Windows setup first. No installed game was changed.")
+            raise RuntimeError("Set the game up with this package's launcher first. No installed game was changed.")
         entry = self.presets[preset]
         target = entry["target"]
         if target not in setup_game.TARGETS:
