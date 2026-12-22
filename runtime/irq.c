@@ -19,6 +19,12 @@ void psx_irq_raise(unsigned bit) {
     if (psx_i_stat & psx_i_mask) psx_next_event = 0;   /* take it at the next safe point */
 }
 
+/* I_MASK for native code: the libraries' replacements enable interrupts here, not by register. */
+void psx_irq_set_mask(uint32_t mask) {
+    psx_i_mask = mask & 0x7FFu;
+    if (psx_i_stat & psx_i_mask) psx_next_event = 0;
+}
+
 uint32_t psx_irq_read(psx_cpu *c, uint32_t physical, int size) {
     (void)c; (void)size;
     return (physical & ~3u) == 0x1F801070u ? psx_i_stat : psx_i_mask;
@@ -27,7 +33,7 @@ uint32_t psx_irq_read(psx_cpu *c, uint32_t physical, int size) {
 void psx_irq_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {
     (void)c; (void)size;
     if ((physical & ~3u) == 0x1F801070u) psx_i_stat &= value & 0x7FFu;
-    else psx_i_mask = value & 0x7FFu;
+    else psx_irq_set_mask(value);
     if (psx_i_stat & psx_i_mask) psx_next_event = 0;
 }
 

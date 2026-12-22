@@ -323,7 +323,7 @@ static void card_run_job(psx_cpu *c, unsigned slot, uint32_t pc) {
     }
     card_state[slot] = job.spec == CARD_TIMEOUT ? 0x11u : 0x01u;
     psx_trace_event(pc, "memory card slot %u: event %08x,%04x", slot + 1, job.cls, job.spec);
-    c->r[29] = 0x8000EFF0u;   /* EXCEPTION_STACK, declared with the interrupt machinery below */
+    c->r[29] = PSX_EXCEPTION_STACK;
     deliver_event(c, job.cls, job.spec, pc);
 }
 
@@ -503,7 +503,6 @@ static void install_tables(void) {
 }
 
 /* ---- interrupts, as the BIOS's exception handler takes them ----------------------------------- */
-enum { EXCEPTION_STACK = 0x8000EFF0u };     /* the HLE kernel's own stack for chain functions */
 static int in_exception;
 static jmp_buf exception_jump;
 static psx_cpu interrupted;
@@ -524,7 +523,7 @@ static void card_jobs_run(psx_cpu *c, uint32_t pc) {
     for (unsigned fd = 0; fd < 16; fd++) {
         if (!bu_files[fd].used || !bu_files[fd].async_done) continue;
         bu_files[fd].async_done = 0;
-        c->r[29] = EXCEPTION_STACK;
+        c->r[29] = PSX_EXCEPTION_STACK;
         deliver_event(c, fd, CARD_DONE, pc);                    /* the file handle's event class is the fd */
     }
 }
@@ -535,7 +534,7 @@ static void root_counters(psx_cpu *c, uint32_t pc) {
         uint32_t bit = 1u << bits[n];
         if (!(psx_i_stat & psx_i_mask & bit)) continue;
         if (clear_rcnt[n]) psx_i_stat &= ~bit;
-        c->r[29] = EXCEPTION_STACK;
+        c->r[29] = PSX_EXCEPTION_STACK;
         deliver_event(c, 0xF2000000u + n, 0x0002u, pc);
     }
 }
@@ -563,16 +562,18 @@ void psx_bios_interrupt(psx_cpu *c, uint32_t pc) {
                 uint32_t entry = chains[priority][i];
                 uint32_t second = read32(entry + 4), first = read32(entry + 8);
                 if (!first) continue;
-                c->r[29] = EXCEPTION_STACK;
+                c->r[29] = PSX_EXCEPTION_STACK;
                 psx_call(c, first, pc);
                 if (c->r[2] && second) {
                     c->r[4] = c->r[2];
-                    c->r[29] = EXCEPTION_STACK;
+                    c->r[29] = PSX_EXCEPTION_STACK;
                     psx_call(c, second, pc);
                 }
             }
         }
-        if (custom_exit) {
+        if (psx_libetc_interrupt(c, pc, pending)) {
+            /* the game's callbacks ran natively: its library's handler has nothing left to do */
+        } else if (custom_exit) {
             /* Like longjmp to the SaveState buffer: ra, sp, fp, s0-s7, gp, and setjmp returns 1. */
             c->r[31] = read32(custom_exit);
             c->r[29] = read32(custom_exit + 4);
@@ -594,6 +595,7 @@ void psx_bios_interrupt(psx_cpu *c, uint32_t pc) {
     memcpy(c->gte_data, gte_data, sizeof gte_data);
     memcpy(c->gte_ctrl, gte_ctrl, sizeof gte_ctrl);
     in_exception = 0;
+    psx_libetc_in_callback = 0;                         /* also when a callback left by ReturnFromException */
     if (psx_i_stat & psx_i_mask) psx_next_event = 0;    /* still pending: taken again at the next check */
 }
 
@@ -858,6 +860,15 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         }
     } else if (table == 'B') {
         switch (number) {
+        case 0x02: { /* init_timer(t, reload, flags): the mode from flag bits 4, 0 and 12 (psx-spx) */
+            uint32_t mode = 0x48u | ((a2 >> 4) & 1u) | (a2 & 1u ? 0 : 0x100u) | (a2 & 0x1000u ? 0x10u : 0);
+            RET(psx_rcnt_init(c, a0, a1, mode));
+            break;
+        }
+        case 0x03: RET(psx_rcnt_get(c, a0)); break;
+        case 0x04: RET(psx_rcnt_enable(a0)); break;
+        case 0x05: RET(psx_rcnt_disable(a0)); break;
+        case 0x06: RET(psx_rcnt_restart(c, a0)); break;
         case 0x07: deliver_event(c, a0, a1, pc); RET(1); break;
         case 0x08: { /* OpenEvent(class, spec, mode, func) */
             uint32_t handle = 0xFFFFFFFFu;

@@ -180,3 +180,41 @@ void psx_timers_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {
     }
     reschedule(n);
 }
+
+/* ---- the root counters, as the BIOS's timer functions use them ---------------------------------
+ * psx-spx, "BIOS Timer Functions" (B(02h) init_timer to B(06h) restart_timer). bios.c answers the
+ * BIOS calls with these and libapi.c the library calls with the same jobs, neither through a
+ * register access. Counter 3 is the vblank: it can only be enabled and disabled. */
+static uint32_t rcnt_register(unsigned n, uint32_t which) { return 0x1F801100u + n * 0x10u + which; }
+
+int psx_rcnt_init(psx_cpu *c, unsigned n, uint32_t reload, uint32_t mode) {
+    if (n > 2) return 0;
+    psx_timers_write(c, rcnt_register(n, 4), 0, 4);
+    psx_timers_write(c, rcnt_register(n, 8), reload, 4);
+    psx_timers_write(c, rcnt_register(n, 4), mode, 4);
+    return 1;
+}
+
+uint32_t psx_rcnt_get(psx_cpu *c, unsigned n) {
+    return n > 2 ? 0 : psx_timers_read(c, rcnt_register(n, 0), 2);
+}
+
+int psx_rcnt_restart(psx_cpu *c, unsigned n) {
+    if (n > 2) return 0;
+    psx_timers_write(c, rcnt_register(n, 0), 0, 4);
+    return 1;
+}
+
+static uint32_t rcnt_interrupt(unsigned n) {
+    return n > 3 ? 0 : 1u << (n == 3 ? IRQ_VBLANK : IRQ_TIMER0 + n);
+}
+
+int psx_rcnt_enable(unsigned n) {
+    psx_irq_set_mask(psx_i_mask | rcnt_interrupt(n));
+    return n < 3;
+}
+
+int psx_rcnt_disable(unsigned n) {
+    psx_irq_set_mask(psx_i_mask & ~rcnt_interrupt(n));
+    return 1;
+}

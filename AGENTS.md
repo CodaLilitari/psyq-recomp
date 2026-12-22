@@ -23,6 +23,16 @@ This repository holds what every PSY-Q game can use: the recompiler, the runtime
 - **No code from Sony's or SN Systems' development kits**, leaked or otherwise: no headers, no library objects, no sample code, no decompiled library code, and no dumps of library machine code. That rules out PsyZ's `decomp/` directory, the psxsdk sources in sotn-decomp, and RecompOne's `psyq.json` (over a million instruction words of PSY-Q libraries, about 89% of them unmasked). The replacements are written from what the libraries are observed to do in game binaries and from public documentation such as psx-spx.
 - Library signatures are fine when they are byte patterns with the relocated operands masked, plus hashes, built from game binaries: they identify functions without containing them.
 
+## How a replacement is written
+
+The recompiled original, translated on the player's machine from the player's disc, is always there as the baseline. A replacement has to earn its place: it switches a device model off, or does something the original cannot (saves as files, a second player over the network, more pixels). A function that neither touches hardware nor needs to change stays recompiled.
+
+1. **Learn what the function does from outside.** Public documentation first (psx-spx), then the function itself, called with arguments and watched: what it answers, which callbacks it runs and in what order, what it writes to memory and registers. `tools/compare_calls.py --original` does this on the recompiled original.
+2. **Write that behaviour, not the library's code.** Do not translate the machine code, by hand or with a model, and do not write from a listing of it. Reading a function to name it is fine; the note says what it is for, what it takes and what it answers. A replacement has no copy of the original's stack frame, no saved registers, no cycles charged for instructions it does not run, no copy of its tables and no addresses of its variables. Its state lives in the runtime.
+3. **Check it against the original.** `tools/compare_calls.py` makes the same calls to both and compares everything visible from outside. Then run the game's pinned cases with the device model off. Timing changes, so frames that depend on random numbers change too: look at them, and say so when recording new references.
+
+`tests/test_clean_room.py` fails on the marks a translation leaves in `runtime/lib*.c`. It is there because four files written that way got in on 16 and 17 December 2026; they were taken out on 21 December ([docs/handoff.md](docs/handoff.md)). It does not replace reading the change.
+
 ## Clean room: no copyleft or non-commercial code
 
 The project is Apache-2.0 with an attribution addendum. Do not copy, translate or closely paraphrase code from PS1Recomp (GPL-3.0), PSXRecomp (PolyForm Noncommercial), sotn-decomp (AGPL-3.0), or from PlayStation emulators (DuckStation, Mednafen and Beetle PSX, PCSX-Redux and their relatives). Reading their documentation for ideas is fine; say so in `docs/` when an idea came from one. Permissively licensed code (BSD, MIT, zlib, public domain), such as SDL or libchdr, can be vendored with its licence kept intact.

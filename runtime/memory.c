@@ -197,6 +197,7 @@ void psx_devices_reset(void) {
     psx_mdec_reset();
     psx_spu_reset();
     psx_sio0_reset();
+    psx_libetc_reset();
     psx_libpad_reset();
     psx_libcd_direct_reset();
     psx_libmcrd_reset();

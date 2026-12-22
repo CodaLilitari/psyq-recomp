@@ -67,6 +67,7 @@ enum { IRQ_VBLANK = 0, IRQ_GPU = 1, IRQ_CDROM = 2, IRQ_DMA = 3, IRQ_TIMER0 = 4, 
 extern uint32_t psx_i_stat, psx_i_mask;
 void psx_irq_raise(unsigned bit);
 void psx_irq_check(psx_cpu *c, uint32_t pc);           /* take the interrupt now if SR allows it */
+void psx_irq_set_mask(uint32_t mask);                  /* I_MASK, set by native code */
 const char *psx_irq_name(unsigned bit);
 
 /* ---- devices: register reads and writes (physical address, 1/2/4 bytes) ------------------------ */
@@ -105,6 +106,12 @@ void psx_timers_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_timers_reset(void);
 void psx_timers_event(psx_cpu *c, int timer, uint64_t now);
 void psx_timers_vblank(psx_cpu *c, uint64_t now);
+/* The root counters as the BIOS's functions use them (0-2 the timers, 3 the vblank; psx-spx). */
+int psx_rcnt_init(psx_cpu *c, unsigned n, uint32_t reload, uint32_t mode);   /* mode: the register's value */
+uint32_t psx_rcnt_get(psx_cpu *c, unsigned n);
+int psx_rcnt_restart(psx_cpu *c, unsigned n);
+int psx_rcnt_enable(unsigned n);
+int psx_rcnt_disable(unsigned n);
 uint32_t psx_gpu_read(psx_cpu *c, uint32_t physical, int size);
 void psx_gpu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_gpu_reset(void);
@@ -262,7 +269,13 @@ void psx_card_report(FILE *out);
 void psx_libmcrd_reset(void);
 
 /* ---- the BIOS's exception handling ---------------------------------------------------------- */
+enum { PSX_EXCEPTION_STACK = 0x8000EFF0u };            /* the kernel's own stack, for handlers and callbacks */
 void psx_bios_interrupt(psx_cpu *c, uint32_t pc);      /* an interrupt, as the BIOS handles it */
 int psx_bios_in_exception(void);
+
+/* ---- native libetc (libetc.c): the game's callbacks, once ResetCallback has run natively -------- */
+void psx_libetc_reset(void);
+int psx_libetc_interrupt(psx_cpu *c, uint32_t pc, uint32_t pending);   /* 0: no native callbacks here */
+extern int psx_libetc_in_callback;                     /* what CheckCallback answers */
 
 #endif
