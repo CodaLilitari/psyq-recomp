@@ -1990,6 +1990,65 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x98), 0)           # DrawSync == 0
         self.assertEqual(word(0x100), 0x00FFFFFF) # ClearOTagR terminator
 
+    def test_direct_lists_take_what_the_game_adds_after_submitting_them(self):
+        """DrawOTag returns before the GPU has read the list, so a primitive linked just after it is still drawn."""
+        LISTS, TILES, OUT = DATA + 0x100, DATA + 0x160, DATA + 0x1C0
+        a = Asm(BASE)
+        names = ("reset_graph", "draw_sync", "draw_sync_cb", "store_image", "clear_otag", "clear_otag_r", "draw_otag",
+                 "put_draw_env")
+        for s in names:
+            a.label(s); a.jr(RA); a.nop()
+
+        def tile(index, entry):        # link a 4x4 green tile at x = 16 * index, y = 16 into a list entry
+            at = TILES + 16 * index
+            a.li(T2, at); a.li(T3, entry); a.lw(T0, 0, T3); a.li(T1, 0x00FFFFFF); a.and_(T0, T0, T1)
+            a.li(T1, 0x03000000); a.or_(T0, T0, T1); a.sw(T0, 0, T2)
+            a.li(T0, 0x6000FF00); a.sw(T0, 4, T2); a.li(T0, (16 << 16) | (16 * index)); a.sw(T0, 8, T2)
+            a.li(T0, 0x00040004); a.sw(T0, 12, T2); a.li(T0, at & 0xFFFFFF); a.sw(T0, 0, T3)
+
+        def pixels(index):             # read two of its pixels back
+            a.li(T0, (16 << 16) | (16 * index)); a.sw(T0, 0x80, S0); a.li(T0, 0x00010002); a.sw(T0, 0x84, S0)
+            a.addiu(A0, S0, 0x80); a.li(A1, OUT + 4 * index); a.jal("store_image"); a.nop()
+
+        def ot(index): return LISTS + 16 * index
+
+        def call(name, *args):
+            for reg, value in zip((A0, A1), args): a.li(reg, value)
+            a.jal(name); a.nop()
+
+        a.label("drawn")               # DrawSyncCallback
+        a.lw(T0, 0x90, S0); a.nop(); a.addiu(T0, T0, 1); a.jr(RA); a.sw(T0, 0x90, S0)
+
+        a.label("main")
+        a.addiu(SP, SP, -32); a.sw(RA, 28, SP); a.li(S0, DATA)
+        call("reset_graph", 0)
+        a.li(T0, 320); a.sh(T0, 4, S0); a.li(T0, 240); a.sh(T0, 6, S0); a.li(T0, 1); a.sb(T0, 23, S0)
+        call("put_draw_env", DATA)
+        # 0: linked after the call, seen by the next GPU command
+        call("clear_otag_r", ot(0), 2); call("draw_otag", ot(0) + 4); tile(0, ot(0)); pixels(0)
+        # 1 and 2: each list is cleared for the next frame right after it was submitted
+        call("clear_otag_r", ot(1), 2); tile(1, ot(1)); call("draw_otag", ot(1) + 4); call("clear_otag_r", ot(1), 2); pixels(1)
+        call("clear_otag", ot(2), 2); tile(2, ot(2)); call("draw_otag", ot(2)); call("clear_otag", ot(2), 2); pixels(2)
+        # 3: linked after the call, waited for with DrawSync, then the tile's colour changes for the next frame
+        call("clear_otag_r", ot(3), 2); call("draw_otag", ot(3) + 4); tile(3, ot(3)); call("draw_sync", 0)
+        a.sw(V0, 0x94, S0); a.li(T2, TILES + 16 * 3); a.li(T0, 0x600000FF); a.sw(T0, 4, T2); pixels(3)
+        # 4: the same with nothing but the end of the frame in between
+        call("clear_otag_r", ot(4), 2); call("draw_otag", ot(4) + 4); tile(4, ot(4))
+        a.li(T0, 0x1F801070); a.li(T1, ~1 & 0xFFFF); a.sw(T1, 0, T0)
+        a.label("frame"); a.lw(T1, 0, T0); a.nop(); a.andi(T1, T1, 1); a.beq(T1, ZERO, "frame"); a.nop()
+        a.li(T2, TILES + 16 * 4); a.li(T0, 0x600000FF); a.sw(T0, 4, T2); pixels(4)
+        # 5: a game that asked to hear when its lists are drawn hears it at once, as before
+        a.la(A0, "drawn"); a.jal("draw_sync_cb"); a.nop()
+        call("clear_otag_r", ot(5), 2); tile(5, ot(5)); call("draw_otag", ot(5) + 4)
+        a.lw(T0, 0x90, S0); a.nop(); a.sw(T0, 0x98, S0); pixels(5)
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+        stop, _, ram = self.run_program(a, "main", "direct-list", env={"HARNESS_DISABLE_DEVICE": "gpu,dma"},
+                                        overrides={s: f"harness_gpu_direct_{s}" for s in names}, roots=("drawn",))
+        self.assertEqual(stop, 5, self.last_stderr)
+        word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
+        self.assertEqual([hex(word(OUT - DATA + 4 * i)) for i in range(6)], ["0x3e003e0"] * 6)
+        self.assertEqual((word(0x94), word(0x98)), (0, 1))
+
     def test_direct_libpress_runs_with_mdec_disabled(self):
         """Direct libpress decodes multi-slice MDEC streams with chained double-buffer callbacks and mdec disabled."""
         a = Asm(BASE)

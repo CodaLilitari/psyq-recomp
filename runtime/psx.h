@@ -261,6 +261,7 @@ void psx_libgpu_direct_clear_image2(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_load_image(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_store_image(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_move_image(psx_cpu *c, uint32_t pc);
+void psx_libgpu_direct_clear_otag(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_clear_otag_r(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_draw_prim(psx_cpu *c, uint32_t pc);
 void psx_libgpu_direct_draw_otag(psx_cpu *c, uint32_t pc);

@@ -120,7 +120,8 @@ void psx_gpu_gp0(uint32_t word);                       /* a word sent to GP0 by 
 void psx_gpu_gp1(uint32_t word);                       /* direct GP1 control command (bypasses MMIO) */
 uint32_t psx_gpu_stat(uint64_t now);                   /* direct GPUSTAT query (bypasses MMIO) */
 uint32_t psx_gpu_read_word(void);                      /* direct VRAM readback word (StoreImage) */
-void psx_gpu_direct_otag(uint32_t addr);               /* direct linked-list OT walk (bypasses DMA2) */
+void psx_gpu_direct_otag(uint32_t addr);               /* a linked list to draw (bypasses DMA2), walked when: */
+void psx_gpu_finish_list(void);                        /* the GPU is next used, the list may change or a frame ends */
 void psx_gpu_direct_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb);   /* any rectangle */
 void psx_gpu_direct_otc_clear(uint32_t addr, uint32_t count);  /* direct reverse OTC clear (bypasses DMA6) */
 void psx_libgpu_direct_reset(void);

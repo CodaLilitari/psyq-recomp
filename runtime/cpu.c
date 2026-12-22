@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "runtime.h"
+#include "devices.h"
 
 #if defined(__GLIBC__)
 #include <execinfo.h>
@@ -198,6 +199,7 @@ psx_stop_kind psx_run_from(psx_cpu *c, uint32_t entry) {
     }
     running = 0;
     psx_stop_pending = 0;
+    psx_gpu_finish_list();
     psx_trace_flush();
     return psx_last_run.stop;
 }

@@ -2,14 +2,17 @@
  *
  * The library's calls that reach the GPU, over the runtime's renderer (psx_gpu_gp0, psx_gpu_gp1,
  * psx_gpu_direct_*): ResetGraph, SetGraphDebug, DrawSyncCallback, SetDispMask, DrawSync, ClearImage,
- * ClearImage2, LoadImage, StoreImage, MoveImage, ClearOTagR, DrawPrim, DrawOTag, PutDrawEnv,
+ * ClearImage2, LoadImage, StoreImage, MoveImage, ClearOTag, ClearOTagR, DrawPrim, DrawOTag, PutDrawEnv,
  * PutDispEnv, GetDrawEnv, GetDispEnv, SetVideoMode and GetVideoMode. No GPU register, DMA2 or DMA6 is
  * touched, so those models can be switched off (--disable-device gpu).
  *
- * Every operation is finished when its call returns, so the drawing queue is always empty: the calls
- * that answer a place in the queue answer 0, and DrawSync has nothing to wait for. Checked against the
- * original with tools/compare_calls.py (OpenMKSF's probes/libgpu.txt). Three things are left different
- * on purpose: an empty rectangle clears nothing (the original clears as far as it can); a clear reaches
+ * The drawing queue always looks empty: the calls that answer a place in it answer 0, and DrawSync has
+ * nothing to wait for. Every operation is finished when its call returns, except DrawOTag: its list is read
+ * only when the game could notice (psx_gpu_finish_list), so what it adds to the list meanwhile is drawn, as
+ * on the console. ClearOTag touches no hardware and is here only because clearing a list is such a moment.
+ *
+ * Checked against the original with tools/compare_calls.py (OpenMKSF's probes/libgpu.txt). Three things are
+ * left different on purpose: an empty rectangle clears nothing (the original clears as far as it can); a clear reaches
  * the displayed area whatever the drawing environment says (the original's depends on the rectangle); and
  * the last entry ClearOTagR writes ends the list, where the original's points to a terminator of its own.
  */
@@ -118,7 +121,8 @@ void psx_libgpu_direct_set_disp_mask(psx_cpu *c, uint32_t pc) {
 
 void psx_libgpu_direct_draw_sync(psx_cpu *c, uint32_t pc) {
     (void)pc;
-    c->r[2] = 0u;   /* host GPU commands complete synchronously */
+    psx_gpu_finish_list();
+    c->r[2] = 0u;   /* nothing else is ever left to draw */
 }
 
 /* ClearImage(rect, r, g, b), and ClearImage2, which also allows drawing to the displayed area. */
@@ -181,6 +185,17 @@ void psx_libgpu_direct_move_image(psx_cpu *c, uint32_t pc) {
     c->r[2] = 0u;
 }
 
+void psx_libgpu_direct_clear_otag(psx_cpu *c, uint32_t pc) {
+    (void)pc;
+    uint32_t ot = c->r[4], n = c->r[5];
+    psx_gpu_finish_list();
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t next = (i + 1u < n) ? ((ot + (i + 1u) * 4u) & 0x00FFFFFFu) : 0x00FFFFFFu;
+        psx_guest_write(ot + i * 4u, &next, 4u);
+    }
+    c->r[2] = ot;
+}
+
 void psx_libgpu_direct_clear_otag_r(psx_cpu *c, uint32_t pc) {
     (void)pc;
     uint32_t ot = c->r[4], n = c->r[5];
@@ -204,6 +219,7 @@ void psx_libgpu_direct_draw_prim(psx_cpu *c, uint32_t pc) {
 
 void psx_libgpu_direct_draw_otag(psx_cpu *c, uint32_t pc) {
     psx_gpu_direct_otag(c->r[4]);
+    if (draw_sync_cb) psx_gpu_finish_list();   /* the game wants to hear when it is drawn */
     queue_done(c, pc);
 }
 

@@ -188,6 +188,7 @@ void harness_spu_register(psx_cpu *c) { c->r[2] = psx_spu_direct_read_reg(c->r[4
 void harness_gpu_direct_load_image(psx_cpu *c) { psx_libgpu_direct_load_image(c, 0); }
 void harness_gpu_direct_store_image(psx_cpu *c) { psx_libgpu_direct_store_image(c, 0); }
 void harness_gpu_direct_move_image(psx_cpu *c) { psx_libgpu_direct_move_image(c, 0); }
+void harness_gpu_direct_clear_otag(psx_cpu *c) { psx_libgpu_direct_clear_otag(c, 0); }
 void harness_gpu_direct_clear_otag_r(psx_cpu *c) { psx_libgpu_direct_clear_otag_r(c, 0); }
 void harness_gpu_direct_draw_otag(psx_cpu *c) { psx_libgpu_direct_draw_otag(c, 0); }
 void harness_gpu_direct_put_draw_env(psx_cpu *c) { psx_libgpu_direct_put_draw_env(c, 0); }

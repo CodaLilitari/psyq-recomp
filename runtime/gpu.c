@@ -132,6 +132,10 @@ static void put_halfword(uint32_t x, uint32_t y, uint16_t value) {
     *at = mask_set() ? (uint16_t)(value | 0x8000) : value;
 }
 
+/* The list psx_gpu_direct_otag was given and nobody has walked yet. */
+static uint32_t waiting_list;
+static int list_waits;
+
 /* GP0 command parser */
 static uint32_t command[16];
 static unsigned command_words, command_need;
@@ -148,6 +152,7 @@ void psx_gpu_reset(void) {
     memset(draw_env, 0, sizeof draw_env);
     command_words = command_need = 0;
     polyline = 0;
+    list_waits = 0;
     memset(&xfer_in, 0, sizeof xfer_in);
     memset(&xfer_out, 0, sizeof xfer_out);
     memset(vram, 0, sizeof vram);
@@ -185,6 +190,7 @@ uint32_t psx_gpu_stat(uint64_t now) {
 }
 
 void psx_gpu_vblank_event(psx_cpu *c, uint64_t now) {
+    psx_gpu_finish_list();
     psx_frames++;
     psx_irq_raise(IRQ_VBLANK);
     psx_trace_event(c->pc, "vblank");
@@ -223,6 +229,7 @@ static void fill_rect(void) {
 }
 
 void psx_gpu_direct_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb) {
+    psx_gpu_finish_list();
     counts[COUNT_FILL]++;
     fill(x, y, w, h, rgb);
 }
@@ -675,6 +682,7 @@ static void execute(void) {
 }
 
 void psx_gpu_gp0(uint32_t word) {
+    if (list_waits) psx_gpu_finish_list();
     if (xfer_in.left) {
         counts[COUNT_TO_VRAM_WORDS]++;
         put_halfword(xfer_in.x, xfer_in.y, (uint16_t)word);
@@ -711,6 +719,7 @@ void psx_gpu_gp0(uint32_t word) {
 }
 
 static void gp1(uint32_t value) {
+    psx_gpu_finish_list();
     uint32_t op = (value >> 24) & 0x3F;
     switch (op) {
     case 0x00:
@@ -742,6 +751,7 @@ static void gp1(uint32_t value) {
 void psx_gpu_gp1(uint32_t value) { gp1(value); }
 
 uint32_t psx_gpu_read_word(void) {
+    psx_gpu_finish_list();
     if (xfer_out.left) {
         counts[COUNT_FROM_VRAM_WORDS]++;
         uint32_t word = *vram_at(xfer_out.x, xfer_out.y);
@@ -756,8 +766,21 @@ uint32_t psx_gpu_read_word(void) {
     return read_latch;
 }
 
+/* The console reads a list from RAM while the game goes on, as fast as the GPU can draw what comes before.
+ * A game can therefore still add to a list it has just submitted: Masters of Teras Kasi's memory card
+ * screens add their prompts that way. We have no drawing times, so the list waits here as long as the game
+ * cannot tell: until the next GPU command, DrawSync, a cleared list, or the end of the frame. */
 void psx_gpu_direct_otag(uint32_t addr) {
-    uint32_t node = addr & 0x1FFFFCu;
+    psx_gpu_finish_list();
+    waiting_list = addr;
+    list_waits = 1;
+    psx_note_progress();
+}
+
+void psx_gpu_finish_list(void) {
+    if (!list_waits) return;
+    list_waits = 0;
+    uint32_t node = waiting_list & 0x1FFFFCu;
     for (unsigned guard = 0; guard < (1u << 20); guard++) {
         uint32_t header = 0;
         memcpy(&header, psx_ram + node, 4);
@@ -770,10 +793,10 @@ void psx_gpu_direct_otag(uint32_t addr) {
         if (header & 0x800000u) break;
         node = header & 0x1FFFFCu;
     }
-    psx_note_progress();
 }
 
 void psx_gpu_direct_otc_clear(uint32_t addr, uint32_t count) {
+    psx_gpu_finish_list();
     if (count == 0) return;
     uint32_t base = addr & 0x1FFFFCu;
     for (uint32_t i = 0; i < count; i++) {
