@@ -196,7 +196,7 @@ class Session:
         self.cwd = Path(self.temp.name)
         cmd = [game / setup_game.player(target), "../game/" + setup_game.executable(manifest, target),
                "--disc", "../game/" + setup_game.DISC, "--stack", "0x" + manifest["system_cnf"]["STACK"],
-               "--disable-device", "sio0,cdrom,gpu,mdec,spu,dma", "--agent"]
+               "--disable-device", "sio0,cdrom,gpu,mdec,spu,dma,irq,timers", "--agent"]
         # A program can expect what an earlier one leaves in video memory. The game's setup knows how to get it.
         prepare = getattr(setup_game, "start_options", None)
         if prepare:
