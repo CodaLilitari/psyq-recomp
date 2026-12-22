@@ -64,7 +64,7 @@ static const bios_name names[] = {
     {'B', 0x5B, "ChangeClearPad"}, {'B', 0x5C, "_card_status"}, {'B', 0x5D, "_card_wait"},
     {'C', 0x00, "EnqueueTimerAndVblankIrqs"}, {'C', 0x01, "EnqueueSyscallHandler"}, {'C', 0x02, "SysEnqIntRP"},
     {'C', 0x03, "SysDeqIntRP"}, {'C', 0x07, "InstallExceptionHandlers"}, {'C', 0x08, "SysInitMemory"},
-    {'C', 0x0A, "ChangeClearRCnt"},
+    {'C', 0x0A, "ChangeClearRCnt"}, {'C', 0x1A, "set_card_find_mode"}, {'C', 0x1D, "get_card_find_mode"},
 };
 
 static const char *bios_function_name(char table, uint32_t number) {
@@ -343,6 +343,7 @@ typedef struct {
 static bufile bu_files[16];
 static uint32_t file_last_error;
 static struct { int slot, next; char pattern[64]; } file_search;
+static int card_find_mode;                              /* 1: firstfile and nextfile find deleted files instead */
 
 /* "bu00:name" / "bu10:name" to a slot and the name after the colon, or -1 for another device. */
 static int bu_parse(const char *text, const char **name) {
@@ -369,7 +370,7 @@ static int32_t bu_open(const char *text, uint32_t mode) {
         if (err) { file_last_error = (uint32_t)err; return -1; }
     }
     psx_card_entry entry;
-    if (!psx_card_lookup((unsigned)slot, name, &entry) || entry.deleted) {
+    if (!psx_card_lookup((unsigned)slot, name, &entry)) {
         file_last_error = 0x02;
         return -1;
     }
@@ -1009,7 +1010,7 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             psx_card_entry entry;
             int next = 0;
             if (slot >= 0 && psx_card_formatted((unsigned)slot))
-                next = psx_card_scan((unsigned)slot, pattern, 1, &entry);
+                next = psx_card_scan((unsigned)slot, pattern, 1, card_find_mode, &entry);
             if (!next) { RET(0); break; }
             file_search.slot = slot;
             file_search.next = next;
@@ -1020,7 +1021,7 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
         }
         case 0x43: { /* nextfile(direntry) */
             psx_card_entry entry;
-            int next = psx_card_scan((unsigned)file_search.slot, file_search.pattern, file_search.next, &entry);
+            int next = psx_card_scan((unsigned)file_search.slot, file_search.pattern, file_search.next, card_find_mode, &entry);
             if (!next) { RET(0); break; }
             file_search.next = next;
             bu_fill_direntry(&entry, a0);
@@ -1130,6 +1131,8 @@ void psx_bios_call(psx_cpu *c, char table, uint32_t number, uint32_t pc) {
             RET(old);
             break;
         }
+        case 0x1A: card_find_mode = a0 == 1; break;             /* set_card_find_mode(mode) */
+        case 0x1D: RET((uint32_t)card_find_mode); break;        /* get_card_find_mode() */
         default:
             missing(c, table, number, pc);
         }
@@ -1167,6 +1170,7 @@ void psx_bios_init(psx_cpu *c) {
     memset(bu_files, 0, sizeof bu_files);
     file_last_error = 0;
     file_search.next = 0;
+    card_find_mode = 0;
     output_used = 0;
     psx_register_native(0xA0, vector);
     psx_register_native(0xB0, vector);

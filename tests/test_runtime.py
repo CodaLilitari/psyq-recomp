@@ -972,6 +972,14 @@ class Runtime(unittest.TestCase):
             a.jal("FileOpen"); a.nop(); a.sw(V0, 44, S0)                          # deleted: no open
         a.addiu(A0, S0, 0x60); a.addiu(A1, S0, 0x80)
         a.jal("firstfile"); a.nop(); a.sw(V0, 48, S0)
+        if not saving:
+            a.addiu(A0, ZERO, 1); a.jal("set_card_find_mode"); a.nop()
+            a.addiu(A0, S0, 0x60); a.addiu(A1, S0, 0x80)
+            a.jal("firstfile"); a.nop(); a.sw(V0, 52, S0)                         # asked for deleted files
+            a.jal("get_card_find_mode"); a.nop(); a.sw(V0, 56, S0)
+            a.addiu(A0, ZERO, 0); a.jal("set_card_find_mode"); a.nop()
+            a.addiu(A0, S0, 0x40); a.li(A1, 2 | (1 << 9) | (1 << 16))
+            a.jal("FileOpen"); a.nop(); a.sw(V0, 60, S0)                          # its name can be used again
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
         bios_stub(a, "InitCard", 0xB0, 0x4A)
         bios_stub(a, "StartCard", 0xB0, 0x4B)
@@ -986,11 +994,14 @@ class Runtime(unittest.TestCase):
         bios_stub(a, "FileClose", 0xB0, 0x36)
         bios_stub(a, "FileDelete", 0xB0, 0x45)
         bios_stub(a, "firstfile", 0xB0, 0x42)
+        bios_stub(a, "set_card_find_mode", 0xC0, 0x1A)
+        bios_stub(a, "get_card_find_mode", 0xC0, 0x1D)
         return a
 
     def test_memory_card_file_round_trip(self):
         """A formatted card in slot 1: the BIOS reports it, a file is created, written, read back,
-        listed, and (next run, same image) found again and deleted; the image matches psx-spx."""
+        listed, and (next run, same image) found again and deleted; the image matches psx-spx.
+        A deleted file is out of the way: not listed unless asked for, and its name can be used again."""
         card = str(self.tmp / "card.mcd")
         env = {"HARNESS_CARD": card}
         word = lambda ram, o: int.from_bytes(ram[o:o + 4], "little")             # noqa: E731
@@ -1024,7 +1035,22 @@ class Runtime(unittest.TestCase):
         self.assertNotEqual(word(ram, 20), 0xFFFFFFFF)                            # reopened
         self.assertEqual([word(ram, o) for o in (24, 32, 40)], [256, 1, 1])       # read back, deleted
         self.assertEqual(word(ram, 44), 0xFFFFFFFF)                               # and no longer opens
+        self.assertEqual([word(ram, o) for o in (48, 52, 56)], [0, DATA + 0x80, 1])
         self.assertEqual(word(ram, 0x94), 0xA0)                                   # listed as deleted
+        self.assertNotEqual(word(ram, 60), 0xFFFFFFFF)                            # created again, one block
+        after = Path(card).read_bytes()
+        self.assertEqual([after[0x80 * i] for i in (1, 2, 3)], [0x51, 0xA3, 0xA0])
+
+        # The same name twice, the deleted file first: the one that exists is opened, read and deleted.
+        both = bytearray(image)
+        both[0x80], both[0x100] = 0xA1, 0xA3
+        both[0x180:0x200] = image[0x80:0x100]
+        both[0x184:0x18A] = (0x2000).to_bytes(4, "little") + b"\xFF\xFF"
+        both[0x6000:0x8000], both[0x2000:0x4000] = image[0x2000:0x4000], bytes(0x2000)
+        Path(card).write_bytes(both)
+        stop, _, ram = self.run_program(self.card_program(False), "main", "cardboth", env=env)
+        self.assertEqual(stop, 5, self.last_stderr + self.last_trace[-2000:])
+        self.assertEqual([word(ram, o) for o in (24, 32, 40, 48)], [256, 1, 1, 0])
 
     def test_pad_read_on_the_controller_port(self):
         """The pad read in its digital mode, as the libraries do it: 01 42 00 00 00, /ACK after all but the last."""

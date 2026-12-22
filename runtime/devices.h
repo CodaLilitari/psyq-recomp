@@ -261,8 +261,8 @@ typedef struct {
     char name[21];
     int blocks[15], count;     /* the file's block chain */
 } psx_card_entry;
-int psx_card_scan(unsigned slot, const char *pattern, int start, psx_card_entry *out);
-int psx_card_lookup(unsigned slot, const char *name, psx_card_entry *out);
+int psx_card_scan(unsigned slot, const char *pattern, int start, int deleted, psx_card_entry *out);
+int psx_card_lookup(unsigned slot, const char *name, psx_card_entry *out);   /* a file that exists */
 int psx_card_create(unsigned slot, const char *name, unsigned blocks);   /* 0, or a file error number */
 int psx_card_delete(unsigned slot, const char *name);
 int psx_card_undelete(unsigned slot, const char *name);

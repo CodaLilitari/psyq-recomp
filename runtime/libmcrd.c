@@ -128,7 +128,7 @@ static uint32_t transfer_file(psx_cpu *c, uint32_t pc, int writing) {
     char raw[64];
     psx_guest_string(c->r[5], raw, sizeof raw);
     psx_card_entry entry;
-    if (!psx_card_lookup(slot, strip_bu_prefix(raw), &entry) || entry.deleted) return MC_ERR_FILE_NOT_EXIST;
+    if (!psx_card_lookup(slot, strip_bu_prefix(raw), &entry)) return MC_ERR_FILE_NOT_EXIST;
     if (ofs > entry.size || size > entry.size - ofs) return MC_ERR_CARD_INVALID;
 
     uint8_t chunk[256];

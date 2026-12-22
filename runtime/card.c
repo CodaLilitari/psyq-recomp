@@ -165,17 +165,18 @@ static int name_match(const char *pattern, const char *name) {
     }
 }
 
-int psx_card_scan(unsigned slot, const char *pattern, int start, psx_card_entry *out) {
+/* The next file from directory frame `start` on whose name fits. The BIOS looks at files that exist or, when
+ * asked to (C(1Ah), and to undelete), at deleted ones, never at both. */
+int psx_card_scan(unsigned slot, const char *pattern, int start, int deleted, psx_card_entry *out) {
     for (int i = start < 1 ? 1 : start; i < 16; i++) {
-        uint32_t state = dir_state(slot, i);
-        if (state != 0x51 && state != 0xA1) continue;           /* first-or-only block entries only */
+        if (dir_state(slot, i) != (deleted ? 0xA1u : 0x51u)) continue;      /* first-or-only block entries only */
         const uint8_t *dir = frame_at(slot, map_frame(slot, (unsigned)i));
         char name[21];
         memcpy(name, dir + 0x0A, 20);
         name[20] = 0;
         if (!name_match(pattern, name)) continue;
         out->index = i;
-        out->deleted = state == 0xA1;
+        out->deleted = deleted;
         memcpy(&out->size, dir + 4, 4);
         memcpy(out->name, name, sizeof out->name);
         out->count = 0;
@@ -193,12 +194,12 @@ int psx_card_scan(unsigned slot, const char *pattern, int start, psx_card_entry 
 }
 
 int psx_card_lookup(unsigned slot, const char *name, psx_card_entry *out) {
-    return psx_card_scan(slot, name, 1, out) != 0;
+    return psx_card_scan(slot, name, 1, 0, out) != 0;
 }
 
 int psx_card_create(unsigned slot, const char *name, unsigned blocks) {
     psx_card_entry existing;
-    if (psx_card_lookup(slot, name, &existing)) return 0x11;   /* exists, deleted or not */
+    if (psx_card_lookup(slot, name, &existing)) return 0x11;    /* a deleted one is no obstacle */
     int chain[15];
     unsigned found = 0;
     for (int i = 1; i < 16 && found < blocks; i++) {
@@ -240,20 +241,21 @@ static int set_states(unsigned slot, const psx_card_entry *file, int deleted) {
 
 int psx_card_delete(unsigned slot, const char *name) {
     psx_card_entry file;
-    if (!psx_card_lookup(slot, name, &file) || file.deleted) return 0x02;
+    if (!psx_card_lookup(slot, name, &file)) return 0x02;
     return set_states(slot, &file, 1);
 }
 
 int psx_card_undelete(unsigned slot, const char *name) {
-    psx_card_entry file;
-    if (!psx_card_lookup(slot, name, &file) || !file.deleted) return 0x02;
+    psx_card_entry file, clash;
+    if (!psx_card_scan(slot, name, 1, 1, &file)) return 0x02;
+    if (psx_card_lookup(slot, name, &clash)) return 0x11;
     return set_states(slot, &file, 0);
 }
 
 int psx_card_rename(unsigned slot, const char *from, const char *to) {
     psx_card_entry file, clash;
-    if (!psx_card_lookup(slot, from, &file) || file.deleted) return 0x02;
-    if (psx_card_lookup(slot, to, &clash) && !clash.deleted) return 0x11;
+    if (!psx_card_lookup(slot, from, &file)) return 0x02;
+    if (psx_card_lookup(slot, to, &clash)) return 0x11;
     uint8_t frame[FRAME];
     memcpy(frame, frame_at(slot, map_frame(slot, (unsigned)file.blocks[0])), FRAME);
     memset(frame + 0x0A, 0, 20);
@@ -313,8 +315,7 @@ void psx_card_report(FILE *out) {
         }
         int files = 0;
         psx_card_entry entry;
-        for (int at = psx_card_scan(slot, "*", 1, &entry); at; at = psx_card_scan(slot, "*", at, &entry))
-            if (!entry.deleted) files++;
+        for (int at = psx_card_scan(slot, "*", 1, 0, &entry); at; at = psx_card_scan(slot, "*", at, 0, &entry)) files++;
         fprintf(out, "memory card slot %u: %s, %d files\n", slot + 1,
                 psx_card_formatted(slot) ? "formatted" : "unformatted", files);
     }
