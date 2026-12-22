@@ -29,11 +29,15 @@ JR_T2 = 0x01400008
 
 
 class Image:
-    """Code and data loaded at a known address: a PS-X EXE's text, or a raw overlay."""
+    """Code and data loaded at a known address: a PS-X EXE's text, or a raw overlay.
 
-    def __init__(self, base: int, data: bytes, entry: int | None = None, kind: str = "raw", header: dict | None = None):
+    `tables` is another image this one's switch tables may sit in: a linker can keep an overlay's
+    read-only data in the main program, which then has the tables of code it does not contain."""
+
+    def __init__(self, base: int, data: bytes, entry: int | None = None, kind: str = "raw", header: dict | None = None,
+                 tables: "Image | None" = None):
         data = data[:len(data) & ~3]
-        self.base, self.code, self.entry, self.kind = base, data, entry, kind
+        self.base, self.code, self.entry, self.kind, self.tables = base, data, entry, kind, tables
         self.header = header or {}
         self.words = struct.unpack_from(f"<{len(data) // 4}I", data)
         self.end = base + len(data)
@@ -209,8 +213,9 @@ def jump_table(image: Image, jr_address: int, register: int) -> JumpTable | None
     targets = []
     cursor = table
     limit = count if count is not None else 512
-    while image.contains(cursor) and len(targets) < limit:
-        target = image.word(cursor)
+    holder = image.tables if image.tables and not image.contains(table) else image
+    while holder.contains(cursor) and len(targets) < limit:
+        target = holder.word(cursor)
         if not image.contains(target) or image.insn(target) is None or abs(target - jr_address) > 0x10000:
             if count is not None:
                 return None

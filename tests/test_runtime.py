@@ -321,6 +321,32 @@ class Runtime(unittest.TestCase):
         self.assertIn(len(log), (9, 10))                              # two a frame for five frames, less a partial
         self.assertLess(out[9], 35281)
 
+    def test_bios_wait_event(self):
+        """WaitEvent on an enabled event runs the clock until an interrupt delivers it, and takes it; on a disabled
+        or closed event it answers 0 at once; on one nothing will ever deliver, the run stops and says which."""
+        bios = {"OpenEvent": (0xB0, 0x08), "CloseEvent": (0xB0, 0x09), "WaitEvent": (0xB0, 0x0A), "TestEvent": (0xB0, 0x0B),
+                "EnableEvent": (0xB0, 0x0C), "DisableEvent": (0xB0, 0x0D)}
+        event = 0xF1000000
+        calls = [("ResetCallback",), ("SetRCnt", 0xF2000002, 35280, 0x1000), ("StartRCnt", 0xF2000002),    # 120 a second
+                 ("OpenEvent", 0xF2000002, 2, 0x2000, 0), ("WaitEvent", event), ("EnableEvent", event), ("frames",),
+                 ("WaitEvent", event), ("TestEvent", event), *[("WaitEvent", event)] * 7, ("frames",),
+                 ("DisableEvent", event), ("WaitEvent", event), ("CloseEvent", event), ("WaitEvent", event)]
+        out, _, _ = self.native_calls("wait-event", calls, None, bios=bios)
+        self.assertEqual(out[3:6], [event, 0, 1])
+        self.assertEqual(out[7:9], [1, 0])                             # delivered once, and taken
+        self.assertEqual(out[9:16], [1] * 7)
+        self.assertIn(out[16] - out[6], (3, 4))                        # eight at 120 a second: four frames
+        self.assertEqual(out[17:], [1, 0, 1, 0])
+        a = Asm(BASE)
+        for name in ("OpenEvent", "EnableEvent", "WaitEvent"):
+            bios_stub(a, name, *bios[name])
+        a.label("main")
+        a.li(A0, 0xF0000009); a.addiu(A1, ZERO, 0x20); a.li(A2, 0x2000); a.jal("OpenEvent"); a.move(A3, ZERO)
+        a.move(S0, V0); a.jal("EnableEvent"); a.move(A0, S0); a.jal("WaitEvent"); a.move(A0, S0)
+        stop, _, _ = self.run_program(a, "main", "wait-event-never")
+        self.assertEqual(stop, 1, self.last_stderr)
+        self.assertIn("WaitEvent(f1000000) on class f0000009", self.last_stderr + self.last_trace)
+
     def test_bios_timer_functions(self):
         """B(02h) to B(06h), as psx-spx describes them; the mode comes from flag bits 4, 0 and 12."""
         bios = {"init_timer": (0xB0, 0x02), "get_timer": (0xB0, 0x03), "enable_timer_irq": (0xB0, 0x04),

@@ -136,6 +136,28 @@ class Discovery(unittest.TestCase):
         (table_found,) = program.functions[a.labels["f"]].jump_tables.values()
         self.assertEqual(table_found.targets, [a.labels["c0"], a.labels["c1"]])
 
+    def test_overlay_switch_table_in_the_main_program(self):
+        """A linker can keep an overlay's read-only data in the main program: its switch tables are read there."""
+        ov = Asm(0x80180000)
+        ov.label("f")
+        ov.sltiu(V0, A0, 2); ov.beq(V0, ZERO, "out"); ov.sll(V0, A0, 2)
+        ov.lui(AT, BASE >> 16); ov.addu(AT, AT, V0); ov.lw(V0, (BASE & 0xFFFF) + 8, AT); ov.nop(); ov.jr(V0); ov.nop()
+        ov.label("c0"); ov.b("out"); ov.addiu(V1, ZERO, 1)
+        ov.label("c1"); ov.addiu(V1, ZERO, 2)
+        ov.label("out"); ov.jr(RA); ov.nop()
+        code, targets = ov.assemble(), [ov.labels["c0"], ov.labels["c1"]]
+        def tables(words):
+            a = Asm(BASE)
+            a.label("main"); a.jr(RA); a.nop()
+            for word in words:
+                a.word(word)
+            image = analysis.Image(0x80180000, code, tables=analysis.Image(BASE, a.assemble()))
+            return [t.targets for t in analysis.analyse(image, {ov.labels["f"]}).functions[ov.labels["f"]].jump_tables.values()]
+        self.assertEqual(tables(targets), [targets])
+        self.assertEqual(tables([targets[0], BASE]), [])               # an entry outside the overlay: not its table
+        alone = analysis.analyse(analysis.Image(0x80180000, code), {ov.labels["f"]})
+        self.assertEqual(alone.functions[ov.labels["f"]].jump_tables, {})
+
     def test_bios_stub(self):
         a = Asm(BASE)
         a.label("f"); a.jal("printf"); a.nop(); a.jr(RA); a.nop()
