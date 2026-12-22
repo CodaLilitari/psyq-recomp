@@ -185,6 +185,7 @@ void psx_cdrom_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_cdrom_reset(void);
 void psx_cdrom_event(psx_cpu *c, uint64_t now);
 int psx_cdrom_open(const char *path);                  /* a raw 2352-byte-sector .bin; 0 on success */
+int psx_cdrom_reopen(void);                            /* the same image again, in a forked copy of the process */
 uint32_t psx_cdrom_dma_read(uint8_t *out, uint32_t bytes);   /* DMA3: the data FIFO into RAM */
 void psx_cdrom_report(FILE *out);
 

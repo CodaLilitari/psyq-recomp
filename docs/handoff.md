@@ -2,7 +2,7 @@
 
 ## Pick up here (22 December 2026)
 
-Red reviewed everything added since 15 December. The toolkit is now free of translated library code, and each replacement has been compared with the function it stands in for. The same evening OpenEhrgeiz and OpenTerasKasi moved to this version, and playing them turned up [more faults here](#faults-the-two-games-found). No release has been cut from this state yet; Preview 3 is older.
+Red reviewed everything added since 15 December. The toolkit is now free of translated library code, and each replacement has been compared with the function it stands in for. The same evening OpenEhrgeiz and OpenTerasKasi moved to this version, and playing them turned up [more faults here](#faults-the-two-games-found). The recompiler finds functions [it used to miss](#functions-the-recompiler-missed), and there are [new tools](#getting-to-any-part-of-a-game) for going through a game. No release has been cut from this state yet; Preview 3 is older.
 
 ### Library code taken out
 
@@ -55,6 +55,16 @@ Starting each of *Special Forces*' 18 levels directly found four that stopped wi
 
 The first two are now recognised. The third needed a rule instead of another shape: whatever lies between the known functions is recompiled too if it holds together as one ([architecture.md](architecture.md#4-what-exists), `uncovered_roots` in [analysis.py](../recomp/mips/analysis.py)). For *Special Forces* that is 175 more functions in the executable (2,316 now) and 15 in its overlays, 3% more code, and it finds without help the eight functions OpenMKSF had listed by hand after earlier stops. The same test dropped 14 pieces of overlay data that had been recompiled as functions. Nothing that ran before changed: the seven pinned runs match cycle for cycle. **Any game recompiled with an earlier version can have the same gaps.** OpenEhrgeiz and OpenTerasKasi moved over the same evening, just before this change, and get it with their next pin. What an overlay refers to is found either way ([above](#faults-the-two-games-found)); the rest is for what only a data file names.
 
+### Getting to any part of a game
+
+The levels above were reached with tools that any port can use now:
+
+- **Sessions in the headless runner.** `--agent-stdio`, Coda's paused single-player protocol from the player, works in `headless` too. The code moved to [agent.h](../runtime/agent.h) and both programs share it. It gained commands to read and write RAM, to write out the buttons given so far as a script, and to go back to an earlier moment ([agent.md](agent.md#single-player-json-protocol)). [psxagent.py](../tools/psxagent.py) is the Python side.
+- **Snapshots are forks.** A sleeping copy of the process already holds everything, the game's own threads included, so nothing had to learn to save itself. They end with the session and do not exist on Windows: save states are still to do.
+- **Hooks** (`hooks` in a game's config): a native function called when a guest function is entered, with the guest's code running as before.
+- **Options** (`--option NAME=VALUE`): a port reads its own with `psx_game_option`. OpenMKSF's `level=NAME` starts a new game at any level.
+- **Writes to RAM** at a given frame, from a script or with `--poke`, for trying things out.
+
 ### Moving a game to this version
 
 Both games followed these steps. For the next one:
@@ -71,9 +81,9 @@ Both games followed these steps. For the next one:
 
 ### Checks
 
-- `python -B -m unittest discover tests -v`: 217 tests, on Linux with gcc and clang.
-- **OpenMKSF's retail build**, with the changes the two games brought, gives `movie-1200` and `title-6000` exactly. `warehouse-16000` ends on almost the same picture, six cycles later, and its references have to be recorded again when OpenMKSF moves to this version. The reason is the movie ring: the original writes a header for every sector, ours used to write one for each frame, and *Special Forces* later reads some of that memory before it sets it. All 1,212 movie frames still come at the same moments. The prototype build has not been run since these changes.
-- **Windows, under Wine.** [psxpackage.py](../tools/psxpackage.py) built both games' release ZIPs with the compiler and Python it bundles, without the launcher window, which needs Microsoft's C# compiler. Each ZIP's one-time setup then built its game from the disc, and those Windows players gave all 19 recorded runs exactly, cycle counts included. The MCP adapter ran every preset the same way.
+- `python -B -m unittest discover tests -v`: 233 tests, on Linux with gcc and clang (22 December).
+- **OpenMKSF**, both builds, gives its seven recorded runs and all [33 levels](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/levels.md) exactly, cycle counts included, with everything here up to the movie ring. With the movie ring, retail's `movie-1200` and `title-6000` still match, and `warehouse-16000` ends on almost the same picture, six cycles later: the original writes a header for every sector, ours used to write one for each frame, and *Special Forces* later reads some of that memory before it sets it. All 1,212 movie frames still come at the same moments. OpenMKSF records its references again with this version.
+- **Windows, under Wine.** [psxpackage.py](../tools/psxpackage.py) built both games' release ZIPs with the compiler and Python it bundles, without the launcher window, which needs Microsoft's C# compiler. Each ZIP's one-time setup then built its game from the disc, and those Windows players gave all 19 recorded runs exactly, cycle counts included. The MCP adapter ran every preset the same way. OpenMKSF's headless runners, cross-compiled with mingw-w64 on 22 December, matched in all seven cases tried, three levels among them.
 - **Still to be checked on a real Windows PC:** the launcher window, the player window with Direct3D 12 or Vulkan, sound output and controllers.
 
 ## Earlier handoff (19 December 2026)

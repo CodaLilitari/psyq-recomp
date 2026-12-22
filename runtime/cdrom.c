@@ -220,6 +220,15 @@ int psx_cdrom_open(const char *path) {
     return 0;
 }
 
+/* Copies of a process made by fork share the position of an open file: open the image again for this one. */
+int psx_cdrom_reopen(void) {
+    close_audio_fp();
+    if (!disc) return 0;
+    fclose(disc);
+    disc = fopen(disc_tracks[1].file_path, "rb");
+    return disc ? 0 : -1;
+}
+
 unsigned psx_disc_track_count(void) { return disc_track_count ? disc_track_count : 1u; }
 
 uint32_t psx_disc_track_start(unsigned track) {

@@ -18,10 +18,12 @@ functions an overlay uses in the main program are among the main program's. The 
 program calls inside an overlay's range are among the overlay's, unless they hold something else
 there: overlays that load at the same address share those calls.
 
-The config (JSON) can add function starts the analysis misses and name native functions that
-replace guest functions:
+The config (JSON) can add function starts the analysis misses, name native functions that replace
+guest functions, and name hooks: native functions called whenever a guest function is entered, which
+still runs. `overlay_roots`, `overlay_overrides` and `overlay_hooks` hold the same by overlay name.
 
-    {"roots": ["0x80012345"], "overrides": {"0x800164c0": "game_process_dispatch"}}
+    {"roots": ["0x80012345"], "overrides": {"0x800164c0": "game_process_dispatch"},
+     "hooks": {"0x8006f02c": "game_on_new_game"}}
 
 Generated code is derived from the game: it stays out of the repository (see AGENTS.md).
 """
@@ -44,6 +46,14 @@ def parse_address(text: str | int) -> int:
     return text if isinstance(text, int) else int(text, 0)
 
 
+def natives(config: dict, key: str, taken: dict[int, str] | None = None) -> dict[int, str]:
+    """The native functions a config names under `key`, by guest address."""
+    found = {parse_address(a): name for a, name in config.get(key, {}).items()}
+    if both := sorted(set(found) & set(taken or {})):
+        raise SystemExit(f"{key}: {', '.join(f'{a:#010x}' for a in both)} is overridden already, so it is never entered")
+    return found
+
+
 def report(program: analysis.Program, options: emit.Options, sha256: str, notes: str,
            named_by: dict[int, list[str]] | None = None) -> str:
     """`named_by`: who else refers to an address of this image, such as an overlay."""
@@ -64,6 +74,9 @@ def report(program: analysis.Program, options: emit.Options, sha256: str, notes:
     if options.overrides:
         lines.append("native overrides:")
         lines += [f"  {a:#010x} -> {name}" for a, name in sorted(options.overrides.items())]
+    if options.hooks:
+        lines.append("native hooks, called when the function is entered:")
+        lines += [f"  {a:#010x} -> {name}" for a, name in sorted(options.hooks.items())]
     external = collections.Counter()
     for func in program.functions.values():
         for target in func.external_calls:
@@ -98,12 +111,12 @@ class Overlay:
     data: bytes
     image: analysis.Image
     roots: set[int]
-    overrides: dict[int, str]
+    options: emit.Options      # its overrides and hooks
     switches: dict[int, list[int]]
     exact: bool                # the config names its roots: take no others from the main program's calls
 
     def analyse(self, main_external: set[int]) -> analysis.Program:
-        starts = self.roots | set(self.overrides)
+        starts = self.roots | set(self.options.overrides) | set(self.options.hooks)
         program = analysis.analyse(self.image, starts, extra_switches=self.switches)
         # The main program's calls into the region are meant for whichever overlay is loaded; one that
         # lands inside code this overlay already has (a delay slot, the middle of a function), or on
@@ -149,7 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     sha256 = hashlib.sha256(data).hexdigest()
     config = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config else {}
     roots = {parse_address(r) for r in config.get("roots", [])}
-    overrides = {parse_address(a): name for a, name in config.get("overrides", {}).items()}
+    overrides = natives(config, "overrides")
+    options = emit.Options(overrides=overrides, hooks=natives(config, "hooks", overrides), comments=not args.no_comments)
     switches = {parse_address(k): [parse_address(t) for t in v]
                 for k, v in config.get("switches", {}).items()}
     image = analysis.Image.from_bytes(data, args.base)
@@ -168,15 +182,16 @@ def main(argv: list[str] | None = None) -> int:
             overlay_text.append(f"overlay {name}: {len(blob)} bytes, nothing to recompile")
             continue
         ov_roots_cfg = config.get("overlay_roots", {})
+        ov_overrides = natives(config.get("overlay_overrides", {}), name)
+        ov_hooks = natives(config.get("overlay_hooks", {}), name, ov_overrides)
         overlays.append(Overlay(
             name, blob, analysis.Image(base, blob), {parse_address(r) for r in ov_roots_cfg.get(name, [])},
-            {parse_address(a): n for a, n in config.get("overlay_overrides", {}).get(name, {}).items()},
+            emit.Options(overrides=ov_overrides, hooks=ov_hooks, comments=not args.no_comments),
             {parse_address(k): [parse_address(t) for t in v]
              for k, v in config.get("overlay_switches", {}).get(name, {}).items()},
             name in ov_roots_cfg))
 
-    program, overlay_programs = analyse_together(image, roots | set(overrides), switches, overlays)
-    options = emit.Options(overrides=overrides, comments=not args.no_comments)
+    program, overlay_programs = analyse_together(image, roots | set(overrides) | set(options.hooks), switches, overlays)
     files = emit.emit_program(program, options, args.per_file)
     named_by: dict[int, list[str]] = {}
     for overlay, ov_program in zip(overlays, overlay_programs):
@@ -186,12 +201,11 @@ def main(argv: list[str] | None = None) -> int:
     main_names = program.names()
     main_external = {t for f in program.functions.values() for t in f.external_calls}
     for overlay, ov_program in zip(overlays, overlay_programs):
-        ov_options = emit.Options(overrides=overlay.overrides, comments=not args.no_comments)
-        ov_files = emit.emit_program(ov_program, ov_options, args.per_file, overlay=overlay.name)
+        ov_files = emit.emit_program(ov_program, overlay.options, args.per_file, overlay=overlay.name)
         notes = ov_files.pop(f"ovl_{emit.overlay_id(overlay.name)}_notes.txt")
         files.update(ov_files)
         overlay_names.append(overlay.name)
-        ov_report = report(ov_program, ov_options, hashlib.sha256(overlay.data).hexdigest(), notes,
+        ov_report = report(ov_program, overlay.options, hashlib.sha256(overlay.data).hexdigest(), notes,
                            {t: ["the main program"] for t in ov_program.unreferenced & main_names})
         called = sorted(main_external & set(ov_program.functions))
         overlay_text.append(f"overlay {overlay.name} at {overlay.image.base:#010x}, {len(overlay.data)} bytes; called by "

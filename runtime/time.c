@@ -14,6 +14,42 @@ void (*psx_frame_hook)(uint64_t frame);
 void (*psx_game_frame_hook)(psx_cpu *c, uint64_t frame);
 static uint64_t at[PSX_EVENT_COUNT];
 
+/* ---- --option NAME=VALUE: settings of the game's own ------------------------------------------- */
+static struct { const char *text; int asked; } options[16];
+
+int psx_game_option_set(const char *text) {
+    const char *equals = strchr(text, '=');
+    if (!equals || equals == text) return 0;
+    for (unsigned i = 0; i < sizeof options / sizeof options[0]; i++)
+        if (!options[i].text) { options[i].text = text; return 1; }
+    return 0;
+}
+
+static const char *option_value(const char *name, int asked) {
+    size_t length = strlen(name);
+    const char *value = NULL;                          /* the last one given counts */
+    for (unsigned i = 0; i < sizeof options / sizeof options[0] && options[i].text; i++) {
+        if (strncmp(options[i].text, name, length) || options[i].text[length] != '=') continue;
+        options[i].asked = asked;
+        value = options[i].text + length + 1;
+    }
+    return value;
+}
+
+const char *psx_game_option(const char *name) { return option_value(name, 1); }
+void psx_game_option_reject(const char *name) { option_value(name, 0); }
+
+const char *psx_game_option_unknown(void) {
+    for (unsigned i = 0; i < sizeof options / sizeof options[0] && options[i].text; i++)
+        if (!options[i].asked) return options[i].text;
+    return NULL;
+}
+
+void psx_game_option_report(FILE *out) {
+    for (unsigned i = 0; i < sizeof options / sizeof options[0] && options[i].text; i++)
+        fprintf(out, "option: %s\n", options[i].text);
+}
+
 /* ---- host mouse state (fed on guest thread from play.c on_frame or tests) ---------------------- */
 int psx_mouse_game_handled;
 static int mouse_enabled;

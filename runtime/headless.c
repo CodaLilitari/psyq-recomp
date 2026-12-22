@@ -14,14 +14,21 @@
  * more), at a BIOS function or GTE command not written yet, at an error, after --frames frames, or
  * when the program ends; the report says which, and where.
  *
- * --input FILE scripts the pad in slot 1 by frame, so runs that need buttons stay repeatable. Each line
- * is FRAME BUTTON[+BUTTON...] [FRAMES]: the buttons are held from that vblank for FRAMES frames (6 if
- * not given); '#' starts a comment. Buttons: select l3 r3 start up right down left l2 r2 l1 r1
- * triangle circle cross square. A window build will feed psx_pad_buttons from the keyboard instead.
+ * --input FILE scripts the pad in slot 1 by frame, so runs that need buttons stay repeatable, and
+ * --poke FRAME:ADDRESS=VALUE writes a word of main RAM at a frame. runner.h has the format.
+ * --option NAME=VALUE is for the game's own native code; what there is depends on the game.
+ *
+ *     headless --agent-stdio GAME.EXE [--disc GAME.BIN] [--stack ADDR] [--disable-device NAMES]
+ *
+ * --agent-stdio pauses the run for commands on standard input instead (docs/agent.md).
  */
+#if !defined(_WIN32) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE               /* mkdtemp and mkfifo for agent.h, with -std=c11 */
+#endif
 #include <stdlib.h>
 #include <string.h>
 
+#include "agent.h"
 #include "devices.h"
 #include "net.h"
 #include "runner.h"
@@ -33,83 +40,18 @@ extern const unsigned recomp_overlay_count;
 
 static uint32_t number(const char *text) { return (uint32_t)strtoul(text, NULL, 0); }
 
-/* ---- --input / --input2: pad buttons by frame ------------------------------------------------- */
-typedef struct held { uint64_t first, frames; uint16_t buttons; } held;
-static held script[1024], script2[1024];
-static unsigned script_count, script2_count;
-
-static const struct { const char *name; uint16_t bit; } button_names[] = {
-    {"select", PSX_PAD_SELECT}, {"l3", PSX_PAD_L3}, {"r3", PSX_PAD_R3}, {"start", PSX_PAD_START},
-    {"up", PSX_PAD_UP}, {"right", PSX_PAD_RIGHT}, {"down", PSX_PAD_DOWN}, {"left", PSX_PAD_LEFT},
-    {"l2", PSX_PAD_L2}, {"r2", PSX_PAD_R2}, {"l1", PSX_PAD_L1}, {"r1", PSX_PAD_R1},
-    {"triangle", PSX_PAD_TRIANGLE}, {"circle", PSX_PAD_CIRCLE}, {"cross", PSX_PAD_CROSS},
-    {"square", PSX_PAD_SQUARE},
-};
-
-static int button_bit(const char *word, size_t length) {
-    for (size_t i = 0; i < sizeof button_names / sizeof button_names[0]; i++) {
-        const char *name = button_names[i].name;
-        if (strlen(name) != length) continue;
-        size_t k = 0;
-        while (k < length && (word[k] | 0x20) == name[k]) k++;
-        if (k == length) return button_names[i].bit;
-    }
-    return -1;
-}
-
-static int load_input_list(const char *path, held *dst, unsigned *count, unsigned cap) {
-    FILE *f = fopen(path, "r");
-    if (!f) { perror(path); return 1; }
-    char line[256];
-    unsigned number_of_line = 0;
-    while (fgets(line, sizeof line, f)) {
-        number_of_line++;
-        char *hash = strchr(line, '#');
-        if (hash) *hash = 0;
-        char first[32] = "", buttons[160] = "", frames[32] = "";
-        int got = sscanf(line, "%31s %159s %31s", first, buttons, frames);
-        if (got <= 0) continue;
-        if (got < 2 || *count == cap) {
-            fprintf(stderr, "%s:%u: expected FRAME BUTTON[+BUTTON...] [FRAMES]\n", path, number_of_line);
-            fclose(f);
-            return 1;
-        }
-        held *h = &dst[(*count)++];
-        h->first = strtoull(first, NULL, 0);
-        h->frames = got >= 3 ? strtoull(frames, NULL, 0) : 6;
-        h->buttons = 0;
-        for (const char *p = buttons; *p;) {
-            size_t length = strcspn(p, "+");
-            int bit = button_bit(p, length);
-            if (bit < 0) {
-                fprintf(stderr, "%s:%u: unknown button '%.*s'\n", path, number_of_line, (int)length, p);
-                fclose(f);
-                return 1;
-            }
-            h->buttons |= (uint16_t)bit;
-            p += length + (p[length] == '+');
-        }
-    }
-    fclose(f);
-    return 0;
-}
-
-static uint16_t script_buttons_at(const held *list, unsigned count, uint64_t frame) {
-    uint16_t buttons = 0;
-    for (unsigned i = 0; i < count; i++)
-        if (frame >= list[i].first && frame < list[i].first + list[i].frames) buttons |= list[i].buttons;
-    return buttons;
-}
+/* ---- --input / --input2: what the run is given, by frame (runner.h) ------------------------------- */
+static input_script script, script2;
 
 static void apply_input(uint64_t frame) {
-    uint16_t buttons = script_buttons_at(script, script_count, frame);
+    uint16_t buttons = script_buttons(&script, frame);
     if (buttons != psx_pad_buttons[0])
         psx_trace_event(0, "pad: buttons %04x from frame %llu", buttons, (unsigned long long)frame);
     psx_pad_buttons[0] = buttons;
 }
 
 static void apply_input2(uint64_t frame) {
-    uint16_t buttons = script_buttons_at(script2, script2_count, frame);
+    uint16_t buttons = script_buttons(&script2, frame);
     if (buttons != psx_pad_buttons[1])
         psx_trace_event(0, "pad2: buttons %04x from frame %llu", buttons, (unsigned long long)frame);
     psx_pad_buttons[1] = buttons;
@@ -127,6 +69,8 @@ static psx_net *net_session;
 static FILE *net_log_file;
 
 static void on_frame(uint64_t frame) {
+    script_pokes(&script, frame);
+    script_pokes(&script2, frame);
     if (net_session) {
         if (frame % PSX_NET_CHECK_INTERVAL == 0) {
             uint64_t fp = psx_net_state_hash(&headless_cpu);
@@ -138,7 +82,7 @@ static void on_frame(uint64_t frame) {
         }
         psx_net_pad local = {0, {0x80, 0x80, 0x80, 0x80}};
         if (watch_input)
-            local.buttons = script_buttons_at(script, script_count, frame + psx_net_delay(net_session));
+            local.buttons = script_buttons(&script, frame + psx_net_delay(net_session));
         psx_net_local(net_session, frame + psx_net_delay(net_session), &local);
         psx_net_poll(net_session, 0);
         psx_net_pad pads[PSX_NET_PORTS];
@@ -188,12 +132,15 @@ static int sound_finish(const char *path) {                 /* RIFF header, fill
 }
 
 static int usage(void) {
-    fprintf(stderr, "usage: headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--input2 FILE] [--p2] "
+    fprintf(stderr, "usage: headless GAME.EXE [--disc GAME.BIN] [--input FILE] [--input2 FILE] "
+                    "[--poke FRAME:ADDRESS=VALUE] [--option NAME=VALUE] [--p2] "
                     "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm] [--sound FILE.wav] "
                     "[--ram FILE.bin] [--watch FILE:ADDR[,ADDR...]] [--card FILE.mcd] [--card2 FILE.mcd] "
                     "[--disable-device NAMES] [--instant-cd] [--host [ADDR:]PORT] [--join HOST[:PORT]] "
                     "[--relay HOST[:PORT] --room CODE [--relay-host]] [--input-delay N] [--net-log FILE] "
-                    "[--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n");
+                    "[--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n"
+                    "       headless GAME.EXE --agent-stdio [--disc FILE] [--stack ADDR] [--disable-device NAMES] "
+                    "[--vram-in FILE] [--option NAME=VALUE]\n");
     return PSX_RUN_USAGE;
 }
 
@@ -215,15 +162,25 @@ static int parse_host_arg(const char *spec, char *addr_out, size_t addr_cap, uns
     return 1;
 }
 
-int main(int argc, char **argv) {
+static int run(int argc, char **argv, int agent) {
     const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL, *input2 = NULL;
     const char *frame = NULL, *sound = NULL, *ram_dump = NULL, *watch = NULL, *vram_in = NULL, *vram_out = NULL;
     const char *cards[2] = {NULL, NULL};
     const char *net_host_arg = NULL, *net_join_arg = NULL, *net_relay_arg = NULL, *net_log_path = NULL;
     uint32_t net_room = 1999;
-    int net_relay_host = 0, p2_connect = 0;
+    int net_relay_host = 0, p2_connect = 0, options = 0;
     unsigned net_delay = 2;
     uint32_t stack = 0;
+    if (agent) {
+        agent_start start;
+        int bad = agent_arguments(argc, argv, 1, &start);
+        if (bad) return bad == PSX_RUN_USAGE ? usage() : bad;
+        exe = start.exe;
+        disc = start.disc;
+        vram_in = start.vram_in;
+        stack = start.stack;
+        argc = 0;
+    }
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace = argv[++i];
         else if (!strcmp(argv[i], "--report") && i + 1 < argc) report = argv[++i];
@@ -234,6 +191,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--disc") && i + 1 < argc) disc = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input = argv[++i];
         else if (!strcmp(argv[i], "--input2") && i + 1 < argc) { input2 = argv[++i]; p2_connect = 1; }
+        else if (!strcmp(argv[i], "--poke") && i + 1 < argc) { if (!parse_poke_option(&script, argv[++i])) return PSX_RUN_USAGE; }
+        else if (!strcmp(argv[i], "--option") && i + 1 < argc) { if (!parse_game_option(argv[++i])) return PSX_RUN_USAGE; options = 1; }
         else if (!strcmp(argv[i], "--p2")) p2_connect = 1;
         else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
         else if (!strcmp(argv[i], "--sound") && i + 1 < argc) sound = argv[++i];
@@ -299,12 +258,17 @@ int main(int argc, char **argv) {
             if (cards[slot] && psx_card_open(slot, cards[slot])) { perror(cards[slot]); return PSX_RUN_ERROR; }
     }
     if (input) {
-        if (load_input_list(input, script, &script_count, sizeof script / sizeof script[0])) return PSX_RUN_ERROR;
+        if (load_input(input, &script)) return PSX_RUN_ERROR;
         watch_input = 1;
     }
     if (input2) {
-        if (load_input_list(input2, script2, &script2_count, sizeof script2 / sizeof script2[0])) return PSX_RUN_ERROR;
+        if (load_input(input2, &script2)) return PSX_RUN_ERROR;
         watch_input2 = 1;
+    }
+    unsigned pokes = script.poke_count + script2.poke_count;
+    if (online_modes && (pokes || options)) {
+        fprintf(stderr, "a poke or a game option could put online players out of step\n");
+        return PSX_RUN_USAGE;
     }
     if (online_modes) {
         uint64_t identity = psx_net_identity(recomp_functions, recomp_function_count,
@@ -360,7 +324,8 @@ int main(int argc, char **argv) {
         watch_file = fopen(path, "w");
         if (!watch_file) { perror(path); return PSX_RUN_ERROR; }
     }
-    if (watch_input || watch_input2 || watch_file || net_session) psx_frame_hook = on_frame;
+    if (watch_input || watch_input2 || pokes || watch_file || net_session) psx_frame_hook = on_frame;
+    if (agent) psx_frame_hook = agent_frame;
 
     if (trace) {
         psx_trace = fopen(trace, "w");
@@ -378,6 +343,7 @@ int main(int argc, char **argv) {
     psx_register_overlays(recomp_overlays, recomp_overlay_count);
     psx_bios_init(c);
     psx_game_init(c);
+    if (unknown_game_option()) return agent ? agent_end(PSX_RUN_USAGE, PSX_STOP_EXIT) : PSX_RUN_USAGE;
     psx_trace_event(0, "start: %s entry %08x, text %08x+%x, gp %08x, sp %08x, SR %08x, %u functions, disc %s", exe,
                     pc0, t_addr, t_size, gp0, stack, c->cop0[COP0_SR], recomp_function_count, disc ? disc : "none");
 
@@ -388,6 +354,7 @@ int main(int argc, char **argv) {
         psx_spu_sink = sound_write;
     }
     psx_stop_kind stop = psx_run_from(c, pc0);
+    if (agent) return agent_end(0, stop);
     if (net_session) psx_net_drain(net_session, 450);
     if (sound_finish(sound)) return PSX_RUN_ERROR;
     if (watch_file && finish_output(watch_file, watch)) return PSX_RUN_ERROR;
@@ -430,6 +397,7 @@ int main(int argc, char **argv) {
     psx_sio0_report(out);
     psx_libpad_report(out);
     if (net_session) psx_net_report(net_session, out);
+    report_given(&script, &script2, out);
     psx_memory_report(out);
     if (out != stdout) {
         if (finish_output(out, report)) return PSX_RUN_ERROR;
@@ -443,4 +411,11 @@ int main(int argc, char **argv) {
     if (net_session) { psx_net_close(net_session); net_session = NULL; }
     if (psx_trace && finish_output(psx_trace, trace)) return PSX_RUN_ERROR;
     return (int)stop;
+}
+
+int main(int argc, char **argv) {
+    agent_cpu = &headless_cpu;
+    int agent = 0;
+    for (int i = 1; i < argc; i++) agent |= !strcmp(argv[i], "--agent-stdio");
+    return run(argc, argv, agent);
 }

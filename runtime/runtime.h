@@ -104,6 +104,15 @@ void psx_overflow_report(FILE *out);
  * is the empty one. Called once the functions and the BIOS are registered. */
 void psx_game_init(psx_cpu *c);
 
+/* Settings of the game's own, given to a front end as --option NAME=VALUE. psx_game_init asks for the ones it
+ * knows by name and gets NULL for those not given; a front end then refuses any that nobody asked for, or
+ * whose value the game rejected (after saying on stderr what it takes). */
+const char *psx_game_option(const char *name);
+void psx_game_option_reject(const char *name);
+int psx_game_option_set(const char *text);             /* 0 if it is not NAME=VALUE, or there are too many */
+const char *psx_game_option_unknown(void);             /* one nobody asked for, or NULL */
+void psx_game_option_report(FILE *out);                /* a line for each one given */
+
 #ifdef __cplusplus
 }
 #endif

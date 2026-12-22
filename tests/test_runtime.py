@@ -93,13 +93,14 @@ class Runtime(unittest.TestCase):
 
     def run_program(self, a: Asm, entry: str, name: str, env: dict | None = None,
                     overlays: list[tuple[str, Asm, list[str]]] | None = None,
-                    overrides: dict[str, str] | None = None,
+                    overrides: dict[str, str] | None = None, hooks: dict[str, str] | None = None,
                     roots: list[str] | None = None, window: int = 512) -> tuple[int, list[int], bytes]:
         code = a.assemble()
         image = analysis.Image(BASE, code)
         starts = {a.labels[entry]} | {a.labels[r] for r in roots or []} | {a.labels[k] for k in overrides or {}}
         program = analysis.analyse(image, starts, use_pointers=False)
-        options = emit.Options(overrides={a.labels[k]: v for k, v in (overrides or {}).items()})
+        options = emit.Options(overrides={a.labels[k]: v for k, v in (overrides or {}).items()},
+                               hooks={a.labels[k]: v for k, v in (hooks or {}).items()})
         files = emit.emit_program(program, options, per_file=1000)
         for ov_name, ov, ov_entries in overlays or []:
             ov_image = analysis.Image(ov.base, ov.assemble())
@@ -1175,6 +1176,21 @@ class Runtime(unittest.TestCase):
         a.label("dispatch"); a.jr(RA); a.nop()                        # native (tests/harness.c)
         a.label("sleep"); a.jr(RA); a.nop()                           # native
         return a
+
+    def test_a_hook_runs_on_entry_and_the_function_after_it(self):
+        a = Asm(BASE)
+        a.label("main"); a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
+        for _ in range(3):
+            a.li(A0, DATA); a.jal("add"); a.addiu(A1, ZERO, 4)
+        a.la(T0, "add"); a.li(A0, DATA); a.jalr(T0); a.addiu(A1, ZERO, 4)      # and through a pointer
+        a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
+        a.label("add")                                                         # *a0 += 10, a1 times
+        a.lw(T1, 0, A0); a.addiu(A1, A1, -1); a.addiu(T1, T1, 10); a.sw(T1, 0, A0)
+        a.bne(A1, ZERO, "add"); a.nop()                                        # going round again is not a call
+        a.jr(RA); a.nop()
+        stop, _, ram = self.run_program(a, "main", "hook", hooks={"add": "harness_hook"})
+        self.assertEqual(stop, 5, self.last_stderr)
+        self.assertEqual([int.from_bytes(ram[o:o + 4], "little") for o in (0, 4)], [160, 4])
 
     def test_processes_take_turns_on_host_fibers(self):
         """Two guest processes on host fibers, switched by native overrides, in strict turn order."""

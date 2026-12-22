@@ -1,8 +1,10 @@
-/* Exit codes and file handling shared by the two command-line front ends. */
+/* What the two command-line front ends share: exit codes, output files, and --input scripts. */
 #ifndef PSX_RUNNER_H
 #define PSX_RUNNER_H
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "devices.h"
 
 /* Keep setup and output errors distinct from all guest stop codes in runtime.h. */
@@ -34,6 +36,168 @@ static int transfer_vram(const char *path, int writing) {
     }
     psx_gpu_load_vram(words);
     return 0;
+}
+
+/* --option NAME=VALUE, which the game's own code reads (runtime.h). */
+static int parse_game_option(const char *text) {
+    if (psx_game_option_set(text)) return 1;
+    fprintf(stderr, "--option needs NAME=VALUE, at most 16 times\n");
+    return 0;
+}
+
+/* After psx_game_init, which asks for the options it knows. */
+static int unknown_game_option(void) {
+    const char *text = psx_game_option_unknown();
+    if (text) fprintf(stderr, "this game has no option %s\n", text);
+    return text != NULL;
+}
+
+/* ---- --input: what a run is given, by frame ------------------------------------------------------
+ *
+ * One entry per line; '#' starts a comment.
+ *
+ *     FRAME BUTTON[+BUTTON...] [FRAMES]    the buttons are held from that vblank for FRAMES frames (6 if not given)
+ *     FRAME poke ADDRESS=VALUE             one word of main RAM is written at that vblank
+ *
+ * Buttons: select l3 r3 start up right down left l2 r2 l1 r1 triangle circle cross square. A poke starts a
+ * run from somewhere the buttons alone would take hours to reach, such as a level of the game's own list. */
+typedef struct held { uint64_t first, frames; uint16_t buttons; } held;
+typedef struct poked { uint64_t frame; uint32_t address, value; } poked;
+typedef struct input_script {
+    held *holds;
+    poked *pokes;
+    unsigned hold_count, poke_count;
+} input_script;
+
+/* In PSX_PAD_* bit order (devices.h). */
+static const char *const pad_names[16] = {"select", "l3", "r3", "start", "up", "right", "down", "left",
+                                          "l2", "r2", "l1", "r1", "triangle", "circle", "cross", "square"};
+
+static int pad_bit(const char *word, size_t length) {
+    for (int bit = 0; bit < 16; bit++) {
+        const char *name = pad_names[bit];
+        if (strlen(name) != length) continue;
+        size_t k = 0;
+        while (k < length && (word[k] | 0x20) == name[k]) k++;
+        if (k == length) return 1 << bit;
+    }
+    return -1;
+}
+
+/* Room for one more entry in a list that grows by doubling. */
+static int grow(void **list, unsigned count, size_t entry) {
+    if (count & (count - 1)) return 1;                      /* not a power of two: there is room */
+    void *more = realloc(*list, entry * (count ? 2u * count : 1u));
+    if (more) *list = more;
+    return more != NULL;
+}
+
+static int add_hold(input_script *script, uint64_t first, uint64_t frames, uint16_t buttons) {
+    if (!grow((void **)&script->holds, script->hold_count, sizeof *script->holds)) return 0;
+    held *h = &script->holds[script->hold_count++];
+    h->first = first;
+    h->frames = frames;
+    h->buttons = buttons;
+    return 1;
+}
+
+static int add_poke(input_script *script, uint64_t frame, uint32_t address, uint32_t value) {
+    if ((address & 0x1FFFFFFFu) >= PSX_RAM_SIZE || address & 3u) return 0;
+    if (!grow((void **)&script->pokes, script->poke_count, sizeof *script->pokes)) return 0;
+    poked *p = &script->pokes[script->poke_count++];
+    p->frame = frame;
+    p->address = address;
+    p->value = value;
+    return 1;
+}
+
+/* "ADDRESS=VALUE" of a poke. */
+static int parse_poke(input_script *script, uint64_t frame, const char *text) {
+    char *end;
+    unsigned long long address = strtoull(text, &end, 0), value;
+    if (end == text || *end != '=' || address > UINT32_MAX) return 0;
+    text = end + 1;
+    value = strtoull(text, &end, 0);
+    return end != text && !*end && value <= UINT32_MAX && add_poke(script, frame, (uint32_t)address, (uint32_t)value);
+}
+
+/* "FRAME:ADDRESS=VALUE" of the --poke option. */
+static int parse_poke_option(input_script *script, const char *text) {
+    char *end;
+    uint64_t frame = strtoull(text, &end, 0);
+    if (end != text && *end == ':' && parse_poke(script, frame, end + 1)) return 1;
+    fprintf(stderr, "--poke needs FRAME:ADDRESS=VALUE, a word of main RAM\n");
+    return 0;
+}
+
+static int load_input(const char *path, input_script *script) {
+    FILE *f = fopen(path, "r");
+    if (!f) { perror(path); return PSX_RUN_ERROR; }
+    char line[256];
+    unsigned number_of_line = 0;
+    while (fgets(line, sizeof line, f)) {
+        number_of_line++;
+        char *hash = strchr(line, '#');
+        if (hash) *hash = 0;
+        char first[32] = "", what[160] = "", rest[64] = "";
+        int got = sscanf(line, "%31s %159s %63s", first, what, rest);
+        if (got <= 0) continue;
+        uint64_t frame = strtoull(first, NULL, 0);
+        if (got == 3 && !strcmp(what, "poke")) {
+            if (parse_poke(script, frame, rest)) continue;
+            fprintf(stderr, "%s:%u: expected FRAME poke ADDRESS=VALUE, a word of main RAM\n", path, number_of_line);
+            fclose(f);
+            return PSX_RUN_ERROR;
+        }
+        uint16_t buttons = 0;
+        for (const char *p = got < 2 ? "" : what; *p;) {
+            size_t length = strcspn(p, "+");
+            int bit = pad_bit(p, length);
+            if (bit < 0) {
+                fprintf(stderr, "%s:%u: unknown button '%.*s'\n", path, number_of_line, (int)length, p);
+                fclose(f);
+                return PSX_RUN_ERROR;
+            }
+            buttons |= (uint16_t)bit;
+            p += length + (p[length] == '+');
+        }
+        if (got < 2 || !add_hold(script, frame, got >= 3 ? strtoull(rest, NULL, 0) : 6, buttons)) {
+            fprintf(stderr, "%s:%u: expected FRAME BUTTON[+BUTTON...] [FRAMES]\n", path, number_of_line);
+            fclose(f);
+            return PSX_RUN_ERROR;
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
+static uint16_t script_buttons(const input_script *script, uint64_t frame) {
+    uint16_t buttons = 0;
+    for (unsigned i = 0; i < script->hold_count; i++) {
+        const held *h = &script->holds[i];
+        if (frame >= h->first && frame - h->first < h->frames) buttons |= h->buttons;
+    }
+    return buttons;
+}
+
+static void write_ram_word(uint32_t address, uint32_t value) {
+    memcpy(psx_ram + (address & (PSX_RAM_SIZE - 1)), &value, sizeof value);
+}
+
+static void script_pokes(const input_script *script, uint64_t frame) {
+    for (unsigned i = 0; i < script->poke_count; i++) {
+        const poked *p = &script->pokes[i];
+        if (p->frame != frame) continue;
+        write_ram_word(p->address, p->value);
+        psx_trace_event(0, "poke: %08x = %08x at frame %llu", p->address, p->value, (unsigned long long)frame);
+    }
+}
+
+/* What a run was given beside buttons, for its report. */
+static void report_given(const input_script *one, const input_script *two, FILE *out) {
+    unsigned pokes = one->poke_count + two->poke_count;
+    psx_game_option_report(out);
+    if (pokes) fprintf(out, "script: %u words of RAM to write, so this run does not come from the buttons alone\n", pokes);
 }
 
 #endif

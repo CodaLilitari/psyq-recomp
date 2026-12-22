@@ -119,6 +119,8 @@ void harness_start_otc(psx_cpu *c) {      /* DMA6 clears an ordering table: (las
     psx_dma_write(c, 0x1F8010E8u, 0x11000002u, 4);
 }
 void harness_frames(psx_cpu *c) { c->r[2] = (uint32_t)psx_frames; }
+/* A hook: count at a0 + 4 how often the function was entered. */
+void harness_hook(psx_cpu *c) { psx_sw(c, c->r[4] + 4, psx_lw(c, c->r[4] + 4, 0) + 1, 0); }
 void harness_timer_mode(psx_cpu *c) { c->r[2] = psx_timers_read(c, 0x1F801104u + 0x10u * c->r[4], 4) & 0x3FFu; }
 
 /* ---- native libpad test wrappers ---------------------------------------------------------------- */

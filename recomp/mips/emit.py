@@ -71,6 +71,7 @@ def imm32(value: int) -> str:
 @dataclass
 class Options:
     overrides: dict[int, str] = field(default_factory=dict)   # guest address -> native C function name
+    hooks: dict[int, str] = field(default_factory=dict)       # the same, called on entry; the guest function still runs
     comments: bool = True
     prefix: str = ""                                          # C name prefix, for an overlay's functions
 
@@ -346,6 +347,8 @@ class FunctionEmitter:
         header = f"void {self.fname(entry)}(psx_cpu *c) {{\n"
         if entry in self.options.overrides:
             return header + f"    {self.options.overrides[entry]}(c);\n}}\n\n"
+        if entry in self.options.hooks:
+            header += f"    {self.options.hooks[entry]}(c);\n"
         body = func.body
         branch_at = {a for a in body if image.insn(a).has_delay_slot}
         slot_of = {a + 4: a for a in branch_at}
@@ -441,7 +444,7 @@ def emit_program(program: Program, options: Options | None = None, per_file: int
     options = options or Options()
     ident = overlay_id(overlay) if overlay else ""
     if overlay:
-        options = Options(overrides=options.overrides, comments=options.comments, prefix=ident + "_")
+        options = Options(overrides=options.overrides, hooks=options.hooks, comments=options.comments, prefix=ident + "_")
     stem = f"ovl_{ident}" if overlay else "recomp"
     name = lambda address: fname(address, options.prefix)  # noqa: E731
     files: dict[str, str] = {}
@@ -452,7 +455,7 @@ def emit_program(program: Program, options: Options | None = None, per_file: int
     decls.write(HEADER)
     for e in entries:
         decls.write(f"void {name(e)}(psx_cpu *c);\n")
-    for native in sorted(set(options.overrides.values())):
+    for native in sorted(set(options.overrides.values()) | set(options.hooks.values())):
         decls.write(f"void {native}(psx_cpu *c);\n")
     decls.write("#endif\n")
     files[f"{stem}_funcs.h"] = decls.getvalue()
