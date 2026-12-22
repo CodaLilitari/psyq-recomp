@@ -236,6 +236,21 @@ class Discovery(unittest.TestCase):
                          [[a.labels[n] for n in ("case0", "case1", "case2")]])
         self.assertIn(a.labels["done"], found.functions[a.labels["handler"]].body)
 
+    def test_start_after_a_call_that_never_returns(self):
+        """A function whose last call never returns runs into the next one. The caller of that next one is a
+        function all the same, and the next one is a function of its own."""
+        a = Asm(BASE)
+        a.label("main"); a.addiu(SP, SP, -24); a.jal("fatal"); a.sw(RA, 20, SP)
+        a.label("forever"); a.j("forever"); a.nop()
+        a.label("hidden"); a.lw(V0, 0, A0); a.addiu(SP, SP, -24); a.jal("after"); a.sw(RA, 20, SP)
+        a.lw(RA, 20, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 24)
+        a.label("fatal"); a.addiu(SP, SP, -24); a.jal("halt"); a.sw(RA, 20, SP)
+        a.label("after"); a.addiu(SP, SP, -8); a.jr(RA); a.addiu(SP, SP, 8)
+        a.label("halt"); a.b("halt"); a.nop()
+        found = analysis.analyse(analysis.Image.from_bytes(a.exe("main")))
+        self.assertEqual(set(found.entries), {a.labels[n] for n in ("main", "hidden", "fatal", "after", "halt")})
+        self.assertEqual(set(found.functions[a.labels["fatal"]].falls_into.values()), {a.labels["after"]})
+
     def test_owner(self):
         L = self.L
         self.assertEqual(self.program.owner(L["case1"]), L["switch"])
