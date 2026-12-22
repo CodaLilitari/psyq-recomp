@@ -7,6 +7,7 @@ the checks are on what they leave in RAM. Needs a C11 compiler (tests/cc.py).
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -159,11 +160,16 @@ class Runtime(unittest.TestCase):
         "VSync": "harness_etc_vsync", "SetRCnt": "harness_api_set_rcnt", "GetRCnt": "harness_api_get_rcnt",
         "StartRCnt": "harness_api_start_rcnt", "StopRCnt": "harness_api_stop_rcnt",
         "ResetRCnt": "harness_api_reset_rcnt", "frames": "harness_frames", "timer_mode": "harness_timer_mode",
+        "CdInit": "harness_cd_direct_init", "CdControl": "harness_cd_direct_control",
+        "CdRead2": "harness_cd_direct_stream_start", "StSetRing": "harness_cd_direct_st_set_ring",
+        "StClearRing": "harness_cd_direct_st_clear_ring", "StSetStream": "harness_cd_direct_st_set_stream",
+        "StSetMask": "harness_cd_direct_st_set_mask", "StGetNext": "harness_cd_direct_st_get_next",
+        "StFreeRing": "harness_cd_direct_st_free_ring",
     }
     GAME_GP = 0x80123450
 
     def native_calls(self, name: str, calls: list, disable: str | None, bios: dict | None = None, env: dict | None = None):
-        """Make `calls` in order from guest code: (function, a0, a1, a2, a3), each answer kept. An argument
+        """Make `calls` in order from guest code: (function, a0, a1, a2, a3, stack), each answer kept. An argument
         "cb1" to "cb3" is a callback that logs (its number, sp, gp, CheckCallback) and then spoils every
         caller-saved register. ("spin", n) loops in guest code until n callbacks have run, and answers 1 if
         its registers survived them. ("text", address, string) and ("poke", address, words...) write memory and
@@ -205,8 +211,11 @@ class Runtime(unittest.TestCase):
                     a.li(T1, value & 0xFFFFFFFF); a.sw(T1, 4 * k, T0)
                 a.lw(V0, 0, T0); a.nop()
             else:
+                args = [a.labels[v] if isinstance(v, str) else v & 0xFFFFFFFF for v in args]
+                for v in args[4:]:
+                    a.li(T0, v); a.sw(T0, 16, SP)
                 for r, v in zip((A0, A1, A2, A3), args):
-                    a.li(r, a.labels[v] if isinstance(v, str) else v & 0xFFFFFFFF)
+                    a.li(r, v)
                 a.jal(function); a.nop()
             a.sw(V0, 0x100 + 4 * i, S0)
         a.lw(RA, 28, SP); a.jr(RA); a.addiu(SP, SP, 32)
@@ -1811,6 +1820,93 @@ class Runtime(unittest.TestCase):
         self.assertEqual(word(0x54), 0)      # StFreeRing ok
         pcm = sound_path.read_bytes()
         self.assertTrue(any(b != 0 for b in pcm), "expected non-zero XA audio mixed by SPU")
+
+    RING = DATA + 0x2000
+
+    def movie(self, name: str, slots: int, stream: tuple, steps: list, mode: int = 0x1C0):
+        """Play a made-up movie to native libcd. A step is a sector (frame, sector, sectors in the frame), which
+        has arrived when the step is over, or a call. StGetNext answers its slot, or None. Returns the answers to
+        the calls, what each slot said after each step, and which callbacks ran."""
+        def sector(lba: int, step: tuple) -> bytes:
+            header = struct.pack("<HHHHI20x", 0x0160, 0x8001, step[1], step[2], step[0])
+            return self._make_raw_sector(lba, header + bytes([step[0], step[1]]) * 1008)
+
+        arriving = [step for step in steps if not isinstance(step[0], str)]
+        raw = [self._make_raw_sector(i) for i in range(20)]
+        for step in arriving:                                 # five sectors pass in two vblanks: the third is the movie's
+            raw += [sector(len(raw) + 2, step) if k == 2 else self._make_raw_sector(len(raw) + k) for k in range(5)]
+        disc = self.tmp / f"{name}.bin"
+        disc.write_bytes(b"".join(raw + [self._make_raw_sector(len(raw) + k) for k in range(10)]))
+
+        out = DATA + 0x1000
+        calls = [("ResetCallback",), ("CdInit",), ("StSetRing", self.RING, slots), ("StSetStream", 1, *stream, "cb1", "cb2"),
+                 ("poke", out, 0x00200200), ("CdControl", 2, out, 0), ("VSync", 0), ("CdRead2", mode)]    # from 00:02:20
+        made = []
+        for step in steps:
+            made.append(len(calls))
+            if step[0] == "StGetNext":
+                calls += [("StGetNext", out, out + 4), ("peek", out), ("peek", out + 4)]
+            elif step[0] == "StFreeRing":
+                calls.append(("StFreeRing", self.RING + 32 * slots + 2016 * step[1]))
+            else:
+                calls.append(step if isinstance(step[0], str) else ("VSync", 2))
+            calls += [("peek", self.RING + 32 * slot) for slot in range(slots)]
+        answers, log, _ = self.native_calls(name, calls, "cdrom,irq,dma", env={"HARNESS_DISC": str(disc)})
+        results, slots_said = [], []
+        for step, i in zip(steps, made):
+            if step[0] == "StGetNext" and answers[i] == 0:
+                slot = (answers[i + 2] - self.RING) // 32
+                self.assertEqual(answers[i + 1], self.RING + 32 * slots + 2016 * slot)
+                results.append(slot)
+            elif isinstance(step[0], str):
+                results.append(None if step[0] == "StGetNext" else answers[i])
+            i += 3 if step[0] == "StGetNext" else 1
+            slots_said.append([word & 0xFFFF for word in answers[i:i + slots]])
+        return results, slots_said, [entry[0] for entry in log]
+
+    def test_native_movie_stream_keeps_whole_frames_and_tells_the_game(self):
+        """Frames count from the start frame, whole, one at a time, and never the end frame. The first callback
+        hears of each, the second of the end."""
+        get, wrong, first, last, empty = ("StGetNext",), ("StFreeRing", 1), ("StFreeRing", 0), ("StFreeRing", 2), [0, 0, 0, 0]
+        results, slots, callbacks = self.movie("movie", 4, (2, 7), [
+            (1, 0, 2), (1, 1, 2),                             # before the start frame
+            (2, 0, 2), get, (2, 1, 2), get,                   # no frame until it is whole
+            (3, 0, 1), get, wrong, first, get,                # the next one only after the last is given back
+            (4, 0, 2), (5, 0, 1), last, get,                  # 4 goes to slot 0, loses a sector, and takes 5 with it
+            (6, 0, 1), get, first,
+            (7, 0, 1), (8, 0, 1), get,                        # the end: from here it waits for the start frame
+            (2, 0, 1), get])
+        self.assertEqual(results, [None, 0, None, 1, 0, 2, 0, None, 0, 0, None, 1])
+        self.assertEqual(slots[:2], [empty, empty])
+        self.assertEqual(slots[2:6], [[3, 0, 0, 0], [3, 0, 0, 0], [2, 3, 0, 0], [4, 3, 0, 0]])
+        self.assertEqual(slots[6:11], [[4, 3, 2, 0]] * 3 + [[0, 0, 2, 0], [0, 0, 4, 0]])
+        self.assertEqual(slots[11:15], [[3, 0, 4, 1], [0, 0, 4, 1], [0, 0, 0, 1], empty])
+        self.assertEqual(slots[15:21], [[2, 0, 0, 0], [4, 0, 0, 0], empty, empty, empty, empty])
+        self.assertEqual(slots[21:], [[0, 2, 0, 0], [0, 4, 0, 0]])
+        self.assertEqual(callbacks, [1, 1, 1, 2, 1])
+
+    def test_native_movie_stream_with_no_room_and_with_other_limits(self):
+        """A frame that finds no room is lost, with the sector after it. StSetMask sets other limits. Without an
+        end frame the ring is filled once, and the first frame that has no room is the end."""
+        get = ("StGetNext",)
+        results, slots, callbacks = self.movie("movie-mask", 3, (1, 0xFFFFFFFF), [
+            (1, 0, 2), (1, 1, 2), (2, 0, 1),                  # the last slot always stays free
+            get, ("StFreeRing", 0), (3, 0, 1), (4, 0, 1), get, ("StFreeRing", 0),
+            ("StSetMask", 1, 6, 8), (5, 0, 1), (6, 0, 1), get, ("StFreeRing", 1), (7, 0, 1), (8, 0, 1)])
+        self.assertEqual(results, [0, 0, 0, 0, 0, 1, 0])
+        self.assertEqual(slots[:5], [[3, 0, 0], [2, 3, 0], [2, 3, 0], [4, 3, 0], [0, 0, 0]])
+        self.assertEqual(slots[5:9], [[0, 0, 0], [2, 0, 1], [4, 0, 0], [0, 0, 0]])
+        self.assertEqual(slots[9:14], [[0, 0, 0], [0, 0, 0], [0, 2, 0], [0, 4, 0], [0, 0, 0]])
+        self.assertEqual(slots[14:], [[2, 0, 1], [2, 0, 1]])
+        self.assertEqual(callbacks, [1, 1, 1, 1, 2])
+        place = ("peek", self.RING + 28)                      # the last word of a header
+        results, slots, callbacks = self.movie("movie-once", 3, (1, 0), [
+            (1, 0, 1), place, get, ("StFreeRing", 0), (2, 0, 1), (3, 0, 1), get, ("StFreeRing", 1), get, (4, 0, 1)])
+        self.assertEqual(results, [0, 0, 0, 1, 0, None])
+        self.assertEqual(slots[4:], [[0, 2, 0], [0, 2, 1], [0, 4, 1], [0, 0, 1], [0, 0, 1], [0, 0, 1]])
+        self.assertEqual(callbacks, [1, 1, 2])
+        results, _, _ = self.movie("movie-whole", 3, (1, 0), [(1, 0, 1), place], mode=0x1E0)
+        self.assertEqual(results, [0x02220200])               # whole sectors: it is from 00:02:22
 
     def test_native_libmcrd_over_card_with_sio0_disabled(self):
         """Native libmcrd creates, writes, reads, and formats saves directly over card.c with SIO0 disabled."""

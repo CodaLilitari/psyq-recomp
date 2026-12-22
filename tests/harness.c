@@ -155,6 +155,8 @@ void harness_cd_direct_st_set_ring(psx_cpu *c) { psx_libcd_direct_st_set_ring(c,
 void harness_cd_direct_st_set_stream(psx_cpu *c) { psx_libcd_direct_st_set_stream(c, 0); }
 void harness_cd_direct_stream_start(psx_cpu *c) { psx_libcd_direct_stream_start(c, 0); }
 void harness_cd_direct_stream_stop(psx_cpu *c) { psx_libcd_direct_stream_stop(c, 0); }
+void harness_cd_direct_st_clear_ring(psx_cpu *c) { psx_libcd_direct_st_clear_ring(c, 0); }
+void harness_cd_direct_st_set_mask(psx_cpu *c) { psx_libcd_direct_st_set_mask(c, 0); }
 void harness_cd_direct_st_get_next(psx_cpu *c) { psx_libcd_direct_st_get_next(c, 0); }
 void harness_cd_direct_st_free_ring(psx_cpu *c) { psx_libcd_direct_st_free_ring(c, 0); }
 void harness_cd_direct_st_cd_interrupt(psx_cpu *c) { psx_libcd_direct_st_cd_interrupt(c, 0); }

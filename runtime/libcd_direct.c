@@ -46,11 +46,6 @@ enum {
     STAT_MOTOR   = 0x02,
     STAT_READING = 0x20,
     STAT_PLAYING = 0x80,
-    RING_MAX     = 256,
-    RING_FREE    = 0,
-    RING_FILLING = 1,
-    RING_READY   = 2,
-    RING_INUSE   = 4,
 };
 
 static int instant_reads;
@@ -77,18 +72,28 @@ static uint32_t file_read_rem;
 static uint32_t file_read_off = 24u;
 static uint32_t file_read_stride = 2048u;
 
-/* STR movie ring buffer in guest RAM: headers at ring_base[0..ring_sectors*32),
- * payload chunks at ring_base + ring_sectors*32 + slot*2016. */
-static uint32_t ring_base;
-static uint32_t ring_sectors;
-static uint8_t ring_state[RING_MAX];
-static uint16_t ring_nsectors[RING_MAX];
-static uint32_t ring_write, ring_read;
+/* The STR movie ring, in RAM the game gives: a header for each slot, then the slots' data. A header is the
+ * sector's own, except that the first halfword says what the slot holds, and that the last word has the sector's
+ * place on the disc when the game reads whole sectors. The game can read both. */
+enum {
+    SLOT_FREE,
+    SLOT_SKIPPED,                 /* no room for a frame here: the next one is at slot 0 */
+    SLOT_FRAME,                   /* the first slot of a complete frame */
+    SLOT_PART,
+    SLOT_TAKEN,                   /* the first slot of the frame the game has */
+    SLOT_HEADER = 32,
+    SLOT_POSITION = 28,
+    SLOT_DATA = 2016,
+};
+static uint32_t ring_base, ring_slots;
+static uint32_t ring_write, ring_read;        /* where the next frame goes, and where the game takes one */
+static uint32_t frame_number, frame_stored;   /* the frame now arriving, and how many of its sectors are in */
+static int frame_refused;                     /* the last sector was a frame's first, and there was no room */
 static int stream_active;
-static uint32_t stream_start_frame, stream_end_frame;
-static uint32_t cur_frame_id;
-static uint32_t cur_frame_base, cur_frame_expected, cur_frame_got;
-static int cur_frame_open;
+static int stream_waiting;                    /* for the start frame */
+static int stream_full;                       /* with no end frame, the ring is filled once */
+static uint32_t stream_start, stream_end;     /* frame numbers; 0 for none */
+static uint32_t frame_cb, end_cb;
 static uint64_t next_sector_at = UINT64_MAX;
 
 static uint32_t sector_cycles(void) {
@@ -101,16 +106,25 @@ static uint8_t drive_status(void) {
 
 void psx_libcd_direct_set_instant(int on) { instant_reads = on ? 1 : 0; }
 
+static uint32_t slot_header(uint32_t slot) { return ring_base + slot * SLOT_HEADER; }
+static uint32_t slot_data(uint32_t slot) { return ring_base + ring_slots * SLOT_HEADER + slot * SLOT_DATA; }
+
+static int slot_holds(uint32_t slot, uint16_t what) {
+    uint16_t state;
+    if (slot >= ring_slots) return 0;
+    psx_guest_read(slot_header(slot), &state, sizeof state);
+    return state == what;
+}
+
+static void mark_slots(uint32_t slot, uint32_t count, uint16_t what) {
+    for (; count > 0 && slot < ring_slots; slot++, count--) psx_guest_write(slot_header(slot), &what, sizeof what);
+}
+
 static void ring_clear(void) {
-    memset(ring_state, 0, sizeof ring_state);
-    memset(ring_nsectors, 0, sizeof ring_nsectors);
-    ring_write = 0;
-    ring_read = 0;
-    cur_frame_open = 0;
-    cur_frame_id = 0;
-    cur_frame_base = 0;
-    cur_frame_expected = 0;
-    cur_frame_got = 0;
+    mark_slots(0, ring_slots, SLOT_FREE);
+    ring_write = ring_read = 0;
+    frame_stored = 0;
+    frame_refused = 0;
 }
 
 void psx_libcd_direct_reset(void) {
@@ -133,60 +147,63 @@ void psx_libcd_direct_reset(void) {
     file_read_lba = file_read_dst = file_read_rem = 0;
     file_read_off = 24u;
     file_read_stride = 2048u;
-    ring_base = 0;
-    ring_sectors = 0;
-    stream_active = 0;
-    stream_start_frame = 0;
-    stream_end_frame = 0xFFFFFFFFu;
+    ring_base = ring_slots = 0;
     ring_clear();
+    stream_active = stream_waiting = stream_full = 0;
+    stream_start = stream_end = 0;
+    frame_cb = end_cb = 0;
     next_sector_at = UINT64_MAX;
     psx_schedule(PSX_EVENT_LIBCD, UINT64_MAX);
 }
 
-/* Feed one Mode 2 Form 1 STR video sector into the guest ring buffer (psx-spx "CDROM Video/STR"). */
-static void stream_ingest_sector(const uint8_t raw[2352]) {
-    if (!ring_base || ring_sectors == 0 || ring_sectors > RING_MAX) return;
-    const uint8_t *hdr = raw + 24;
-    uint16_t id = le16(hdr + 0);
-    uint16_t sec_count = le16(hdr + 4);
-    uint16_t n_sectors = le16(hdr + 6);
-    uint32_t frame_no = le32(hdr + 8);
-    if (id != 0x0160u || n_sectors == 0 || n_sectors > ring_sectors || sec_count >= n_sectors) return;
-    if (frame_no < stream_start_frame || (stream_end_frame != 0u && frame_no > stream_end_frame)) return;
+/* There is no room for a sector: it is lost. With no end frame set, that is the end of the stream. */
+static void ring_full(psx_cpu *c, uint32_t pc) {
+    if (stream_end || stream_full) return;
+    stream_full = 1;
+    psx_libetc_deliver(c, pc, IRQ_CDROM, end_cb, 0, NULL);
+}
 
-    if (sec_count == 0) {
-        /* Abandon any incomplete previous frame cleanly. */
-        if (cur_frame_open) {
-            for (uint32_t i = 0; i < cur_frame_expected && cur_frame_base + i < ring_sectors; i++)
-                if (ring_state[cur_frame_base + i] == RING_FILLING) ring_state[cur_frame_base + i] = RING_FREE;
-            cur_frame_open = 0;
-        }
-        uint32_t base = ring_write;
-        if (base + n_sectors > ring_sectors) base = 0;
-        for (uint32_t i = 0; i < n_sectors; i++) {
-            if (ring_state[base + i] != RING_FREE) return;   /* ring full: drop frame rather than clobber */
-        }
-        for (uint32_t i = 0; i < n_sectors; i++) ring_state[base + i] = RING_FILLING;
-        cur_frame_open = 1;
-        cur_frame_id = frame_no;
-        cur_frame_base = base;
-        cur_frame_expected = n_sectors;
-        cur_frame_got = 0;
-        psx_guest_write(ring_base + base * 32u, hdr, 32u);
+/* One data sector of a stream (psx-spx, "CDROM File Video STR Streaming"). What is kept and when the game is
+ * told is what the original does with made-up streams: it waits for the start frame, keeps whole frames up to
+ * the end frame, which it does not keep, and then waits for the start frame again. */
+static void stream_sector(psx_cpu *c, uint32_t pc, const uint8_t raw[2352]) {
+    const uint8_t *header = raw + 24;
+    uint32_t sector = le16(header + 4), sectors = le16(header + 6), number = le32(header + 8);
+    uint32_t slot = ring_write + frame_stored;
+    uint16_t part = SLOT_PART;
+    if (!ring_slots || stream_full || le16(header) != 0x0160u) return;
+    if (!slot_holds(slot, SLOT_FREE)) { ring_full(c, pc); return; }
+    if (stream_waiting && stream_start && number != stream_start) return;
+    stream_waiting = 0;
+    if (frame_refused || sector != frame_stored || (sector && number != frame_number)) {
+        mark_slots(ring_write, frame_stored, SLOT_FREE);                     /* the frame is lost, and this sector */
+        frame_stored = 0;
+        frame_refused = 0;
+        return;
     }
-
-    if (!cur_frame_open || frame_no != cur_frame_id || sec_count >= cur_frame_expected) return;
-    uint32_t data_base = ring_base + ring_sectors * 32u;
-    psx_guest_write(data_base + (cur_frame_base + sec_count) * 2016u, raw + 24 + 32, 2016u);
-    cur_frame_got++;
-
-    if (cur_frame_got == cur_frame_expected || sec_count + 1u == cur_frame_expected) {
-        for (uint32_t i = 0; i < cur_frame_expected; i++) ring_state[cur_frame_base + i] = RING_READY;
-        ring_nsectors[cur_frame_base] = (uint16_t)cur_frame_expected;
-        ring_write = cur_frame_base + cur_frame_expected;
-        if (ring_write >= ring_sectors) ring_write = 0;
-        cur_frame_open = 0;
+    if (sector == 0) {
+        if (stream_end && number >= stream_end) {
+            stream_waiting = 1;
+            psx_libetc_deliver(c, pc, IRQ_CDROM, end_cb, 0, NULL);
+            return;
+        }
+        if (slot + sectors >= ring_slots) {                 /* frames do not wrap, and the last slot stays free */
+            frame_refused = slot == 0 || !slot_holds(0, SLOT_FREE);
+            if (!stream_end || !frame_refused) mark_slots(slot, 1, SLOT_SKIPPED);
+            if (!stream_end || frame_refused) { ring_full(c, pc); return; }
+            slot = ring_write = 0;
+        }
+        frame_number = number;
     }
+    psx_guest_write(slot_header(slot), header, SLOT_HEADER);
+    psx_guest_write(slot_header(slot), &part, sizeof part);
+    if (cd_mode & 0x20u) psx_guest_write(slot_header(slot) + SLOT_POSITION, raw + 12, 4u);
+    psx_guest_write(slot_data(slot), header + SLOT_HEADER, SLOT_DATA);
+    if (++frame_stored < sectors) return;
+    mark_slots(ring_write, 1, SLOT_FRAME);
+    ring_write += frame_stored;
+    frame_stored = 0;
+    psx_libetc_deliver(c, pc, IRQ_CDROM, frame_cb, 0, NULL);
 }
 
 /* Until the game sets callbacks of its own, CdInit's deliver the BIOS event of class F0000003h: 20h for a
@@ -225,7 +242,7 @@ static void step_sector(psx_cpu *c, uint32_t pc, int fire_cb) {
         return;
     }
     if (stream_active) {
-        stream_ingest_sector(raw);
+        stream_sector(c, pc, raw);
         return;
     }
     memcpy(last_sector, raw, sizeof last_sector);
@@ -755,21 +772,27 @@ void psx_libcd_direct_read_sync(psx_cpu *c, uint32_t pc) {
     c->r[2] = file_read_rem;
 }
 
-/* ---- STR movie streaming ring (StSetRing / StSetStream / CdRead2 / StGetNext / StFreeRing) ----- */
+/* ---- STR movie streaming (StSetRing, StSetStream, CdRead2, StGetNext, StFreeRing) -------------- */
 void psx_libcd_direct_st_set_ring(psx_cpu *c, uint32_t pc) {
     (void)pc;
     ring_base = c->r[4];
-    ring_sectors = c->r[5] > RING_MAX ? RING_MAX : c->r[5];
+    ring_slots = c->r[5];
     ring_clear();
     c->r[2] = 0u;
 }
 
+/* StSetStream(mode, start, end, function, function): the first function hears of each complete frame, the
+ * second of the end frame. (The mode is the picture's depth, for the library's own handling of the MDEC's
+ * DMA.) A frame that is half in is dropped; the original leaves it in the ring, which then never moves on. */
 void psx_libcd_direct_st_set_stream(psx_cpu *c, uint32_t pc) {
-    (void)pc;
-    /* a0 = mode, a1 = start_frame, a2 = end_frame, a3 = func1, sp+16 = func2 */
-    stream_start_frame = c->r[5];
-    stream_end_frame = c->r[6];
-    ring_clear();
+    stream_start = c->r[5];
+    stream_end = c->r[6];
+    frame_cb = c->r[7];
+    end_cb = psx_lw(c, c->r[29] + 16u, pc);
+    stream_waiting = 1;
+    stream_full = 0;
+    mark_slots(ring_write, frame_stored, SLOT_FREE);
+    frame_stored = 0;
     c->r[2] = 0u;
 }
 
@@ -806,71 +829,47 @@ void psx_libcd_direct_st_clear_ring(psx_cpu *c, uint32_t pc) {
     c->r[2] = 0u;
 }
 
+/* StSetMask(waiting, start, end): new limits, and whether to wait for the start frame. */
 void psx_libcd_direct_st_set_mask(psx_cpu *c, uint32_t pc) {
     (void)pc;
-    /* a0 = mask (1 = mask enabled), a1 = start_frame, a2 = end_frame */
-    if (c->r[4]) {
-        stream_start_frame = c->r[5];
-        stream_end_frame = c->r[6];
-    } else {
-        stream_start_frame = 0u;
-        stream_end_frame = 0xFFFFFFFFu;
-    }
+    stream_waiting = c->r[4] != 0;
+    stream_start = c->r[5];
+    stream_end = c->r[6];
     c->r[2] = 0u;
 }
 
+/* StGetNext(where to put the data's address, and the header's) answers 0 with the next frame, or 1. A game has
+ * one frame at a time: there is no next one until it has freed the last. */
 void psx_libcd_direct_st_get_next(psx_cpu *c, uint32_t pc) {
     (void)pc;
-    uint32_t addr_out = c->r[4], hdr_out = c->r[5];
-    if (!ring_base || ring_sectors == 0) {
-        c->r[2] = 1u;
-        return;
+    uint32_t data_out = c->r[4], header_out = c->r[5];
+    if (stream_end && slot_holds(ring_read, SLOT_SKIPPED)) {
+        mark_slots(ring_read, 1, SLOT_FREE);
+        ring_read = 0;
     }
-    for (uint32_t step = 0; step < ring_sectors; step++) {
-        uint32_t s = (ring_read + step) % ring_sectors;
-        if (ring_state[s] == RING_READY && ring_nsectors[s] > 0) {
-            uint32_t n = ring_nsectors[s];
-            for (uint32_t i = 0; i < n && s + i < ring_sectors; i++) ring_state[s + i] = RING_INUSE;
-            uint32_t data_ptr = ring_base + ring_sectors * 32u + s * 2016u;
-            uint32_t hdr_ptr = ring_base + s * 32u;
-            if (addr_out) psx_guest_write(addr_out, &data_ptr, 4u);
-            if (hdr_out) psx_guest_write(hdr_out, &hdr_ptr, 4u);
-            ring_read = (s + n) % ring_sectors;
-            c->r[2] = 0u;
-            return;
-        }
-    }
-    c->r[2] = 1u;
+    c->r[2] = !slot_holds(ring_read, SLOT_FRAME);
+    if (c->r[2]) return;
+    uint32_t data = slot_data(ring_read), header = slot_header(ring_read);
+    mark_slots(ring_read, 1, SLOT_TAKEN);
+    if (data_out) psx_guest_write(data_out, &data, 4u);
+    if (header_out) psx_guest_write(header_out, &header, 4u);
 }
 
+/* StFreeRing(the data's address) answers 0, or 1 when that is not the frame the game has. */
 void psx_libcd_direct_st_free_ring(psx_cpu *c, uint32_t pc) {
     (void)pc;
-    uint32_t addr = c->r[4];
-    uint32_t data_base = ring_base + ring_sectors * 32u;
-    if (!ring_base || ring_sectors == 0 || addr < data_base) {
-        c->r[2] = 1u;
-        return;
-    }
-    uint32_t off = addr - data_base;
-    if (off % 2016u != 0) {
-        c->r[2] = 1u;
-        return;
-    }
-    uint32_t s = off / 2016u;
-    if (s >= ring_sectors || ring_state[s] != RING_INUSE) {
-        c->r[2] = 1u;
-        return;
-    }
-    uint32_t n = ring_nsectors[s];
-    for (uint32_t i = 0; i < n && s + i < ring_sectors; i++) ring_state[s + i] = RING_FREE;
-    ring_nsectors[s] = 0;
-    c->r[2] = 0u;
+    uint32_t offset = c->r[4] - slot_data(0), slot = offset / SLOT_DATA;
+    uint16_t sectors;
+    c->r[2] = offset % SLOT_DATA != 0 || !slot_holds(slot, SLOT_TAKEN);
+    if (c->r[2]) return;
+    psx_guest_read(slot_header(slot) + 6u, &sectors, sizeof sectors);
+    mark_slots(slot, sectors, SLOT_FREE);
+    ring_read = slot + sectors;
 }
 
 void psx_libcd_direct_st_cd_interrupt(psx_cpu *c, uint32_t pc) {
-    (void)pc;
     if (sector_ready) {
-        stream_ingest_sector(last_sector);
+        stream_sector(c, pc, last_sector);
         sector_ready = 0;
     }
     c->r[2] = 0u;
