@@ -1,6 +1,6 @@
 # Handoff, December 2026
 
-## Pick up here (21 December 2026)
+## Pick up here (22 December 2026)
 
 Red reviewed everything added since 15 December. The toolkit is now free of translated library code, and each replacement has been compared with the function it stands in for. The same evening OpenEhrgeiz and OpenTerasKasi moved to this version, and playing them turned up [more faults here](#faults-the-two-games-found). No release has been cut from this state yet; Preview 3 is older.
 
@@ -29,13 +29,14 @@ Three differences are deliberate, and the code says so: an empty rectangle clear
 
 ### Faults the two games found
 
-The pinned runs of [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi) all passed. Playing every mode, fighter and arena found these. Each fix has a test.
+The pinned runs of [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi) all passed. Playing the modes, fighters and arenas, comparing library calls and reading the code found these. Each fix has a test.
 
 - **Functions only overlays use were never recompiled.** Entering *Ehrgeiz*'s Practice mode, or Han Solo's running kick in *Masters of Teräs Käsi*, stopped the game with "no function is known". [psxrecomp.py](../recomp/psxrecomp.py) now analyses overlays and main program together ([architecture](architecture.md#4-what-exists)).
-- **A return through a saved register** was taken for a jump and stopped the run.
+- **A return through a saved register** was taken for a jump to an unknown function, which stops the run. *Ehrgeiz*'s renderer has one. We never saw it happen in play.
 - **`DrawOTag` read its list too early.** A game can add to a list after submitting it, and did, for the prompts of its save screens. The list now waits until the game could notice.
 - **libapi's `firstfile` found no memory card files**, because the kernel's device table was missing. *Ehrgeiz* could neither finish a save nor load one.
 - **`StopCallback`** left interrupts on in the status register, and it and `RestartCallback` always answered 0. **`CdRead`** without a new `CdlSetloc` carried on after the last sector instead of starting at the same place again.
+- **A movie never ended by itself.** The native `StSetStream` ignored the two functions a game gives it. *Masters of Teräs Käsi* waits for the second one, so each of its movies ran on into the next one on the disc until someone pressed Start. No probe script had called the movie functions. They are now written from what the original does, and the new [compare_streams.py](../tools/compare_streams.py) finds no difference in 5,000 made-up movies with that game's library, 1,000 with each of the five *Ehrgeiz* programs that have it, and 1,500 with *Special Forces*'.
 - **The player window gave up on a still, silent screen** after 59 frames. Only the headless runner should.
 - **An overflowing `add` always stopped the run**, also where the game's own code does it in play. A game can now choose to wrap and count instead (`psx_overflow_wraps`, off by default).
 - **The MCP adapter could report a failed stop on Windows**, which holds a session's folder for a moment after the player has gone. It now tries again for up to two seconds.
@@ -54,15 +55,15 @@ Both games followed these steps. For the next one:
 4. **libcd.** `psx_libcd_direct_init` has a third argument, the address of the game's `ResetCallback`, or 0.
 5. **libgpu.** `ClearImage2` and `GetDispEnv` have their own functions. Check that the glue does not send them to `ClearImage` and `GetDrawEnv`. If the game clears its lists with `ClearOTag`, send that to `psx_libgpu_direct_clear_otag`, as `ClearOTagR` has its own: a list about to be cleared has to be drawn first.
 6. **Callbacks** from libgpu and libcd now arrive as the interrupts they stand for: not while the game has interrupts off, and never inside one another ([architecture](architecture.md#2-psy-q-libraries-replaced)).
-7. **Compare.** Write that game's entry points into a names file and run [OpenMKSF's `probes/`](https://github.com/CodaLilitari/OpenMKSF/tree/main/probes) on it with `--partial`. Its libraries are other versions, so expect to learn something: here that was `CdRead` and `SpuSetReverbVoice` wired to the wrong functions. [Ehrgeiz's page](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/probes) shows how.
+7. **Compare.** Write that game's entry points into a names file and run [OpenMKSF's `probes/`](https://github.com/CodaLilitari/OpenMKSF/tree/main/probes) on it with `--partial`. Its libraries are other versions, so expect to learn something: here that was `CdRead` and `SpuSetReverbVoice` wired to the wrong functions. [Ehrgeiz's page](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/probes) shows how. If the game plays movies, run `compare_streams.py` too.
 8. **Record the references again**, after looking at the frames.
 9. **Packaging.** Check that `tools/package_windows.py` lists the new source files. Both games' lists would have missed one, and the release would not have linked.
 
 ### Checks
 
-- `python -B -m unittest discover tests -v`: 212 tests, on Linux with gcc and clang.
-- OpenMKSF's retail build gives its three recorded runs exactly, cycle counts included, with the changes the two games brought. Its prototype build has not been run since those.
-- **Windows, under Wine.** [psxpackage.py](../tools/psxpackage.py) built both games' release ZIPs with the compiler and Python it bundles, without the launcher window, which needs Microsoft's C# compiler. Each ZIP's one-time setup then built its game from the disc, and those Windows players gave all 18 recorded runs exactly, cycle counts included. The MCP adapter ran every preset the same way.
+- `python -B -m unittest discover tests -v`: 217 tests, on Linux with gcc and clang.
+- **OpenMKSF's retail build**, with the changes the two games brought, gives `movie-1200` and `title-6000` exactly. `warehouse-16000` ends on almost the same picture, six cycles later, and its references have to be recorded again when OpenMKSF moves to this version. The reason is the movie ring: the original writes a header for every sector, ours used to write one for each frame, and *Special Forces* later reads some of that memory before it sets it. All 1,212 movie frames still come at the same moments. The prototype build has not been run since these changes.
+- **Windows, under Wine.** [psxpackage.py](../tools/psxpackage.py) built both games' release ZIPs with the compiler and Python it bundles, without the launcher window, which needs Microsoft's C# compiler. Each ZIP's one-time setup then built its game from the disc, and those Windows players gave all 19 recorded runs exactly, cycle counts included. The MCP adapter ran every preset the same way.
 - **Still to be checked on a real Windows PC:** the launcher window, the player window with Direct3D 12 or Vulkan, sound output and controllers.
 
 ## Earlier handoff (19 December 2026)

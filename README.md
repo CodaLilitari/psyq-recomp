@@ -110,6 +110,12 @@ python -B tools/compare_calls.py --exe GAME.EXE --config game.json --src src --s
 
 With `--original` it only runs the game's own library, which is how to learn what a function does. The script's commands are in the tool's `--help`, and [OpenMKSF's `probes/`](https://github.com/CodaLilitari/OpenMKSF/tree/main/probes) has scripts for eight libraries. Another game can use them too: name its functions in a file of its own, and `--partial` leaves out the calls it has no name for. [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/probes) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/tree/main/probes) do that and add a few calls. [How a replacement is written](AGENTS.md#how-a-replacement-is-written) has the rules.
 
+The movie functions get made-up movies as well, with sectors missing and a player that comes and goes. This needs the same names file and no disc:
+
+```sh
+python -B tools/compare_streams.py --exe GAME.EXE --config game.json --src src --script names.txt --count 1000
+```
+
 ### Keyboard and gamepads
 
 [The SDL runner](runtime/play.c) accepts the keyboard and the first SDL3 gamepad on port 1. Add `--p2` for a second keyboard layout and a second gamepad on port 2. With `--gamepad-port 2`, the keyboard drives P1 and the first gamepad drives P2. Each player can use their own set of keys even when a controller is connected. A new gamepad fills an open slot. A remaining controller keeps its assignment throughout that process.
@@ -156,7 +162,7 @@ This repository never contains disc images, files from discs, BIOS images, recom
 ## Credits
 
 - **Andrei Kiralv**: project lead
-- **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt handling, the first device models, `libetc` and `libapi` replacements with interrupt-style callback delivery, the replacement checker (`tools/compare_calls.py`), the joint analysis of overlays and main program, tests, documentation
+- **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt handling, the first device models, `libetc` and `libapi` replacements with interrupt-style callback delivery, the replacement checkers (`tools/compare_calls.py`, `tools/compare_streams.py`), the joint analysis of overlays and main program, tests, documentation
 - **Vespera** (Antigravity, Google DeepMind): Windows build check and fixes, device-model shutoff gate (`--disable-device`), overlay overrides, clean-room native `libpad`, direct-disc `libcd` with `--instant-cd`, native `libmcrd` over `card.c`, direct `libgpu` bypassing GPU/DMA2/DMA6, direct `libpress` bypassing MDEC/DMA0/DMA1, direct `libspu` bypassing SPU/DMA4, DMA controller shutoff in `libetc`/`libcd` callbacks, the SDL3 GPU hardware-accelerated renderer backend (`runtime/gpu_hw.c`, Vulkan SPIR-V + Direct3D 12 DXIL, HD scaling), clean-room C11 PNG encoder/decoder (`runtime/png_io.c`), VRAM-hashed texture dumping and HD texture replacement packs (`--dump-textures`, `--texture-pack`, `F6`), true expanded-FOV 16:9 GTE widescreen projection with smart FMV/2D pillarboxing (`--widescreen`, `F3`), and mouse/WASD input with per-frame game aiming hook (`--mouse`, `--kb-layout`, `F5`)
 - **Muse Code** (muse-wonder-full-1.0, by Meta): host fibers and fiber-safe stopping, the GTE commands, VRAM and the CPU renderer, MDEC, SPU with reverb and XA, SDL3 play front end, memory cards, initial Phase 4 replacements, tests
 - **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests. Further contributions include MIPS control flow, shared offline and online checks, GUI task cancellation and two-player input. Coda also developed the Windows packaging and update helpers, offline controller protocol, MCP adapter and tests.
