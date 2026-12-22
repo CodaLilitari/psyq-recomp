@@ -40,6 +40,7 @@ import difflib
 import json
 import os
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -52,8 +53,10 @@ WATCH = {"time": 1, "irq": 2, "dma": 4, "timers": 8, "gpu": 16, "sound": 32}
 CALLBACKS = 0x80008F00
 
 
-def resolve(lines: list[tuple[str, str]]) -> list[str]:
-    """The script with its names and callbacks replaced by numbers, as compare_calls.c reads it."""
+def resolve(lines: list[tuple[str, str]], missing: set[str] | None = None) -> list[str]:
+    """The script with its names and callbacks replaced by numbers, as compare_calls.c reads it.
+
+    With a set for `missing`, calls this build has no name for are left out and named there."""
     names: dict[str, str] = {}
     out = []
     where = ""
@@ -86,6 +89,8 @@ def resolve(lines: list[tuple[str, str]]) -> list[str]:
             name = verb.rstrip("?!")
             kind = {"?": "test", "!": "void"}.get(verb[-1], "call")
             out.append(" ".join([kind, value(name), name, *map(value, rest)]))
+        elif missing is not None and re.fullmatch(r"[A-Z]\w*[?!]?", verb):
+            missing.add(verb.rstrip("?!"))
         else:
             raise SystemExit(f"{where}: {verb!r} is neither a command nor a name")
     return out
@@ -152,11 +157,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep", action="append", default=[], metavar="ADDRESS", help="an override the original keeps too")
     parser.add_argument("--disc", type=Path, help="your disc's .bin, for functions that read it")
     parser.add_argument("--original", action="store_true", help="only run the original, and print what it does")
+    parser.add_argument("--partial", action="store_true", help="leave out calls that no names file names, and say which")
     parser.add_argument("--out", type=Path, default=Path("build/compare-calls"))
     args = parser.parse_args(argv)
 
+    missing: set[str] | None = set() if args.partial else None
     script = resolve([(f"{path.name}:{number}", line) for path in args.script
-                      for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)])
+                      for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)], missing)
+    if missing:
+        print(f"left out, with no name here: {', '.join(sorted(missing))}")
     for overlay in args.overlay:
         path, address = overlay.split("=", 1)[1].rsplit("@", 1)
         script.insert(0, f"load {address} {Path(path).resolve()}")

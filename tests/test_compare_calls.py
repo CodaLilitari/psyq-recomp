@@ -105,6 +105,17 @@ class CompareCalls(unittest.TestCase):
             self.assertIn(message, str(stop.exception))
             self.assertIn("calls.txt:1", str(stop.exception))
 
+    def test_a_shared_script_can_make_calls_a_game_lacks(self):
+        import compare_calls
+        lines = [("names:1", "let VSync 0x80012340"), ("calls:1", "VSync 0"), ("calls:2", "StopRCnt! 1"), ("calls:3", "CdMix? 2")]
+        with self.assertRaises(SystemExit):
+            compare_calls.resolve(lines)
+        missing: set[str] = set()
+        self.assertEqual(compare_calls.resolve(lines, missing), ["call 0x80012340 VSync 0x0"])
+        self.assertEqual(missing, {"StopRCnt", "CdMix"})
+        with self.assertRaises(SystemExit):                      # still a mistake, not a library call
+            compare_calls.resolve([("calls:4", "wathc gpu")], missing)
+
 
 if __name__ == "__main__":
     unittest.main()
