@@ -9,6 +9,7 @@
  * HARNESS_SOUND names a file that receives the SPU mix as raw 44.1 kHz stereo sample pairs.
  * HARNESS_DISC names a raw 2352-byte-sector disc image for the CD controller.
  * HARNESS_CARD / HARNESS_CARD2 name memory card images for slots 1 and 2 (created formatted if missing).
+ * HARNESS_OVERFLOW_WRAPS sets psx_overflow_wraps, as a game's psx_game_init can.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -329,6 +330,7 @@ int main(int argc, char **argv) {
         psx_device_disable(mask);
     }
     if (getenv("HARNESS_GPU_HW_PROBE")) psx_gpu_hw = &hw_probe_sink;
+    if (getenv("HARNESS_OVERFLOW_WRAPS")) psx_overflow_wraps = 1;
     for (int e = 6; e < argc; e++) {
         uint32_t entry = (uint32_t)strtoul(argv[e], NULL, 0);
         static psx_cpu cpu;
@@ -350,5 +352,6 @@ int main(int argc, char **argv) {
         for (uint32_t i = 0; i < length; i++) printf("%02x", psx_ram[(window + i) & (PSX_RAM_SIZE - 1)]);
         printf("\n");
     }
+    if (getenv("HARNESS_VERBOSE")) psx_overflow_report(stderr);
     return 0;
 }

@@ -78,7 +78,7 @@ void psx_write_slow(psx_cpu *c, uint32_t address, uint32_t value, int size, uint
 void psx_call(psx_cpu *c, uint32_t target, uint32_t pc);           /* jalr, jr to a register, external */
 void psx_syscall(psx_cpu *c, uint32_t pc);
 PSX_NORETURN void psx_break(psx_cpu *c, uint32_t pc, uint32_t code);
-PSX_NORETURN void psx_overflow(psx_cpu *c, uint32_t pc);
+void psx_overflow(psx_cpu *c, uint32_t pc);   /* returns, for the sum to wrap, only if psx_overflow_wraps */
 PSX_NORETURN void psx_invalid(psx_cpu *c, uint32_t pc, const char *why);
 PSX_NORETURN void psx_bad_jump(psx_cpu *c, uint32_t pc, uint32_t target);
 void psx_events(psx_cpu *c, uint32_t pc);     /* device events, interrupts, wait detection */

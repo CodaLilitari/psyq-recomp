@@ -420,6 +420,7 @@ int main(int argc, char **argv) {
     fprintf(out, "registers:");
     for (int i = 0; i < 32; i++) fprintf(out, "%s r%-2d=%08x", i % 8 ? "" : "\n ", i, c->r[i]);
     fprintf(out, "\n  hi=%08x lo=%08x SR=%08x\n", c->hi, c->lo, c->cop0[COP0_SR]);
+    psx_overflow_report(out);
     psx_bios_report(out);
     psx_gpu_report(out);
     psx_cdrom_report(out);

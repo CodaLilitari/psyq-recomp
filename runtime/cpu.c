@@ -353,9 +353,22 @@ void psx_break(psx_cpu *c, uint32_t pc, uint32_t code) {
     psx_stop(PSX_STOP_ERROR, pc, "break %u%s in function %08x", code, why, psx_function_owner(pc));
 }
 
+int psx_overflow_wraps;
+static unsigned long long overflow_count;
+static uint32_t overflow_first;
+
 void psx_overflow(psx_cpu *c, uint32_t pc) {
     c->pc = pc;
-    psx_stop(PSX_STOP_ERROR, pc, "integer overflow exception in function %08x", psx_function_owner(pc));
+    if (!psx_overflow_wraps)
+        psx_stop(PSX_STOP_ERROR, pc, "integer overflow exception in function %08x", psx_function_owner(pc));
+    if (!overflow_count++) overflow_first = pc;
+    psx_trace_event(pc, "integer overflow, wrapped");
+}
+
+void psx_overflow_report(FILE *out) {
+    if (overflow_count)
+        fprintf(out, "integer overflows wrapped: %llu, the first at %08x (function %08x)\n", overflow_count,
+                overflow_first, psx_function_owner(overflow_first));
 }
 
 void psx_invalid(psx_cpu *c, uint32_t pc, const char *why) {

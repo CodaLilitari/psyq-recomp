@@ -94,6 +94,11 @@ typedef struct psx_run {
 extern psx_run psx_last_run;
 /* Calls `entry` with the context; returns when the program stops. */
 psx_stop_kind psx_run_from(psx_cpu *c, uint32_t entry);
+/* ADD, ADDI and SUB trap on overflow. No handler of the BIOS takes that exception: it hangs the console
+ * (psx-spx, "Unresolved Exception Events" and A(40h)), and here it stops the run. A game whose own code
+ * overflows in play sets this in psx_game_init; its sums then wrap, as ADDU's do, and the report counts them. */
+extern int psx_overflow_wraps;
+void psx_overflow_report(FILE *out);
 /* Native code a game links in: overrides, patches. Every program provides it; runtime/game_none.c
  * is the empty one. Called once the functions and the BIOS are registered. */
 void psx_game_init(psx_cpu *c);

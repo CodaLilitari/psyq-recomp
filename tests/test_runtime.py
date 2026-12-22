@@ -443,6 +443,20 @@ class Runtime(unittest.TestCase):
             self.assertEqual((sp, gp, inside), (0x8000EFF0 - 32 - 24, self.GAME_GP, 1))
         self.assertEqual(out[13], labels["cb1"])
 
+    def test_overflow_can_wrap(self):
+        """A trapping add stops the run, unless the game says its code overflows in play: then the sum wraps."""
+        a = Asm(BASE)
+        a.label("main")
+        a.li(T0, 0x7FFFFFFF); a.label("first"); a.addi(V0, T0, 1); a.add(V1, T0, T0); a.lui(T1, 0x8000)
+        a.sub(A0, T1, T0); a.jr(RA); a.nop()
+        stop, _, _ = self.run_program(a, "main", "overflow_stop")
+        self.assertEqual(stop, 4)
+        self.assertIn(f"{BASE:08x}: integer overflow exception in function {BASE:08x}", self.last_stderr)
+        stop, regs, _ = self.run_program(a, "main", "overflow_wrap", {"HARNESS_OVERFLOW_WRAPS": "1"})
+        self.assertEqual((stop, regs[V0], regs[V1], regs[A0]), (5, 0x80000000, 0xFFFFFFFE, 1), self.last_stderr)
+        self.assertIn(f"integer overflows wrapped: 3, the first at {a.labels['first']:08x} (function {BASE:08x})",
+                      self.last_stderr)
+
     def test_vblank_interrupt_reaches_a_custom_exit(self):
         """The libetc pattern: SaveState + SetCustomExitFromException, then interrupts arrive there."""
         a = Asm(BASE)

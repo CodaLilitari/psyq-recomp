@@ -1216,6 +1216,7 @@ int main(int argc, char **argv) {
                 fprintf(out, "texture pack: %u PNGs indexed from %s (%u HD triangle hits)\n",
                         psx_gpu_hw_pack_count(gpu_hw), tex_pack_dir, psx_gpu_hw_pack_hits(gpu_hw));
         }
+        psx_overflow_report(out);
         psx_bios_report(out);
         psx_gpu_report(out);
         psx_cdrom_report(out);
