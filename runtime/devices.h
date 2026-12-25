@@ -80,6 +80,13 @@ typedef struct psx_device {
 const psx_device *psx_device_at(uint32_t physical);
 void psx_devices_reset(void);
 
+/* Optional external bus hooks for non-retail hardware (e.g. arcade board MMIO/ROM at 0x1F000000..0x1FFFFFFF).
+ * Default NULL; invoked after RAM, scratchpad, 0xFFFE0130, and 0x1F801000..0x1F802FFF. Return 1 if handled. */
+typedef int (*psx_ext_bus_read_fn)(uint32_t physical, int size, uint32_t *out);
+typedef int (*psx_ext_bus_write_fn)(uint32_t physical, uint32_t value, int size);
+extern psx_ext_bus_read_fn psx_ext_bus_read;
+extern psx_ext_bus_write_fn psx_ext_bus_write;
+
 /* Device-model shutoff gate (AGENTS.md: a library replacement is finished when its
  * device model can be switched off). Any guest read or write to a disabled device's
  * registers (or its dedicated DMA channel) stops the run with PSX_STOP_ERROR. */

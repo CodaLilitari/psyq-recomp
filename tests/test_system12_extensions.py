@@ -470,12 +470,93 @@ static void test_spu_vag_pack(const char *pack_dir, const char *dump_dir) {
     printf("spu_vag_pack: ok\n");
 }
 
+/* ---- Test 5: generic external bus read/write hooks (devices.h + memory.c) --------------------- */
+static uint8_t ext_sram[0x4000];
+static const uint8_t ext_rom[8] = {0x11, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD};
+
+static int test_ext_read(uint32_t physical, int size, uint32_t *out) {
+    if (physical >= 0x1F080000u && physical + (uint32_t)size <= 0x1F084000u) {
+        uint32_t v = 0;
+        memcpy(&v, ext_sram + (physical - 0x1F080000u), (size_t)size);
+        /* Deliberately set upper bits to verify memory.c masks to `size` bytes. */
+        *out = v | 0xFFFF0000u * (size < 4 ? 1u : 0u);
+        return 1;
+    }
+    if (physical >= 0x1FC00000u && physical + (uint32_t)size <= 0x1FC00008u) {
+        uint32_t v = 0;
+        memcpy(&v, ext_rom + (physical - 0x1FC00000u), (size_t)size);
+        *out = v;
+        return 1;
+    }
+    if (physical >= 0x1FA00000u && physical < 0x1FC00000u) {
+        *out = 0xCAFEBABEu;
+        return 1;
+    }
+    /* Return 0 for unhandled regions so stock fallbacks still work. */
+    return 0;
+}
+
+static int test_ext_write(uint32_t physical, uint32_t value, int size) {
+    if (physical >= 0x1F080000u && physical + (uint32_t)size <= 0x1F084000u) {
+        memcpy(ext_sram + (physical - 0x1F080000u), &value, (size_t)size);
+        return 1;
+    }
+    return 0;
+}
+
+static void test_ext_bus_hooks(void) {
+    /* Default NULL: EXP1 reads 0xFFFFFFFF, BIOS reads 0, cache control works. */
+    psx_ext_bus_read = NULL;
+    psx_ext_bus_write = NULL;
+    assert(psx_lw(&test_cpu, 0xBF080000u, 0) == 0xFFFFFFFFu);
+    assert(psx_lw(&test_cpu, 0xBFC00000u, 0) == 0u);
+    psx_sw(&test_cpu, 0xFFFE0130u, 0x0001E988u, 0);
+    assert(psx_lw(&test_cpu, 0xFFFE0130u, 0) == 0x0001E988u);
+
+    /* Install hooks; verify psx_memory_reset() preserves them. */
+    memset(ext_sram, 0, sizeof ext_sram);
+    psx_ext_bus_read = test_ext_read;
+    psx_ext_bus_write = test_ext_write;
+    psx_memory_reset();
+    assert(psx_ext_bus_read == test_ext_read);
+    assert(psx_ext_bus_write == test_ext_write);
+
+    /* 32/16/8-bit writes & reads on 0x1F080000 (H8 shared SRAM). */
+    psx_sw(&test_cpu, 0xBF080000u, 0x12345678u, 0);
+    assert(psx_lw(&test_cpu, 0xBF080000u, 0) == 0x12345678u);
+    assert(psx_lhu(&test_cpu, 0xBF080002u, 0) == 0x1234u);
+    assert(psx_lbu(&test_cpu, 0xBF080001u, 0) == 0x56u);
+    psx_sh(&test_cpu, 0xBF080010u, 0xBEEFu, 0);
+    assert(psx_lhu(&test_cpu, 0xBF080010u, 0) == 0xBEEFu);
+    psx_sb(&test_cpu, 0xBF080012u, 0x7Au, 0);
+    assert(psx_lbu(&test_cpu, 0xBF080012u, 0) == 0x7Au);
+
+    /* Banked ROM (0x1FA00000) and main ROM (0x1FC00000), plus guest_read from ROM. */
+    assert(psx_lw(&test_cpu, 0xBFA00000u, 0) == 0xCAFEBABEu);
+    assert(psx_lw(&test_cpu, 0xBFC00000u, 0) == 0x44332211u);
+    uint8_t rom_copy[8] = {0};
+    psx_guest_read(0xBFC00000u, rom_copy, 8);
+    assert(memcmp(rom_copy, ext_rom, 8) == 0);
+
+    /* Cache control 0xFFFE0130 still works even with external bus hooks active. */
+    psx_sw(&test_cpu, 0xFFFE0130u, 0x00000804u, 0);
+    assert(psx_lw(&test_cpu, 0xFFFE0130u, 0) == 0x00000804u);
+
+    /* Unhandled EXP1 address falls through to stock 0xFFFFFFFF. */
+    assert(psx_lw(&test_cpu, 0xBF000000u, 0) == 0xFFFFFFFFu);
+
+    psx_ext_bus_read = NULL;
+    psx_ext_bus_write = NULL;
+    printf("ext_bus_hooks: ok\n");
+}
+
 int main(int argc, char **argv) {
     assert(argc == 4);
     test_ram_4mb();
     test_vram_2mb_cpu();
     test_disc_hook_and_xa_pack(argv[1], argv[2]);
     test_spu_vag_pack(argv[2], argv[3]);
+    test_ext_bus_hooks();
     return 0;
 }
 """
@@ -650,6 +731,7 @@ class System12Extensions(unittest.TestCase):
         self.assertIn("vram_2mb_cpu: ok", res.stdout)
         self.assertIn("disc_hook_and_xa_pack: ok", res.stdout)
         self.assertIn("spu_vag_pack: ok", res.stdout)
+        self.assertIn("ext_bus_hooks: ok", res.stdout)
 
         # Verify --dump-audio wrote the exact canonical VAG file for VAG0!
         dumped_vag0 = dump_dir / f"vag_{h0:016x}.vag"

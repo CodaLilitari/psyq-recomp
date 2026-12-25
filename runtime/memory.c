@@ -13,6 +13,8 @@
 
 uint8_t psx_ram[PSX_RAM_MAX_SIZE];
 uint32_t psx_ram_mask = PSX_RAM_SIZE - 1u;
+psx_ext_bus_read_fn psx_ext_bus_read;
+psx_ext_bus_write_fn psx_ext_bus_write;
 static uint8_t scratchpad[PSX_SCRATCH_SIZE];
 static uint8_t io_bytes[0x2000];          /* 1F801000..1F802FFF */
 int psx_cache_isolated;
@@ -369,6 +371,12 @@ uint32_t psx_read_slow(psx_cpu *c, uint32_t address, int size, uint32_t pc) {
         psx_io_read_seen(physical, value, size, pc);
         return value;
     }
+    if (address == 0xFFFE0130u) return psx_cache_control;
+    if (psx_ext_bus_read) {
+        uint32_t value = 0;
+        if (psx_ext_bus_read(physical, size, &value))
+            return value & (size == 4 ? 0xFFFFFFFFu : size == 2 ? 0xFFFFu : 0xFFu);
+    }
     if (physical >= 0x1F000000u && physical < 0x1F800000u) {
         psx_trace_event(pc, "read%s  expansion 1 [%08x] -> ffffffff (nothing there)", size_name(size), physical);
         return size == 4 ? 0xFFFFFFFFu : size == 2 ? 0xFFFFu : 0xFFu;
@@ -378,7 +386,6 @@ uint32_t psx_read_slow(psx_cpu *c, uint32_t address, int size, uint32_t pc) {
                         size_name(size), physical);
         return 0;
     }
-    if (address == 0xFFFE0130u) return psx_cache_control;
     psx_stop(PSX_STOP_ERROR, pc, "%s-bit read from %08x, where nothing is mapped", size_name(size), address);
 }
 
@@ -427,6 +434,10 @@ void psx_write_slow(psx_cpu *c, uint32_t address, uint32_t value, int size, uint
         if (d) d->write(c, physical, value, size);
         return;
     }
+    if (psx_ext_bus_write && psx_ext_bus_write(physical, value, size)) {
+        io_progress++;
+        return;
+    }
     if (physical >= 0x1F000000u && physical < 0x1F800000u) {
         psx_trace_event(pc, "write%s expansion 1 [%08x] <- %08x (nothing there)", size_name(size), physical, value);
         return;
@@ -447,8 +458,19 @@ static uint8_t *guest_pointer(uint32_t address, uint32_t size) {
 
 void psx_guest_read(uint32_t address, void *out, uint32_t size) {
     uint8_t *p = guest_pointer(address, size);
-    if (!p) psx_stop(PSX_STOP_ERROR, address, "BIOS read of %u bytes at %08x, outside RAM", size, address);
-    memcpy(out, p, size);
+    if (p) { memcpy(out, p, size); return; }
+    if (psx_ext_bus_read) {
+        uint32_t physical = address & 0x1FFFFFFFu;
+        uint8_t *dst = (uint8_t *)out;
+        uint32_t i = 0;
+        for (; i < size; i++) {
+            uint32_t v = 0;
+            if (!psx_ext_bus_read(physical + i, 1, &v)) break;
+            dst[i] = (uint8_t)v;
+        }
+        if (i == size) return;
+    }
+    psx_stop(PSX_STOP_ERROR, address, "BIOS read of %u bytes at %08x, outside RAM", size, address);
 }
 
 void psx_guest_write(uint32_t address, const void *data, uint32_t size) {
