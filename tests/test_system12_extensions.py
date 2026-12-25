@@ -643,6 +643,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "SDL GPU unavailable: %s\n", SDL_GetError());
         return 77;
     }
+    /* Test 1: created with 2 MB VRAM already enabled. */
     psx_gpu_set_vram_2mb(1);
     scene_2mb();
     uint64_t ref_hash = psx_gpu_vram_hash();
@@ -662,8 +663,68 @@ int main(int argc, char **argv) {
     assert(psx_gpu_hw_pack_count(ctx) == 1u);
     assert(psx_gpu_hw_pack_hits(ctx) >= 2u);
     psx_gpu_hw_destroy(ctx);
-    SDL_Quit();
     assert(psx_gpu_vram_hash() == ref_hash);
+
+    /* Test 2: late Frame-0 upgrade (psx_gpu_hw_create while 1 MB, then psx_gpu_load_vram 1 MB
+     * followed by psx_gpu_set_vram_2mb(1) inside psx_game_init(), exact play.c order). */
+    psx_gpu_set_vram_2mb(0);
+    psx_gpu_hw_ctx *ctx_late = psx_gpu_hw_create(NULL, &cfg);
+    if (!ctx_late) { fprintf(stderr, "GPU late creation failed: %s\n", SDL_GetError()); return 1; }
+    psx_gpu_hw_attach(ctx_late);
+    psx_gpu_reset();
+    static uint16_t init_vram[1024 * 512];
+    memset(init_vram, 0, sizeof init_vram);
+    /* Yellow pixel (0x03FF) at display (40, 10) from 1 MB --vram-in before game enables 2 MB. */
+    init_vram[10u * 1024u + 40u] = 0x03FFu;
+    psx_gpu_load_vram(init_vram);
+    /* Now psx_game_init() switches to 2 MB VRAM! */
+    psx_gpu_set_vram_2mb(1);
+    psx_gpu_gp1(0x03000000u);
+    psx_gpu_gp0(0xE3000000u);
+    psx_gpu_gp0(0xE407FFFFu);
+    psx_gpu_gp0(0xE5000000u);
+    uint16_t tex[16];
+    for (int i = 0; i < 16; i++) tex[i] = 0x1111u;
+    upload_rect(0, 768, 2, 8, tex);
+    uint16_t clut1[16] = {0}, clut2[16] = {0};
+    clut1[1] = 0x001Fu;
+    clut2[1] = 0x7C00u;
+    upload_rect(0, 992,  16, 1, clut1);
+    upload_rect(0, 1008, 16, 1, clut2);
+    psx_gpu_gp0(0xE1000C10u);
+    psx_gpu_gp0(0x65000000u); psx_gpu_gp0((8u << 16) | 8u);
+    psx_gpu_gp0(((992u << 6) << 16) | 0u); psx_gpu_gp0((8u << 16) | 8u);
+    psx_gpu_gp0(0x65000000u); psx_gpu_gp0((8u << 16) | 24u);
+    psx_gpu_gp0(((1008u << 6) << 16) | 0u); psx_gpu_gp0((8u << 16) | 8u);
+    psx_gpu_hw_submit_frame(ctx_late);
+    if (capture(ctx_late, "2mb_late_f0.ppm")) return 1;
+    assert(psx_gpu_hw_pack_hits(ctx_late) >= 2u);
+    psx_gpu_hw_destroy(ctx_late);
+
+    /* Test 3: mid-run Frame-1 upgrade (frame 0 rendered in 1 MB mode, frame 1 switches to 2 MB without reset). */
+    psx_gpu_set_vram_2mb(0);
+    psx_gpu_hw_ctx *ctx_mid = psx_gpu_hw_create(NULL, &cfg);
+    if (!ctx_mid) { fprintf(stderr, "GPU mid creation failed: %s\n", SDL_GetError()); return 1; }
+    psx_gpu_hw_attach(ctx_mid);
+    psx_gpu_reset();
+    psx_gpu_gp1(0x03000000u);
+    psx_gpu_gp0(0xE3000000u); psx_gpu_gp0(0xE407FFFFu); psx_gpu_gp0(0xE5000000u);
+    uint16_t cyan = 0x7FE0u;
+    upload_rect(40, 10, 1, 1, &cyan);
+    psx_gpu_hw_submit_frame(ctx_mid);
+    psx_gpu_hw_step(ctx_mid, 0); /* frame 0 replayed while ctx_mid->vram_h == 512 */
+    /* Frame 1: upgrade to 2 MB VRAM without reset, upload & draw upper-VRAM tile! */
+    psx_gpu_set_vram_2mb(1);
+    upload_rect(0, 768, 2, 8, tex);
+    upload_rect(0, 992, 16, 1, clut1);
+    psx_gpu_gp0(0xE1000C10u);
+    psx_gpu_gp0(0x65000000u); psx_gpu_gp0((8u << 16) | 8u);
+    psx_gpu_gp0(((992u << 6) << 16) | 0u); psx_gpu_gp0((8u << 16) | 8u);
+    psx_gpu_hw_submit_frame(ctx_mid);
+    if (capture(ctx_mid, "2mb_mid_f1.ppm")) return 1;
+    psx_gpu_hw_destroy(ctx_mid);
+
+    SDL_Quit();
     return 0;
 }
 """
@@ -800,6 +861,20 @@ class System12Extensions(unittest.TestCase):
             for x, expected in [(10, "ff0000"), (26, "00ff00" if scale == 1 else "0000ff")]:
                 at = 3 * scale * (w * 10 + x)
                 self.assertEqual(rgb[at:at + 3].hex(), expected, f"2MB GPU HW {scale}x at ({x},10)")
+
+        # Verify late Frame-0 upgrade (exact play.c + psx_game_init order): 1 MB --vram-in pixel AND 2nd-MB draws intact!
+        fmt, dims, depth, rgb = (self.work / "2mb_late_f0.ppm").read_bytes().split(b"\n", 3)
+        self.assertEqual((fmt, dims, depth, len(rgb)), (b"P6", b"256 240", b"255", 256 * 240 * 3))
+        for x, expected in [(10, "ff0000"), (26, "00ff00"), (40, "ffff00")]:
+            at = 3 * (256 * 10 + x)
+            self.assertEqual(rgb[at:at + 3].hex(), expected, f"2MB GPU HW late f0 at ({x},10)")
+
+        # Verify mid-run Frame-1 upgrade preserves Frame-0 1st-MB cyan pixel AND renders Frame-1 2nd-MB red tile!
+        fmt, dims, depth, rgb = (self.work / "2mb_mid_f1.ppm").read_bytes().split(b"\n", 3)
+        self.assertEqual((fmt, dims, depth, len(rgb)), (b"P6", b"256 240", b"255", 256 * 240 * 3))
+        for x, expected in [(10, "ff0000"), (40, "00ffff")]:
+            at = 3 * (256 * 10 + x)
+            self.assertEqual(rgb[at:at + 3].hex(), expected, f"2MB GPU HW mid f1 at ({x},10)")
 
     def test_headless_cli_flags_and_defaults(self):
         cli_dir = self.work / "cli"

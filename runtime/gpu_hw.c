@@ -77,6 +77,7 @@ typedef struct hw_frame {
     uint16_t *pixels;
     uint32_t pix_count, pix_cap;
     psx_gpu_hw_display_info disp;
+    uint32_t vram_h;             /* 512 (1 MB) or 1024 (2 MB) active on guest when submitted */
     int had_3d;                  /* 1 if any GTE RTPS/RTPT executed during this frame */
 } hw_frame;
 
@@ -285,7 +286,7 @@ static void rec_reset(void) {
 static void record_pixels(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *vram, int raw_only) {
     psx_gpu_hw_ctx *ctx = active_ctx;
     if (!ctx || !w || !h) return;
-    uint32_t vh = ctx->vram_h;
+    uint32_t vh = psx_gpu_vram_2mb() ? 1024u : (uint32_t)HW_VRAM_H;
     if (w > HW_VRAM_W) w = HW_VRAM_W;
     if (h > vh) h = vh;
     hw_frame *f = &ctx->frames[ctx->rec_idx];
@@ -335,7 +336,7 @@ static void rec_vram_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                           uint8_t r, uint8_t g, uint8_t b, uint16_t hw) {
     psx_gpu_hw_ctx *ctx = active_ctx;
     if (!ctx || !w || !h) return;
-    uint32_t vh = ctx->vram_h;
+    uint32_t vh = psx_gpu_vram_2mb() ? 1024u : (uint32_t)HW_VRAM_H;
     if (w > HW_VRAM_W) w = HW_VRAM_W;
     if (h > vh) h = vh;
     hw_frame *f = &ctx->frames[ctx->rec_idx];
@@ -402,7 +403,7 @@ static void rec_tri(const psx_gpu_hw_vtx v[3], const psx_gpu_hw_draw_state *st) 
         (st->dither   ? FLAG_DITHER   : 0u) |
         (st->mask_set ? FLAG_MASK_SET : 0u) |
         (st->is_rect  ? FLAG_IS_RECT  : 0u) |
-        (ctx->vram_h > 512u ? FLAG_VRAM_2MB : 0u);
+        (psx_gpu_vram_2mb() ? FLAG_VRAM_2MB : 0u);
     uint8_t abr_pipe = (uint8_t)(PIPE_ABR0 + ((st->tpage >> 5u) & 3u));
     if (!st->abe) {
         rec_emit_tri_pass(f, v, st, PIPE_OPAQUE, base_flags);
@@ -1246,6 +1247,7 @@ void psx_gpu_hw_submit_frame(psx_gpu_hw_ctx *ctx) {
         SDL_WaitCondition(ctx->cond, ctx->mu);
     if (!ctx->shutting_down) {
         ctx->frames[ctx->rec_idx].disp = disp;
+        ctx->frames[ctx->rec_idx].vram_h = psx_gpu_vram_2mb() ? 1024u : (uint32_t)HW_VRAM_H;
         ctx->frames[ctx->rec_idx].had_3d = had_3d;
         ctx->rec_idx ^= 1;
         frame_clear(&ctx->frames[ctx->rec_idx]);
@@ -1353,6 +1355,58 @@ static void flush_blits(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, SDL_GPUR
 }
 
 static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const hw_frame *f) {
+    /* Support late 512 -> 1024 upgrade when psx_game_init() enables 2 MB VRAM after psx_gpu_hw_create(). */
+    SDL_GPUTexture *preserve_old_raw = NULL;
+    uint32_t preserve_old_h = 0u;
+    if (f->vram_h > ctx->vram_h) {
+        uint32_t old_h = ctx->vram_h;
+        uint32_t new_h = f->vram_h;
+        SDL_GPUTextureCreateInfo rti;
+        memset(&rti, 0, sizeof rti);
+        rti.type = SDL_GPU_TEXTURETYPE_2D;
+        rti.format = SDL_GPU_TEXTUREFORMAT_R16_UINT;
+        rti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        rti.width = HW_VRAM_W;
+        rti.height = new_h;
+        rti.layer_count_or_depth = 1;
+        rti.num_levels = 1;
+        rti.sample_count = SDL_GPU_SAMPLECOUNT_1;
+        SDL_GPUTexture *new_raw = SDL_CreateGPUTexture(ctx->dev, &rti);
+        if (new_raw) {
+            SDL_GPUTexture *old_raw = ctx->vram_raw;
+            int had_raw = ctx->vram_raw_inited;
+            int has_initial_reset = (f->op_count > 0 && f->ops[0].kind == OP_RESET);
+            ctx->vram_h = new_h;
+            ctx->vram_raw = new_raw;
+            if (!create_vram_color(ctx, ctx->cfg.res_scale)) {
+                /* Roll back raw texture if color target allocation failed. */
+                SDL_ReleaseGPUTexture(ctx->dev, new_raw);
+                ctx->vram_raw = old_raw;
+                ctx->vram_h = old_h;
+            } else {
+                if (ctx->vram_cpu) {
+                    uint16_t *ncpu = calloc((size_t)HW_VRAM_W * new_h, sizeof(uint16_t));
+                    if (ncpu) {
+                        memcpy(ncpu, ctx->vram_cpu, (size_t)HW_VRAM_W * old_h * sizeof(uint16_t));
+                        free(ctx->vram_cpu);
+                        ctx->vram_cpu = ncpu;
+                    }
+                }
+                ctx->vram_gen++;
+                ctx->vram_raw_inited = 0;
+                ctx->vram_color_inited = 0;
+                ctx->need_present = 1;
+                if (had_raw && !has_initial_reset && old_raw) {
+                    preserve_old_raw = old_raw;
+                    preserve_old_h = old_h;
+                    ctx->pending_full_blit = 1;
+                } else if (old_raw) {
+                    SDL_ReleaseGPUTexture(ctx->dev, old_raw);
+                }
+            }
+        }
+    }
+
     if (f->op_count == 0 && ctx->vram_raw_inited && ctx->vram_color_inited && !ctx->pending_full_blit)
         return;
 
@@ -1377,16 +1431,29 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
     uint32_t max_verts = f->vtx_count + extra_verts;
     uint32_t vbuf_bytes = max_verts * (uint32_t)sizeof(hw_vertex);
     if (vbuf_bytes == 0) vbuf_bytes = sizeof(hw_vertex) * 6u;
-    if (!ensure_vbuf(ctx, vbuf_bytes)) return;
-    if (pix_bytes > 0 && !ensure_pix_tbuf(ctx, pix_bytes)) return;
+    if (!ensure_vbuf(ctx, vbuf_bytes)) {
+        if (preserve_old_raw) SDL_ReleaseGPUTexture(ctx->dev, preserve_old_raw);
+        return;
+    }
+    if (pix_bytes > 0 && !ensure_pix_tbuf(ctx, pix_bytes)) {
+        if (preserve_old_raw) SDL_ReleaseGPUTexture(ctx->dev, preserve_old_raw);
+        return;
+    }
 
     /* 2. Pack vertex buffer (recorded primitives + aux blit/fill quads) and pixel transfer buffer. */
     hw_vertex *vmap = SDL_MapGPUTransferBuffer(ctx->dev, ctx->vbuf_tbuf, true);
-    if (!vmap) return;
-    if (f->vtx_count > 0)
-        memcpy(vmap, f->verts, (size_t)f->vtx_count * sizeof(hw_vertex));
-    uint32_t vcur = f->vtx_count;
+    if (!vmap) {
+        if (preserve_old_raw) SDL_ReleaseGPUTexture(ctx->dev, preserve_old_raw);
+        return;
+    }
     uint32_t vram_flag = (ctx->vram_h > 512u) ? FLAG_VRAM_2MB : 0u;
+    if (f->vtx_count > 0) {
+        memcpy(vmap, f->verts, (size_t)f->vtx_count * sizeof(hw_vertex));
+        if (vram_flag) {
+            for (uint32_t i = 0; i < f->vtx_count; i++) vmap[i].flags |= vram_flag;
+        }
+    }
+    uint32_t vcur = f->vtx_count;
 
     uint32_t full_blit_first = 0;
     if (ctx->pending_full_blit) {
@@ -1401,6 +1468,7 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
         pmap = SDL_MapGPUTransferBuffer(ctx->dev, ctx->pix_tbuf, true);
         if (!pmap) {
             SDL_UnmapGPUTransferBuffer(ctx->dev, ctx->vbuf_tbuf);
+            if (preserve_old_raw) SDL_ReleaseGPUTexture(ctx->dev, preserve_old_raw);
             return;
         }
     }
@@ -1536,7 +1604,17 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
         SDL_GPUTextureTransferInfo ti = {ctx->pix_tbuf, zero_vram_off, HW_VRAM_W, ctx->vram_h};
         SDL_GPUTextureRegion tr = {ctx->vram_raw, 0, 0, 0, 0, 0, HW_VRAM_W, ctx->vram_h, 1};
         SDL_UploadToGPUTexture(cp, &ti, &tr, false);
+        if (preserve_old_raw) {
+            SDL_GPUTextureLocation src_loc = {preserve_old_raw, 0, 0, 0, 0, 0};
+            SDL_GPUTextureLocation dst_loc = {ctx->vram_raw, 0, 0, 0, 0, 0};
+            SDL_CopyGPUTextureToTexture(cp, &src_loc, &dst_loc, HW_VRAM_W, preserve_old_h, 1, false);
+            SDL_ReleaseGPUTexture(ctx->dev, preserve_old_raw);
+            preserve_old_raw = NULL;
+        }
         ctx->vram_raw_inited = 1;
+    } else if (preserve_old_raw) {
+        SDL_ReleaseGPUTexture(ctx->dev, preserve_old_raw);
+        preserve_old_raw = NULL;
     }
 
     /* 4. Replay ops in strict order, coalescing contiguous copy passes and render passes. */
