@@ -129,8 +129,11 @@ uint32_t psx_gpu_hres_dots(void);
 uint32_t psx_gpu_display_control(unsigned op);         /* GP1(05h), (06h) or (07h) as last written: start, x and y range */
 void psx_gpu_report(FILE *out);
 void psx_gpu_write_frame(FILE *out);                   /* the display area, as a binary PPM */
-void psx_gpu_load_vram(const uint16_t *src);           /* load raw 1 MB (1024x512x16-bit) VRAM snapshot */
-void psx_gpu_save_vram(uint16_t *dst);                 /* save raw 1 MB (1024x512x16-bit) VRAM snapshot */
+void psx_gpu_set_vram_2mb(int enabled);                /* CXD8654Q 1024x1024 2 MB VRAM (default 0 = 1 MB) */
+int psx_gpu_vram_2mb(void);
+size_t psx_gpu_vram_bytes(void);                       /* 1 MB default, 2 MB when vram_2mb is active */
+void psx_gpu_load_vram(const uint16_t *src);           /* load raw 1 MB (or 2 MB) VRAM snapshot */
+void psx_gpu_save_vram(uint16_t *dst);                 /* save raw 1 MB (or 2 MB) VRAM snapshot */
 uint64_t psx_gpu_vram_hash(void);                      /* deterministic 64-bit FNV-1a hash of VRAM + GPU state */
 void psx_gpu_read_display(uint32_t *rgba, uint32_t *width, uint32_t *height);
     /* the display area as 0xFFBBGGRR pixels, row by row; rgba must hold 1024*512 pixels */
@@ -190,9 +193,12 @@ uint32_t psx_cdrom_dma_read(uint8_t *out, uint32_t bytes);   /* DMA3: the data F
 void psx_cdrom_report(FILE *out);
 
 /* Host-side raw disc access for direct-disc libcd (no CD-ROM hardware registers or DMA3). */
+typedef int (*psx_disc_sector_hook)(uint32_t lba, uint8_t out[2352]);
+void psx_disc_set_sector_hook(psx_disc_sector_hook hook);
 int psx_disc_read_sector(uint32_t lba, uint8_t out[2352]);
 uint32_t psx_disc_sector_count(void);
 void psx_disc_decode_xa_sector(const uint8_t raw[2352]);
+void psx_disc_note_xa_sector(void);
 void psx_disc_reset_xa(void);
 
 /* Native direct-disc libcd lifecycle hooks (libcd_direct.c). */
@@ -212,6 +218,7 @@ void psx_spu_direct_write_reg(uint32_t offset, uint16_t value);                 
 void psx_spu_direct_write_ram(uint32_t addr, const uint8_t *src, uint32_t bytes);/* direct SPU RAM write (no DMA4) */
 void psx_spu_direct_read_ram(uint32_t addr, uint8_t *dst, uint32_t bytes);       /* direct SPU RAM read (no DMA4) */
 void psx_spu_direct_clear_ram(uint32_t addr, uint32_t bytes);                    /* direct SPU RAM zero fill */
+void psx_spu_note_write_done(uint32_t addr, uint32_t bytes);                     /* notify audio-pack of SpuWrite */
 void psx_libspu_reset(void);
 void psx_spu_report(FILE *out);
 extern void (*psx_spu_sink)(const int16_t *stereo, unsigned pairs);             /* 44.1 kHz output, if set */

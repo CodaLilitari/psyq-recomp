@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include "agent.h"
+#include "audio_pack.h"
 #include "devices.h"
 #include "gpu_hw.h"
 #include "net.h"
@@ -285,14 +286,14 @@ static int run_guest(void) {
     uint32_t s_addr = h[8], s_size = h[9];
 
     psx_memory_reset();
-    uint32_t text = t_addr & (PSX_RAM_SIZE - 1);
-    if (text + t_size > PSX_RAM_SIZE || fread(psx_ram + text, 1, t_size, f) != t_size) {
+    uint32_t text = t_addr & psx_ram_mask;
+    if (text + t_size > psx_ram_size() || fread(psx_ram + text, 1, t_size, f) != t_size) {
         fprintf(stderr, "%s: text does not fit or is short\n", arg_exe);
         fclose(f);
         return PSX_RUN_ERROR;
     }
     fclose(f);
-    if (b_addr && b_size) memset(psx_ram + (b_addr & (PSX_RAM_SIZE - 1)), 0, b_size);
+    if (b_addr && b_size) memset(psx_ram + (b_addr & psx_ram_mask), 0, b_size);
     int online_modes = (arg_net_host != NULL) + (arg_net_join != NULL) + (arg_net_relay != NULL);
     if (online_modes || p2_connect) psx_pad_connected[1] = 1;
     psx_devices_reset();
@@ -531,16 +532,27 @@ static void update_gpu_title(SDL_Window *window) {
         SDL_UnlockMutex(lock);
     }
     char title[384];
+    const char *audio_badge = "";
+    if (psx_audio_pack_loaded()) {
+        if (psx_audio_pack_xa_count() > 0u)
+            audio_badge = psx_audio_pack_bgm_enabled() ? " BGM:pack" : " BGM:PSX";
+        else
+            audio_badge = " SFX:pack";
+    }
     if (gpu_hw) {
         static const char *const aspects[] = {"4:3", "16:9-wide", "16:9", "native"};
-        snprintf(title, sizeof title, "%s [%s %dx %s %s %s%s%s]%s%s", arg_title,
+        snprintf(title, sizeof title, "%s [%s %dx %s %s %s%s%s%s]%s%s", arg_title,
                  psx_gpu_hw_driver_name(gpu_hw),
                  psx_gpu_hw_res_scale(gpu_hw),
                  aspects[psx_gpu_hw_aspect_mode(gpu_hw) & 3],
                  psx_gpu_hw_filter(gpu_hw) ? "linear" : "nearest",
                  psx_gpu_hw_dither(gpu_hw) ? "15-bit" : "24-bit",
                  psx_gpu_hw_texture_pack_enabled(gpu_hw) ? " HD-tex" : "",
+                 audio_badge,
                  psx_mouse_is_enabled() ? (mouse_captured ? " mouse:locked" : " mouse:free") : "",
+                 net_badge[0] ? " — " : "", net_badge);
+    } else if (audio_badge[0]) {
+        snprintf(title, sizeof title, "%s [%s]%s%s", arg_title, audio_badge + 1,
                  net_badge[0] ? " — " : "", net_badge);
     } else {
         snprintf(title, sizeof title, "%s%s%s", arg_title, net_badge[0] ? " — " : "", net_badge);
@@ -569,6 +581,7 @@ static int usage(void) {
                     "[--renderer auto|gpu|cpu] [--res-scale N] [--aspect 4:3|16:9-wide|16:9|native] "
                     "[--widescreen] [--texture-filter nearest|linear] [--dither|--true-color] "
                     "[--gpu-driver NAME] [--dump-textures DIR] [--texture-pack DIR] "
+                    "[--vram-2mb] [--ram-4mb] [--audio-pack DIR] [--dump-audio DIR] "
                     "[--mouse] [--mouse-sens FLOAT] [--mouse-invert-y] [--kb-layout classic|wasd]\n"
                     "       play GAME.EXE (--agent | --agent-stdio) [--disc FILE] [--stack ADDR] [--disable-device NAMES] "
                     "[--vram-in FILE] [--option NAME=VALUE]\n");
@@ -611,7 +624,13 @@ int main(int argc, char **argv) {
     }
     const char *report = NULL, *frame = NULL, *gpu_driver = NULL;
     const char *dump_tex_dir = NULL, *tex_pack_dir = NULL;
+    const char *audio_pack_dir = NULL, *dump_audio_dir = NULL;
     int scale = -1, options = 0;     /* -1 = as large as suits the screen */
+    /* Apply machine capacity switches first so --poke and --vram-in work regardless of flag order. */
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--vram-2mb")) psx_gpu_set_vram_2mb(1);
+        else if (!strcmp(argv[i], "--ram-4mb")) psx_memory_set_ram_4mb(1);
+    }
     int req_renderer = 0;            /* 0 = auto, 1 = gpu, 2 = cpu */
     int res_scale = 0;               /* 0 = default (4 in gpu mode, 1 in cpu mode) */
     int filter_linear = 0;
@@ -708,6 +727,10 @@ int main(int argc, char **argv) {
             tex_pack_dir = argv[++i];
             if (req_renderer == 0) req_renderer = 1;
         }
+        else if (!strcmp(argv[i], "--vram-2mb")) psx_gpu_set_vram_2mb(1);
+        else if (!strcmp(argv[i], "--ram-4mb")) psx_memory_set_ram_4mb(1);
+        else if (!strcmp(argv[i], "--audio-pack") && i + 1 < argc) audio_pack_dir = argv[++i];
+        else if (!strcmp(argv[i], "--dump-audio") && i + 1 < argc) dump_audio_dir = argv[++i];
         else if (!strcmp(argv[i], "--mouse")) use_mouse = 1;
         else if (!strcmp(argv[i], "--mouse-sens") && i + 1 < argc) {
             mouse_sens = strtof(argv[++i], NULL);
@@ -750,6 +773,11 @@ int main(int argc, char **argv) {
         return PSX_RUN_USAGE;
     }
     if (arg_mscript && load_mouse_script(arg_mscript)) return PSX_RUN_ERROR;
+    if (dump_audio_dir) psx_audio_pack_set_dump_dir(dump_audio_dir);
+    if (audio_pack_dir && psx_audio_pack_load(audio_pack_dir) != 0) {
+        fprintf(stderr, "%s: cannot open audio pack directory\n", audio_pack_dir);
+        return PSX_RUN_ERROR;
+    }
     kb_wasd = (kb_layout_opt >= 0) ? kb_layout_opt : use_mouse;
     if (use_mouse) psx_mouse_set_config(1, mouse_sens, mouse_inv_y);
     if (aspect == PSX_ASPECT_16_9_WIDE) psx_gte_set_widescreen(3, 4);
@@ -887,6 +915,11 @@ int main(int argc, char **argv) {
             } else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F6) {
                 psx_gpu_hw_set_texture_pack_enabled(gpu_hw, !psx_gpu_hw_texture_pack_enabled(gpu_hw));
                 update_gpu_title(window);
+            } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F7) {
+                if (!event.key.repeat && psx_audio_pack_loaded() && psx_audio_pack_xa_count() > 0u) {
+                    psx_audio_pack_set_bgm_enabled(!psx_audio_pack_bgm_enabled());
+                    update_gpu_title(window);
+                }
             } else if (use_mouse && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !mouse_captured && !is_dummy_video) {
                 capture_mouse(window, 1);
             } else if (use_mouse && mouse_captured && event.type == SDL_EVENT_MOUSE_MOTION) {
@@ -1014,6 +1047,7 @@ int main(int argc, char **argv) {
         psx_cdrom_report(out);
         psx_mdec_report(out);
         psx_spu_report(out);
+        psx_audio_pack_report(out);
         psx_card_report(out);
         psx_sio0_report(out);
         psx_libpad_report(out);
@@ -1032,6 +1066,7 @@ cleanup:
         psx_gpu_hw_destroy(gpu_hw);
         gpu_hw = NULL;
     }
+    psx_audio_pack_unload();
     if (psx_trace && finish_output(psx_trace, arg_trace)) result = PSX_RUN_ERROR;
     return result;
 }

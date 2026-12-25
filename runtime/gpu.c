@@ -22,19 +22,27 @@ static uint32_t read_latch;       /* GPUREAD outside a VRAM transfer */
 static uint32_t display[8];       /* GP1(05h..07h) and the rest, as written */
 static uint32_t draw_env[8];      /* GP0(E1h..E6h) as written, for GP1(10h) */
 
-/* VRAM: 1024x512 halfwords (1 MB). Coordinates wrap at both edges, with no carry from X to Y. */
-enum { VRAM_W = 1024, VRAM_H = 512 };
-static uint16_t vram[VRAM_W * VRAM_H];
+/* VRAM: 1024x512 halfwords (1 MB default), expandable to 1024x1024 (2 MB, Namco System 12 CXD8654Q)
+ * via psx_gpu_set_vram_2mb(1). Coordinates wrap at both edges, with no carry from X to Y. */
+enum { VRAM_W = 1024, VRAM_H_MAX = 1024 };
+static uint16_t vram[VRAM_W * VRAM_H_MAX];
+static int vram_2mb_enabled;
 
-static uint16_t *vram_at(uint32_t x, uint32_t y) { return &vram[(y & (VRAM_H - 1)) * VRAM_W + (x & (VRAM_W - 1))]; }
+static uint32_t vram_h(void) { return vram_2mb_enabled ? 1024u : 512u; }
+static uint32_t vram_h_mask(void) { return vram_2mb_enabled ? 1023u : 511u; }
+static uint16_t *vram_at(uint32_t x, uint32_t y) { return &vram[(y & vram_h_mask()) * VRAM_W + (x & (VRAM_W - 1))]; }
+
+void psx_gpu_set_vram_2mb(int enabled) { vram_2mb_enabled = enabled ? 1 : 0; }
+int psx_gpu_vram_2mb(void) { return vram_2mb_enabled; }
+size_t psx_gpu_vram_bytes(void) { return (size_t)VRAM_W * vram_h() * sizeof(uint16_t); }
 
 const psx_gpu_hw_sink *psx_gpu_hw;
 
 /* The guest always draws into native VRAM. The renderer also draws HD primitives, so
  * only refresh its raw sampler when a later draw needs these words or a frame ends.
  * Coalesce adjacent dirty tiles (32 words x 16 lines) into a single upload. */
-enum { TILE_W = 32, TILE_H = 16, TILE_ROWS = VRAM_H / TILE_H };
-static uint32_t dirty[TILE_ROWS];
+enum { TILE_W = 32, TILE_H = 16, TILE_ROWS_MAX = VRAM_H_MAX / TILE_H };
+static uint32_t dirty[TILE_ROWS_MAX];
 
 static void flush_tiles(unsigned row, unsigned end, uint32_t columns) {
     for (; row < end; row++) {
@@ -55,7 +63,7 @@ static void flush_tiles(unsigned row, unsigned end, uint32_t columns) {
 }
 
 void psx_gpu_flush_draws(void) {
-    if (psx_gpu_hw && psx_gpu_hw->on_raw_upload) flush_tiles(0, TILE_ROWS, UINT32_MAX);
+    if (psx_gpu_hw && psx_gpu_hw->on_raw_upload) flush_tiles(0, vram_h() / TILE_H, UINT32_MAX);
 }
 
 /* A texture page or CLUT is at most 256 words and can wrap at the right edge. */
@@ -68,11 +76,12 @@ static uint32_t tile_columns(unsigned x, unsigned w) {
 static void flush_texture(uint32_t page, uint32_t clut) {
     if (!psx_gpu_hw->on_raw_upload) return;
     unsigned depth = (page >> 7) & 3;
-    unsigned row = ((page >> 4) & 1) * (256 / TILE_H);
+    unsigned base_y = ((page >> 4) & 1) * 256u + (vram_2mb_enabled ? ((page >> 11) & 1) * 512u : 0u);
+    unsigned row = base_y / TILE_H;
     unsigned w = depth == 0 ? 64 : depth == 1 ? 128 : 256;
     flush_tiles(row, row + 256 / TILE_H, tile_columns((page & 15) * 64, w));
     if (depth < 2) {
-        row = ((clut >> 6) & 511) / TILE_H;
+        row = ((clut >> 6) & vram_h_mask()) / TILE_H;
         flush_tiles(row, row + 1, tile_columns((clut & 63) * 16, depth ? 256 : 16));
     }
 }
@@ -86,10 +95,11 @@ typedef struct xfer {
 static xfer xfer_in, xfer_out;
 
 static void xfer_begin(xfer *t, uint32_t coord, uint32_t size) {
+    uint32_t ym = vram_h_mask();
     t->x = t->x0 = coord & 0x3FF;
-    t->y = t->y0 = (coord >> 16) & 0x1FF;
+    t->y = t->y0 = (coord >> 16) & ym;
     t->w = (((size & 0xFFFF) - 1) & 0x3FF) + 1;
-    t->h = ((((size >> 16) & 0xFFFF) - 1) & 0x1FF) + 1;
+    t->h = ((((size >> 16) & 0xFFFF) - 1) & ym) + 1;
     t->left = (uint64_t)t->w * t->h;
 }
 
@@ -224,8 +234,9 @@ static void fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb) {
 
 /* The quick fill (GP0(02h)): its own masking (X in steps of 16, sizes rounded up). */
 static void fill_rect(void) {
-    fill(command[1] & 0x3F0, (command[1] >> 16) & 0x1FF, ((command[2] & 0x3FF) + 0xF) & ~0xFu,
-         (command[2] >> 16) & 0x1FF, command[0] & 0xFFFFFFu);
+    uint32_t ym = vram_h_mask();
+    fill(command[1] & 0x3F0, (command[1] >> 16) & ym, ((command[2] & 0x3FF) + 0xF) & ~0xFu,
+         (command[2] >> 16) & ym, command[0] & 0xFFFFFFu);
 }
 
 void psx_gpu_direct_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb) {
@@ -236,10 +247,11 @@ void psx_gpu_direct_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_
 
 /* VRAM to VRAM, halfword by halfword in order, under the mask rules. */
 static void copy_vram(void) {
-    uint32_t sx = command[1] & 0x3FF, sy = (command[1] >> 16) & 0x1FF;
-    uint32_t dx = command[2] & 0x3FF, dy = (command[2] >> 16) & 0x1FF;
+    uint32_t ym = vram_h_mask();
+    uint32_t sx = command[1] & 0x3FF, sy = (command[1] >> 16) & ym;
+    uint32_t dx = command[2] & 0x3FF, dy = (command[2] >> 16) & ym;
     uint32_t w = (((command[3] & 0xFFFF) - 1) & 0x3FF) + 1;
-    uint32_t h = ((((command[3] >> 16) & 0xFFFF) - 1) & 0x1FF) + 1;
+    uint32_t h = ((((command[3] >> 16) & 0xFFFF) - 1) & ym) + 1;
     for (uint32_t row = 0; row < h; row++)
         for (uint32_t col = 0; col < w; col++)
             put_halfword(dx + col, dy + row, *vram_at(sx + col, sy + row));
@@ -258,22 +270,22 @@ static int expand5(uint32_t c) { return (int)((c << 3) | (c >> 2)); }
 static col col24(uint32_t word) { col c = {(int)(word & 0xFF), (int)(word >> 8 & 0xFF), (int)(word >> 16 & 0xFF)}; return c; }
 
 static int draw_x1(void) { return (int)(draw_env[3] & 0x3FF); }
-static int draw_y1(void) { return (int)((draw_env[3] >> 10) & 0x1FF); }
+static int draw_y1(void) { return (int)((draw_env[3] >> 10) & vram_h_mask()); }
 static int draw_x2(void) { return (int)(draw_env[4] & 0x3FF); }
-static int draw_y2(void) { return (int)((draw_env[4] >> 10) & 0x1FF); }
+static int draw_y2(void) { return (int)((draw_env[4] >> 10) & vram_h_mask()); }
 static int draw_off_x(void) { return s11(draw_env[5]); }
 static int draw_off_y(void) { return s11(draw_env[5] >> 11); }
 
 static void display_rect(uint32_t *dx, uint32_t *dy, uint32_t *w, uint32_t *h) {
     uint32_t start = display[5] & 0xFFFFFFu;
     *dx = start & 0x3FF;
-    *dy = (start >> 10) & 0x1FF;
+    *dy = (start >> 10) & vram_h_mask();
     *w = psx_gpu_hres_dots();
     uint32_t range = display[7] & 0xFFFFFFu;
     *h = range ? ((range >> 10) & 0x3FF) - (range & 0x3FF) : 0;
     int interlace480 = ((stat_bits >> 19) & 1) && ((stat_bits >> 22) & 1);
     if (interlace480 && *h && *h <= 256) *h *= 2;
-    if (!*h || *h > VRAM_H) *h = interlace480 ? 480 : 240;
+    if (!*h || *h > 512u) *h = interlace480 ? 480 : 240;
 }
 
 static const int8_t dither_table[4][4] = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}};
@@ -285,7 +297,7 @@ static void plot(int x, int y, col f, int semi, int abr, int dither, int tex_bit
     if (!((draw_env[1] >> 10) & 1) && !interlace480) { /* drawing to display area prohibited (240p) */
         uint32_t dx, dy, dw, dh;
         display_rect(&dx, &dy, &dw, &dh);
-        if (((uint32_t)(x - (int)dx) & (VRAM_W - 1)) < dw && ((uint32_t)(y - (int)dy) & (VRAM_H - 1)) < dh) return;
+        if (((uint32_t)(x - (int)dx) & (VRAM_W - 1)) < dw && ((uint32_t)(y - (int)dy) & vram_h_mask()) < dh) return;
     }
     uint16_t *at = vram_at((uint32_t)x, (uint32_t)y);
     if (mask_check() && (*at & 0x8000)) return;
@@ -304,7 +316,7 @@ static void plot(int x, int y, col f, int semi, int abr, int dither, int tex_bit
     *at = pixel;
     if (psx_gpu_hw) {
         if (mask_check() && psx_gpu_hw->on_vram_upload) masked_pixel(x, y);
-        else if (psx_gpu_hw->on_raw_upload) dirty[y / TILE_H] |= 1u << (x / TILE_W);
+        else if (psx_gpu_hw->on_raw_upload) dirty[((uint32_t)y & vram_h_mask()) / TILE_H] |= 1u << (((uint32_t)x & (VRAM_W - 1)) / TILE_W);
     }
 }
 
@@ -315,7 +327,7 @@ static int fetch_texel(int u, int v, uint32_t tpage, uint32_t clut, uint16_t *ou
     uint32_t uu = ((uint32_t)u & ~(mx * 8)) | ((ox & mx) * 8);
     uint32_t vv = ((uint32_t)v & ~(my * 8)) | ((oy & my) * 8);
     uu &= 0xFF; vv &= 0xFF;
-    uint32_t base_x = (tpage & 0xF) * 64, base_y = ((tpage >> 4) & 1) * 256 + ((tpage >> 11) & 1) * 512;
+    uint32_t base_x = (tpage & 0xF) * 64, base_y = ((tpage >> 4) & 1) * 256 + (vram_2mb_enabled ? ((tpage >> 11) & 1) * 512 : 0);
     unsigned depth = (tpage >> 7) & 3;
     uint16_t colour;
     if (depth >= 2) {
@@ -329,7 +341,7 @@ static int fetch_texel(int u, int v, uint32_t tpage, uint32_t clut, uint16_t *ou
             uint16_t hw = *vram_at(base_x + uu / 4, base_y + vv);
             index = (hw >> ((uu & 3) * 4)) & 0xF;
         }
-        colour = *vram_at(((clut & 0x3F) * 16) + index, (clut >> 6) & 0x1FF);
+        colour = *vram_at(((clut & 0x3F) * 16) + index, (clut >> 6) & vram_h_mask());
     }
     *out = colour;
     return colour != 0;
@@ -780,28 +792,30 @@ void psx_gpu_direct_otag(uint32_t addr) {
 void psx_gpu_finish_list(void) {
     if (!list_waits) return;
     list_waits = 0;
-    uint32_t node = waiting_list & 0x1FFFFCu;
+    uint32_t rmask4 = psx_ram_mask & ~3u;
+    uint32_t node = waiting_list & rmask4;
     for (unsigned guard = 0; guard < (1u << 20); guard++) {
         uint32_t header = 0;
         memcpy(&header, psx_ram + node, 4);
         uint32_t count = header >> 24;
         for (uint32_t i = 1; i <= count; i++) {
             uint32_t word = 0;
-            memcpy(&word, psx_ram + ((node + 4u * i) & 0x1FFFFCu), 4);
+            memcpy(&word, psx_ram + ((node + 4u * i) & rmask4), 4);
             psx_gpu_gp0(word);
         }
         if (header & 0x800000u) break;
-        node = header & 0x1FFFFCu;
+        node = header & rmask4;
     }
 }
 
 void psx_gpu_direct_otc_clear(uint32_t addr, uint32_t count) {
     psx_gpu_finish_list();
     if (count == 0) return;
-    uint32_t base = addr & 0x1FFFFCu;
+    uint32_t rmask4 = psx_ram_mask & ~3u;
+    uint32_t base = addr & rmask4;
     for (uint32_t i = 0; i < count; i++) {
-        uint32_t v = (i == 0) ? 0x00FFFFFFu : ((base + (i - 1u) * 4u) & 0x1FFFFFu);
-        memcpy(psx_ram + ((base + i * 4u) & 0x1FFFFCu), &v, 4);
+        uint32_t v = (i == 0) ? 0x00FFFFFFu : ((base + (i - 1u) * 4u) & psx_ram_mask);
+        memcpy(psx_ram + ((base + i * 4u) & rmask4), &v, 4);
     }
 }
 
@@ -821,9 +835,10 @@ void psx_gpu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size) {
  * byte stream. */
 static void display_pixel(uint32_t dx, uint32_t dy, uint32_t x, uint32_t y, uint8_t rgb[3]) {
     if ((stat_bits >> 21) & 1) {                              /* 24-bit: VRAM as a byte stream */
-        size_t byte_at = ((size_t)((dy + y) & (VRAM_H - 1)) * VRAM_W + dx) * 2 + (size_t)x * 3;
+        size_t total = psx_gpu_vram_bytes();
+        size_t byte_at = ((size_t)((dy + y) & vram_h_mask()) * VRAM_W + dx) * 2 + (size_t)x * 3;
         for (int i = 0; i < 3; i++) {
-            size_t at = (byte_at + i) % (sizeof vram);
+            size_t at = (byte_at + i) % total;
             rgb[i] = (uint8_t)(vram[at / 2] >> (8 * (at & 1)));
         }
     } else {
@@ -859,18 +874,19 @@ void psx_gpu_read_display(uint32_t *rgba, uint32_t *width, uint32_t *height) {
 }
 
 void psx_gpu_load_vram(const uint16_t *src) {
-    memcpy(vram, src, sizeof vram);
-    if (psx_gpu_hw && psx_gpu_hw->on_vram_upload) psx_gpu_hw->on_vram_upload(0, 0, VRAM_W, VRAM_H, vram);
+    memcpy(vram, src, psx_gpu_vram_bytes());
+    if (psx_gpu_hw && psx_gpu_hw->on_vram_upload) psx_gpu_hw->on_vram_upload(0, 0, VRAM_W, vram_h(), vram);
 }
 
 void psx_gpu_save_vram(uint16_t *dst) {
-    memcpy(dst, vram, sizeof vram);
+    memcpy(dst, vram, psx_gpu_vram_bytes());
 }
 
 uint64_t psx_gpu_vram_hash(void) {
     uint64_t h = 14695981039346656037ull;
     const uint8_t *raw = (const uint8_t *)(const void *)vram;
-    for (size_t i = 0; i < sizeof vram; i += 8) {
+    size_t nbytes = psx_gpu_vram_bytes();
+    for (size_t i = 0; i < nbytes; i += 8) {
         uint64_t w;
         memcpy(&w, raw + i, 8);
         h ^= w;

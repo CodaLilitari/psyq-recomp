@@ -56,6 +56,7 @@ static unsigned queued;
 static uint64_t next_sector_at = UINT64_MAX;
 static uint64_t commands_seen[32], sectors_read, xa_played, cdda_played;
 static uint64_t direct_sectors_read, direct_xa_played, direct_cdda_played;
+static psx_disc_sector_hook sector_hook;
 static int32_t xa_old[2], xa_older[2];   /* the XA predictor, per channel; mono uses channel 0 */
 
 static const char *const command_names[0x20] = {
@@ -335,8 +336,16 @@ static void error(uint64_t now, uint8_t code) {
     push(now + 25000, 5, ACT_NONE, bytes, 2);
 }
 
+void psx_disc_set_sector_hook(psx_disc_sector_hook hook) {
+    sector_hook = hook;
+}
+
 static void read_sector(uint32_t lba) {
     memset(sector, 0, sizeof sector);
+    if (sector_hook && sector_hook(lba, sector)) {
+        have_sector = 1;
+        return;
+    }
     if (!disc) {
         if (!warned_no_disc) psx_trace_event(0, "CD-ROM: no disc image given (--disc); sectors read as zeros");
         warned_no_disc = 1;
@@ -352,6 +361,7 @@ int psx_disc_read_sector(uint32_t lba, uint8_t out[2352]) {
     memset(out, 0, 2352);
     direct_sectors_read++;
     psx_note_progress();
+    if (sector_hook && sector_hook(lba, out)) return 1;
     if (!disc) {
         if (!warned_no_disc) psx_trace_event(0, "CD-ROM: no disc image given (--disc); sectors read as zeros");
         warned_no_disc = 1;
@@ -364,6 +374,10 @@ int psx_disc_read_sector(uint32_t lba, uint8_t out[2352]) {
         return 0;
     }
     return 1;
+}
+
+void psx_disc_note_xa_sector(void) {
+    direct_xa_played++;
 }
 
 uint32_t psx_disc_sector_count(void) { return disc_sectors; }

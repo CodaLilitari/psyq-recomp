@@ -33,11 +33,12 @@ static void update_dicr_irq(void) {
 
 static uint32_t ram_word(uint32_t address) {
     uint32_t v;
-    memcpy(&v, psx_ram + (address & 0x1FFFFC), 4);
+    memcpy(&v, psx_ram + (address & (psx_ram_mask & ~3u)), 4);
     return v;
 }
 
 static void transfer(psx_cpu *c, int n) {
+    uint32_t rmask4 = psx_ram_mask & ~3u;
     uint32_t control = chcr[n], address = madr[n] & 0xFFFFFCu;
     unsigned sync = (control >> 9) & 3;
     int from_ram = control & 1, step = (control & 2) ? -4 : 4;
@@ -48,8 +49,8 @@ static void transfer(psx_cpu *c, int n) {
 
     if (n == 6) {                                        /* OTC: an empty ordering table, back to front */
         for (uint32_t i = 0; i < words; i++, address -= 4) {
-            uint32_t v = i + 1 == words ? 0x00FFFFFFu : ((address - 4) & 0x1FFFFFu);
-            memcpy(psx_ram + (address & 0x1FFFFC), &v, 4);
+            uint32_t v = i + 1 == words ? 0x00FFFFFFu : ((address - 4) & psx_ram_mask);
+            memcpy(psx_ram + (address & rmask4), &v, 4);
         }
         moved = words;
     } else if (n == 2 && sync == 2 && from_ram) {       /* GPU linked list */
@@ -59,20 +60,20 @@ static void transfer(psx_cpu *c, int n) {
             for (uint32_t i = 1; i <= header >> 24; i++) psx_gpu_gp0(ram_word(node + 4 * i));
             moved += (header >> 24) + 1;
             if (header & 0x800000u) break;
-            node = header & 0x1FFFFCu;
+            node = header & rmask4;
         }
         madr[n] = 0x00FFFFFFu;
     } else if (n == 2) {
         for (uint32_t i = 0; i < words; i++, address += (uint32_t)step) {
             if (from_ram) psx_gpu_gp0(ram_word(address));
-            else { uint32_t v = psx_gpu_read(c, 0x1F801810u, 4); memcpy(psx_ram + (address & 0x1FFFFC), &v, 4); }
+            else { uint32_t v = psx_gpu_read(c, 0x1F801810u, 4); memcpy(psx_ram + (address & rmask4), &v, 4); }
         }
         moved = words;
     } else if (n == 3 && !from_ram) {
         for (uint32_t i = 0; i < words; i++, address += 4) {
             uint8_t bytes[4] = {0};
             psx_cdrom_dma_read(bytes, 4);
-            memcpy(psx_ram + (address & 0x1FFFFC), bytes, 4);
+            memcpy(psx_ram + (address & rmask4), bytes, 4);
         }
         moved = words;
     } else if (n == 0 && from_ram) {                    /* MDEC in */
@@ -81,13 +82,13 @@ static void transfer(psx_cpu *c, int n) {
     } else if (n == 1 && !from_ram) {                   /* MDEC out */
         for (uint32_t i = 0; i < words; i++, address += (uint32_t)step) {
             uint32_t v = psx_mdec_word_out();
-            memcpy(psx_ram + (address & 0x1FFFFC), &v, 4);
+            memcpy(psx_ram + (address & rmask4), &v, 4);
         }
         moved = words;
     } else if (n == 4) {
         for (uint32_t i = 0; i < words; i++, address += 4) {
-            if (from_ram) psx_spu_dma_write(psx_ram + (address & 0x1FFFFC), 4);
-            else psx_spu_dma_read(psx_ram + (address & 0x1FFFFC), 4);
+            if (from_ram) psx_spu_dma_write(psx_ram + (address & rmask4), 4);
+            else psx_spu_dma_read(psx_ram + (address & rmask4), 4);
         }
         moved = words;
     } else {

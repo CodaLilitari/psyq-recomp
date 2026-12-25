@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "agent.h"
+#include "audio_pack.h"
 #include "devices.h"
 #include "net.h"
 #include "runner.h"
@@ -105,7 +106,7 @@ static void on_frame(uint64_t frame) {
         fprintf(watch_file, "%llu", (unsigned long long)frame);
         for (unsigned i = 0; i < watch_count; i++) {
             uint32_t word;
-            memcpy(&word, psx_ram + ((watch_addr[i] & 0x1FFFFFFFu) & (PSX_RAM_SIZE - 1)), 4);
+            memcpy(&word, psx_ram + ((watch_addr[i] & 0x1FFFFFFFu) & psx_ram_mask), 4);
             fprintf(watch_file, " %08x", word);
         }
         fputc('\n', watch_file);
@@ -136,7 +137,8 @@ static int usage(void) {
                     "[--poke FRAME:ADDRESS=VALUE] [--option NAME=VALUE] [--p2] "
                     "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm] [--sound FILE.wav] "
                     "[--ram FILE.bin] [--watch FILE:ADDR[,ADDR...]] [--card FILE.mcd] [--card2 FILE.mcd] "
-                    "[--disable-device NAMES] [--instant-cd] [--host [ADDR:]PORT] [--join HOST[:PORT]] "
+                    "[--disable-device NAMES] [--instant-cd] [--vram-2mb] [--ram-4mb] "
+                    "[--audio-pack DIR] [--dump-audio DIR] [--host [ADDR:]PORT] [--join HOST[:PORT]] "
                     "[--relay HOST[:PORT] --room CODE [--relay-host]] [--input-delay N] [--net-log FILE] "
                     "[--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n"
                     "       headless GAME.EXE --agent-stdio [--disc FILE] [--stack ADDR] [--disable-device NAMES] "
@@ -165,6 +167,7 @@ static int parse_host_arg(const char *spec, char *addr_out, size_t addr_cap, uns
 static int run(int argc, char **argv, int agent) {
     const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL, *input2 = NULL;
     const char *frame = NULL, *sound = NULL, *ram_dump = NULL, *watch = NULL, *vram_in = NULL, *vram_out = NULL;
+    const char *audio_pack = NULL, *dump_audio = NULL;
     const char *cards[2] = {NULL, NULL};
     const char *net_host_arg = NULL, *net_join_arg = NULL, *net_relay_arg = NULL, *net_log_path = NULL;
     uint32_t net_room = 1999;
@@ -180,6 +183,11 @@ static int run(int argc, char **argv, int agent) {
         vram_in = start.vram_in;
         stack = start.stack;
         argc = 0;
+    }
+    /* Apply machine capacity switches first so --poke and --vram-in work regardless of flag order. */
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--vram-2mb")) psx_gpu_set_vram_2mb(1);
+        else if (!strcmp(argv[i], "--ram-4mb")) psx_memory_set_ram_4mb(1);
     }
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace = argv[++i];
@@ -218,6 +226,10 @@ static int run(int argc, char **argv, int agent) {
             psx_device_disable(mask);
         }
         else if (!strcmp(argv[i], "--instant-cd")) psx_libcd_direct_set_instant(1);
+        else if (!strcmp(argv[i], "--vram-2mb")) psx_gpu_set_vram_2mb(1);
+        else if (!strcmp(argv[i], "--ram-4mb")) psx_memory_set_ram_4mb(1);
+        else if (!strcmp(argv[i], "--audio-pack") && i + 1 < argc) audio_pack = argv[++i];
+        else if (!strcmp(argv[i], "--dump-audio") && i + 1 < argc) dump_audio = argv[++i];
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
         else exe = argv[i];
@@ -242,15 +254,20 @@ static int run(int argc, char **argv, int agent) {
     uint32_t s_addr = h[8], s_size = h[9];
 
     psx_memory_reset();
-    uint32_t text = t_addr & (PSX_RAM_SIZE - 1);
-    if (text + t_size > PSX_RAM_SIZE || fread(psx_ram + text, 1, t_size, f) != t_size) {
+    uint32_t text = t_addr & psx_ram_mask;
+    if (text + t_size > psx_ram_size() || fread(psx_ram + text, 1, t_size, f) != t_size) {
         fprintf(stderr, "%s: text does not fit or is short\n", exe);
         return PSX_RUN_ERROR;
     }
     fclose(f);
-    if (b_addr && b_size) memset(psx_ram + (b_addr & (PSX_RAM_SIZE - 1)), 0, b_size);
+    if (b_addr && b_size) memset(psx_ram + (b_addr & psx_ram_mask), 0, b_size);
     if (online_modes || p2_connect) psx_pad_connected[1] = 1;
     psx_devices_reset();
+    if (dump_audio) psx_audio_pack_set_dump_dir(dump_audio);
+    if (audio_pack && psx_audio_pack_load(audio_pack) != 0) {
+        fprintf(stderr, "%s: cannot open audio pack directory\n", audio_pack);
+        return PSX_RUN_ERROR;
+    }
     if (vram_in && transfer_vram(vram_in, 0)) return PSX_RUN_ERROR;
     if (disc && psx_cdrom_open(disc)) { perror(disc); return PSX_RUN_ERROR; }
     if (!online_modes) {
@@ -367,10 +384,10 @@ static int run(int argc, char **argv, int agent) {
     }
     if (vram_out && transfer_vram(vram_out, 1)) return PSX_RUN_ERROR;
     if (ram_dump) {
-        /* The 2 MB of RAM as the run left it: diff two runs to find what a game keeps where. */
+        /* Main RAM as the run left it (2 MB default, 4 MB with --ram-4mb). */
         FILE *bin = fopen(ram_dump, "wb");
         if (!bin) { perror(ram_dump); return PSX_RUN_ERROR; }
-        fwrite(psx_ram, 1, PSX_RAM_SIZE, bin);
+        fwrite(psx_ram, 1, psx_ram_size(), bin);
         if (finish_output(bin, ram_dump)) return PSX_RUN_ERROR;
     }
 
@@ -393,6 +410,7 @@ static int run(int argc, char **argv, int agent) {
     psx_cdrom_report(out);
     psx_mdec_report(out);
     psx_spu_report(out);
+    psx_audio_pack_report(out);
     psx_card_report(out);
     psx_sio0_report(out);
     psx_libpad_report(out);
@@ -409,6 +427,7 @@ static int run(int argc, char **argv, int agent) {
                    psx_last_run.exec_stack_base, psx_last_run.exec_stack_off);
     }
     if (net_session) { psx_net_close(net_session); net_session = NULL; }
+    psx_audio_pack_unload();
     if (psx_trace && finish_output(psx_trace, trace)) return PSX_RUN_ERROR;
     return (int)stop;
 }

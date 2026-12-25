@@ -11,11 +11,20 @@
 
 #include "devices.h"
 
-uint8_t psx_ram[PSX_RAM_SIZE];
+uint8_t psx_ram[PSX_RAM_MAX_SIZE];
+uint32_t psx_ram_mask = PSX_RAM_SIZE - 1u;
 static uint8_t scratchpad[PSX_SCRATCH_SIZE];
 static uint8_t io_bytes[0x2000];          /* 1F801000..1F802FFF */
 int psx_cache_isolated;
 uint32_t psx_cache_control;
+
+void psx_memory_set_ram_4mb(int enabled) {
+    psx_ram_mask = enabled ? (PSX_RAM_MAX_SIZE - 1u) : (PSX_RAM_SIZE - 1u);
+}
+
+int psx_memory_ram_4mb(void) {
+    return psx_ram_mask == (PSX_RAM_MAX_SIZE - 1u);
+}
 
 enum { STORE = 0, STATUS = 1 };
 
@@ -334,7 +343,7 @@ uint32_t psx_read_slow(psx_cpu *c, uint32_t address, int size, uint32_t pc) {
     if (address & (uint32_t)(size - 1))
         psx_stop(PSX_STOP_ERROR, pc, "misaligned %s-bit read at %08x", size_name(size), address);
     if (physical < 0x00800000u) {
-        uint32_t offset = physical & (PSX_RAM_SIZE - 1);
+        uint32_t offset = physical & psx_ram_mask;
         uint32_t value = read_bytes(psx_ram + offset, size);
         if (offset < 0xE000u || offset >= 0xF000u)
             psx_trace_event(pc, "kernel read%s [%08x] -> %08x", size_name(size), address, value);
@@ -390,7 +399,7 @@ void psx_write_slow(psx_cpu *c, uint32_t address, uint32_t value, int size, uint
         return;
     }
     if (physical < 0x00800000u) {
-        uint32_t offset = physical & (PSX_RAM_SIZE - 1);
+        uint32_t offset = physical & psx_ram_mask;
         write_bytes(psx_ram + offset, value, size);
         if (offset < PSX_KERNEL_END && (offset < 0xE000u || offset >= 0xF000u))
             psx_trace_event(pc, "kernel write%s [%08x] <- %08x", size_name(size), address, value);
@@ -429,8 +438,8 @@ void psx_write_slow(psx_cpu *c, uint32_t address, uint32_t value, int size, uint
 static uint8_t *guest_pointer(uint32_t address, uint32_t size) {
     uint32_t physical = address & 0x1FFFFFFFu;
     if (physical < 0x00800000u) {
-        uint32_t offset = physical & (PSX_RAM_SIZE - 1);
-        if (offset + size <= PSX_RAM_SIZE) return psx_ram + offset;
+        uint32_t offset = physical & psx_ram_mask;
+        if (offset + size <= psx_ram_size()) return psx_ram + offset;
     }
     if (physical >= 0x1F800000u && physical + size <= 0x1F800400u) return scratchpad + (physical & 0x3FF);
     return NULL;

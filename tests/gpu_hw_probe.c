@@ -4,7 +4,8 @@
 #include <SDL3/SDL_main.h>
 
 /* No guest executable, scheduler or GTE needed. */
-uint8_t psx_ram[PSX_RAM_SIZE];
+uint8_t psx_ram[PSX_RAM_MAX_SIZE];
+uint32_t psx_ram_mask = PSX_RAM_SIZE - 1u;
 uint64_t psx_frames;
 void psx_irq_raise(unsigned bit) { (void)bit; }
 void psx_schedule(psx_event_id id, uint64_t when) { (void)id; (void)when; }

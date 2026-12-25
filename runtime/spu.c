@@ -13,6 +13,7 @@
  */
 #include <string.h>
 
+#include "audio_pack.h"
 #include "devices.h"
 
 enum { SAMPLE_CYCLES = 768, BLOCK_SAMPLES = 32 };
@@ -105,6 +106,9 @@ typedef struct {
     uint32_t sweep_wait_l, sweep_wait_r;
     int32_t outx;                 /* last sample after the envelope (pitch modulation, capture) */
     int started;                  /* keyed on at least once: the block machinery is loaded */
+    const psx_wav_data *pcm_wav;  /* non-NULL when --audio-pack overrides this voice's VAG */
+    uint64_t pcm_pos_fp;          /* 32.32 fixed-point frame cursor in pcm_wav */
+    int pcm_loop;                 /* 1 if underlying VAG ended with loop flag */
 } voice_state;
 
 static voice_state voices[24];
@@ -243,8 +247,17 @@ static void key_on(int n) {
     v->env_wait = 0;
     regs[n * 8 + 6] = 0;
     v->started = 1;
+    v->pcm_wav = NULL;
+    v->pcm_pos_fp = 0;
+    v->pcm_loop = 0;
     stat_keyed++;
     decode_block(v, n);
+    int looped = 0;
+    const psx_wav_data *wav = psx_audio_pack_lookup_vag(sound_ram, v->cur, NULL, &looped);
+    if (wav && wav->frames > 0u) {
+        v->pcm_wav = wav;
+        v->pcm_loop = looped;
+    }
 }
 
 /* One output sample from one voice: interpolation (or noise), then the envelope. */
@@ -255,6 +268,50 @@ static int32_t voice_tick(voice_state *v, int n, int32_t prev_outx) {
     int32_t sample;
     if (noise) {
         sample = noise_level;
+    } else if (v->pcm_wav) {
+        const psx_wav_data *wav = v->pcm_wav;
+        int step = vreg(n, 2);
+        if (n > 0 && ((regs[0xC8 + (n >= 16)] >> (n & 15)) & 1)) {    /* pitch modulation */
+            int32_t factor = prev_outx + 0x8000;
+            step = (int32_t)(int16_t)step * factor >> 15;
+            step &= 0xFFFF;
+        }
+        if (step > 0x3FFF) step = 0x4000;
+        uint32_t nframes = wav->frames;
+        uint32_t i0 = (uint32_t)(v->pcm_pos_fp >> 32);
+        if (i0 >= nframes) i0 = nframes - 1u;
+        uint32_t i1 = (i0 + 1u < nframes) ? (i0 + 1u) : (v->pcm_loop ? 0u : i0);
+        int32_t frac = (int32_t)((v->pcm_pos_fp >> 16) & 0xFFFFu);
+        int32_t s0, s1;
+        if (wav->channels == 2u) {
+            s0 = ((int32_t)wav->samples[2u * i0] + (int32_t)wav->samples[2u * i0 + 1u]) >> 1;
+            s1 = ((int32_t)wav->samples[2u * i1] + (int32_t)wav->samples[2u * i1 + 1u]) >> 1;
+        } else {
+            s0 = wav->samples[i0];
+            s1 = wav->samples[i1];
+        }
+        sample = s0 + (((s1 - s0) * frac) >> 16);
+
+        uint64_t inc_fp;
+        if (wav->nominal_rate > 0u) {
+            double ratio = (double)wav->sample_rate / (double)wav->nominal_rate;
+            inc_fp = (uint64_t)((double)step * ratio * (double)(1ull << 20));
+        } else {
+            inc_fp = (uint64_t)step << 20;                            /* exact step / 4096.0 in 32.32 fp */
+        }
+        v->pcm_pos_fp += inc_fp;
+        uint64_t limit_fp = (uint64_t)nframes << 32;
+        if (v->pcm_pos_fp >= limit_fp) {
+            regs[0xCE + (n >= 16)] |= (uint16_t)(1u << (n & 15));     /* ENDX */
+            if (v->pcm_loop) {
+                v->pcm_pos_fp %= limit_fp;
+            } else {
+                v->env_phase = ENV_OFF;
+                v->env_level = 0;
+                regs[n * 8 + 6] = 0;
+                v->pcm_wav = NULL;
+            }
+        }
     } else {
         int step = vreg(n, 2);
         if (n > 0 && ((regs[0xC8 + (n >= 16)] >> (n & 15)) & 1)) {    /* pitch modulation */
@@ -630,7 +687,19 @@ void psx_spu_dma_read(uint8_t *out, uint32_t bytes) {
     transfer_address = (transfer_address + bytes) & 0x7FFFF;
 }
 
+void psx_spu_note_write_done(uint32_t addr, uint32_t bytes) {
+    if (bytes == 0u) return;
+    uint32_t start = addr & 0x7FFFFu;
+    if (start + bytes <= sizeof sound_ram) {
+        psx_audio_pack_note_spu_write(start, sound_ram + start, bytes);
+    } else {
+        uint32_t first = (uint32_t)(sizeof sound_ram) - start;
+        psx_audio_pack_note_spu_write(start, sound_ram + start, first);
+    }
+}
+
 void psx_spu_reset(void) {
+    psx_audio_pack_spu_reset();
     memset(regs, 0, sizeof regs);
     memset(sound_ram, 0, sizeof sound_ram);
     memset(voices, 0, sizeof voices);

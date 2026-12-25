@@ -20,19 +20,25 @@ static int finish_output(FILE *stream, const char *path) {
 }
 
 static int transfer_vram(const char *path, int writing) {
-    static uint16_t words[1024 * 512];
+    static uint16_t words[1024 * 1024];
+    size_t want = psx_gpu_vram_bytes();
     FILE *f = fopen(path, writing ? "wb" : "rb");
     if (!f) { perror(path); return PSX_RUN_ERROR; }
     if (writing) {
         psx_gpu_save_vram(words);
-        fwrite(words, 1, sizeof words, f);
+        fwrite(words, 1, want, f);
         return finish_output(f, path);
     }
-    size_t n = fread(words, 1, sizeof words, f);
+    size_t n = fread(words, 1, want, f);
     fclose(f);
-    if (n != sizeof words) {
-        fprintf(stderr, "%s: incomplete VRAM image\n", path);
-        return PSX_RUN_ERROR;
+    if (n != want) {
+        /* Allow handing a 1 MB PS1 VRAM snapshot (e.g. from TOP00) into a 2 MB VRAM target. */
+        if (want == 2u * 1024u * 1024u && n == 1024u * 1024u) {
+            memset((uint8_t *)words + n, 0, want - n);
+        } else {
+            fprintf(stderr, "%s: incomplete VRAM image\n", path);
+            return PSX_RUN_ERROR;
+        }
     }
     psx_gpu_load_vram(words);
     return 0;
@@ -102,7 +108,7 @@ static int add_hold(input_script *script, uint64_t first, uint64_t frames, uint1
 }
 
 static int add_poke(input_script *script, uint64_t frame, uint32_t address, uint32_t value) {
-    if ((address & 0x1FFFFFFFu) >= PSX_RAM_SIZE || address & 3u) return 0;
+    if ((address & 0x1FFFFFFFu) >= psx_ram_size() || address & 3u) return 0;
     if (!grow((void **)&script->pokes, script->poke_count, sizeof *script->pokes)) return 0;
     poked *p = &script->pokes[script->poke_count++];
     p->frame = frame;
@@ -181,7 +187,7 @@ static uint16_t script_buttons(const input_script *script, uint64_t frame) {
 }
 
 static void write_ram_word(uint32_t address, uint32_t value) {
-    memcpy(psx_ram + (address & (PSX_RAM_SIZE - 1)), &value, sizeof value);
+    memcpy(psx_ram + (address & psx_ram_mask), &value, sizeof value);
 }
 
 static void script_pokes(const input_script *script, uint64_t frame) {

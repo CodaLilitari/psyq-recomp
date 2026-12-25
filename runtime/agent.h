@@ -139,7 +139,7 @@ static const char *agent_shot(void) {
 static const char *agent_ram(void) {
     FILE *out = agent_create("agent.ram");
     if (!out) return "could not create agent.ram";
-    fwrite(psx_ram, 1, PSX_RAM_SIZE, out);
+    fwrite(psx_ram, 1, psx_ram_size(), out);
     return finish_output(out, "agent.ram") ? "could not write agent.ram" : NULL;
 }
 
@@ -360,9 +360,9 @@ static int agent_look(const char *line, uint64_t frame) {
         unsigned count;
         p = line + 5;
         if (!agent_word(&p, ' ', &address) || !agent_field(&p, 1024, 0, &count) || !count || address & 3u ||
-            (address & 0x1FFFFFFFu) + 4u * count > PSX_RAM_SIZE) agent_reply("peek needs an address in main RAM and 1 to 1024 words");
+            (address & 0x1FFFFFFFu) + 4u * count > psx_ram_size()) agent_reply("peek needs an address in main RAM and 1 to 1024 words");
         else {
-            memcpy(words, psx_ram + (address & (PSX_RAM_SIZE - 1)), 4u * count);
+            memcpy(words, psx_ram + (address & psx_ram_mask), 4u * count);
             agent_reply_words(words, count);
         }
     } else if (!strncmp(line, "poke ", 5)) {
@@ -468,6 +468,10 @@ static int agent_arguments(int argc, char **argv, int json_mode, agent_start *st
             disabled = 1;
         } else if (!strcmp(arg, "--option") && i + 1 < argc) {
             if (!parse_game_option(argv[++i])) return PSX_RUN_USAGE;
+        } else if (!strcmp(arg, "--vram-2mb")) {
+            psx_gpu_set_vram_2mb(1);
+        } else if (!strcmp(arg, "--ram-4mb")) {
+            psx_memory_set_ram_4mb(1);
         } else if (*arg && *arg != '-' && !start->exe) start->exe = arg;
         else return PSX_RUN_USAGE;
     }

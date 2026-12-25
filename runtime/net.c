@@ -875,6 +875,8 @@ uint64_t psx_net_identity(const psx_function *funcs, unsigned func_count,
     int num, den;
     psx_gte_get_widescreen(&num, &den);
     h = fnv_u64(h, ((uint64_t)(uint32_t)num << 32) | (uint32_t)den);
+    if (psx_memory_ram_4mb() || psx_gpu_vram_2mb())
+        h = fnv_u64(h, ((uint64_t)(uint32_t)psx_memory_ram_4mb() << 1) | (uint64_t)(uint32_t)psx_gpu_vram_2mb());
     h = fnv_u64(h, entry);
     h = fnv_u64(h, func_count);
     for (unsigned i = 0; i < func_count; i++) h = fnv_u64(h, funcs[i].address);
@@ -890,7 +892,8 @@ uint64_t psx_net_identity(const psx_function *funcs, unsigned func_count,
 
 uint64_t psx_net_state_hash(const psx_cpu *c) {
     uint64_t h = 14695981039346656037ull;
-    for (size_t i = 0; i < PSX_RAM_SIZE; i += 8) {
+    size_t ram_len = psx_ram_size();
+    for (size_t i = 0; i < ram_len; i += 8) {
         uint64_t w;
         memcpy(&w, psx_ram + i, 8);
         h = fnv_u64(h, w);

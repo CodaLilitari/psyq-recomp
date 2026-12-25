@@ -11,7 +11,8 @@ layout(location = 2) out vec2 out_vram;
 layout(location = 3) flat out uvec4 out_attr;
 
 void main() {
-    gl_Position = vec4(in_pos.x / 512.0 - 1.0, 1.0 - in_pos.y / 256.0, 0.0, 1.0);
+    float half_h = ((in_attr.w & 64u) != 0u) ? 512.0 : 256.0;
+    gl_Position = vec4(in_pos.x / 512.0 - 1.0, 1.0 - in_pos.y / half_h, 0.0, 1.0);
     out_uv = in_uv;
     out_col = in_col;
     out_vram = in_pos;

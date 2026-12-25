@@ -17,6 +17,7 @@
 #include <ctype.h>
 #include <string.h>
 
+#include "audio_pack.h"
 #include "cdda.h"
 
 /* ---- BCD / MSF helpers (psx-spx "CDROM Sector Addressing") ------------------------------------- */
@@ -52,12 +53,19 @@ static int instant_reads;
 static uint8_t cd_mode;           /* bit 7: 2x, bit 6: XA-ADPCM, bit 5: whole 2340B, bit 3: filter, bit 2: report, bit 1: auto-pause */
 static uint8_t filter_file, filter_chan;
 static uint8_t cd_mix[4];
-static uint32_t setloc_lba, cur_lba;
+static uint32_t setloc_lba, cur_lba, xa_start_lba;
 static int setloc_pending;
 static int reading;               /* 0 idle, 1 ReadN, 2 ReadS */
 static int playing;               /* 1 during Red Book CD-DA playback */
 static unsigned cdda_report_tick;
 static int xa_muted;
+static int xa_using_pack;
+
+/* Cached ISO 9660 file LBA ranges for resolving enclosing .XA file start LBA. */
+enum { ISO_RANGE_CAP = 128 };
+static struct { uint32_t lba, end_lba; } iso_ranges[ISO_RANGE_CAP];
+static unsigned iso_range_count;
+static int iso_root_indexed;
 static uint8_t last_sector[2352];
 static unsigned sector_pos;
 static int sector_ready;
@@ -131,12 +139,16 @@ void psx_libcd_direct_reset(void) {
     cd_mode = 0x20u;
     filter_file = filter_chan = 0;
     memset(cd_mix, 0x80, sizeof cd_mix);
-    setloc_lba = cur_lba = 0;
+    setloc_lba = cur_lba = xa_start_lba = 0;
     setloc_pending = 0;
     reading = 0;
     playing = 0;
     cdda_report_tick = 0;
     xa_muted = 0;
+    xa_using_pack = 0;
+    iso_range_count = 0;
+    iso_root_indexed = 0;
+    psx_audio_pack_xa_reset();
     memset(last_sector, 0, sizeof last_sector);
     sector_pos = 0;
     sector_ready = 0;
@@ -227,10 +239,57 @@ static void notify(psx_cpu *c, uint32_t pc, uint32_t function, uint32_t code, co
     if (listening(function)) psx_libetc_deliver(c, pc, IRQ_CDROM, function, code, result);
 }
 
+static void record_iso_range(uint32_t lba, uint32_t size) {
+    uint32_t nsec = (size + 2047u) / 2048u;
+    if (!nsec) return;
+    uint32_t end = lba + nsec;
+    for (unsigned i = 0; i < iso_range_count; i++) {
+        if (iso_ranges[i].lba == lba && iso_ranges[i].end_lba == end) return;
+    }
+    if (iso_range_count < ISO_RANGE_CAP) {
+        iso_ranges[iso_range_count].lba = lba;
+        iso_ranges[iso_range_count].end_lba = end;
+        iso_range_count++;
+    }
+}
+
+static void index_iso_root_once(void) {
+    if (iso_root_indexed) return;
+    iso_root_indexed = 1;
+    uint8_t pvd[2352];
+    if (!psx_disc_read_sector(16u, pvd)) return;
+    if (pvd[24] != 1u || memcmp(pvd + 25, "CD001", 5) != 0) return;
+    const uint8_t *root = pvd + 24 + 156;
+    uint32_t dir_lba = le32(root + 2);
+    uint32_t dir_size = le32(root + 10);
+    uint32_t nsec = (dir_size + 2047u) / 2048u;
+    uint8_t raw[2352];
+    for (uint32_t s = 0; s < nsec && s < 16u; s++) {
+        if (!psx_disc_read_sector(dir_lba + s, raw)) break;
+        const uint8_t *blk = raw + 24;
+        uint32_t off = 0;
+        while (off < 2048u) {
+            uint8_t rlen = blk[off];
+            if (rlen == 0u || off + rlen > 2048u || rlen < 34u) break;
+            if (!(blk[off + 25] & 0x02u)) record_iso_range(le32(blk + off + 2), le32(blk + off + 10));
+            off += rlen;
+        }
+    }
+}
+
+static uint32_t resolve_xa_file_lba(uint32_t lba) {
+    index_iso_root_once();
+    for (unsigned i = 0; i < iso_range_count; i++) {
+        if (lba >= iso_ranges[i].lba && lba < iso_ranges[i].end_lba) return iso_ranges[i].lba;
+    }
+    return 0u;
+}
+
 /* Pull one sector from the disc image: XA audio goes straight to the SPU; video and data go
  * to the STR ring or last_sector, and data_cb is told. */
 static void step_sector(psx_cpu *c, uint32_t pc, int fire_cb) {
     uint8_t raw[2352];
+    uint32_t sec_lba = cur_lba;
     psx_disc_read_sector(cur_lba, raw);
     cur_lba++;
 
@@ -238,7 +297,29 @@ static void step_sector(psx_cpu *c, uint32_t pc, int fire_cb) {
     int xa_audio = (cd_mode & 0x40u) && (submode & 0x04u) && (submode & 0x20u) &&
                    (!(cd_mode & 0x08u) || (raw[16] == filter_file && raw[17] == filter_chan));
     if (xa_audio) {
-        if (!xa_muted) psx_disc_decode_xa_sector(raw);
+        if (!xa_muted) {
+            if (psx_audio_pack_bgm_enabled() && psx_audio_pack_xa_count() > 0u) {
+                static int16_t pack_pcm[9408 * 2];
+                uint8_t coding = raw[19];
+                int stereo = coding & 1, eight_bit = (coding >> 4) & 1;
+                unsigned xa_rate = ((coding >> 2) & 1) ? 18900u : 37800u;
+                unsigned xa_pairs = eight_bit ? (stereo ? 1008u : 2016u) : (stereo ? 2016u : 4032u);
+                unsigned out_pairs = (unsigned)((uint64_t)xa_pairs * 44100u / xa_rate);
+                uint32_t file_lba = resolve_xa_file_lba(sec_lba);
+                if (out_pairs <= 9408u &&
+                    psx_audio_pack_xa_sector(xa_start_lba, file_lba, raw[16], raw[17], pack_pcm, out_pairs)) {
+                    psx_spu_cd_samples(pack_pcm, out_pairs, 44100u);
+                    psx_disc_note_xa_sector();
+                    xa_using_pack = 1;
+                    return;
+                }
+            }
+            if (xa_using_pack) {
+                psx_disc_reset_xa();
+                xa_using_pack = 0;
+            }
+            psx_disc_decode_xa_sector(raw);
+        }
         return;
     }
     if (stream_active) {
@@ -398,6 +479,7 @@ static int iso_lookup(const char *path, iso_entry *out) {
         }
     }
     *out = cur;
+    if (!(cur.flags & 0x02u)) record_iso_range(cur.lba, cur.size);
     return 1;
 }
 
@@ -495,6 +577,7 @@ static void run_control(psx_cpu *c, uint32_t pc, int wants_result) {
     case 0x06u: /* CdlReadN */
     case 0x1Bu: /* CdlReadS */
         if (setloc_pending) { cur_lba = setloc_lba; setloc_pending = 0; }
+        xa_start_lba = cur_lba;
         file_read_rem = 0;
         playing = 0;
         reading = (com == 0x1Bu) ? 2 : 1;

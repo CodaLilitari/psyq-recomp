@@ -61,8 +61,9 @@ static void queue_done(psx_cpu *c, uint32_t pc) { psx_libetc_deliver(c, pc, IRQ_
 /* A rectangle of VRAM in one colour: exactly the part of it that exists, whatever the mask settings,
  * which are left off. No more than 1023 x 511 at a time. */
 static void clear(rect r, uint32_t rgb) {
-    int x1 = clamp(r.x, 0, 1024), y1 = clamp(r.y, 0, 512);
-    int x2 = clamp(r.x + clamp(r.w, 0, 1023), x1, 1024), y2 = clamp(r.y + clamp(r.h, 0, 511), y1, 512);
+    int max_h = psx_gpu_vram_2mb() ? 1024 : 512;
+    int x1 = clamp(r.x, 0, 1024), y1 = clamp(r.y, 0, max_h);
+    int x2 = clamp(r.x + clamp(r.w, 0, 1023), x1, 1024), y2 = clamp(r.y + clamp(r.h, 0, max_h - 1), y1, max_h);
     psx_gpu_gp0(0xE6000000u);
     psx_gpu_direct_fill((uint32_t)x1, (uint32_t)y1, (uint32_t)(x2 - x1), (uint32_t)(y2 - y1), rgb);
 }
@@ -95,7 +96,8 @@ void psx_libgpu_direct_reset_graph(psx_cpu *c, uint32_t pc, uint32_t reset_cb_ad
 
 void psx_libgpu_direct_init_guest_env(uint32_t env_addr) {
     if (!env_addr) return;
-    uint8_t hdr[8] = { 2u, 1u, 0u, (uint8_t)(video_mode & 1u), 0x00u, 0x04u, 0x00u, 0x02u };
+    uint8_t hi_h = psx_gpu_vram_2mb() ? 0x04u : 0x02u;
+    uint8_t hdr[8] = { 2u, 1u, 0u, (uint8_t)(video_mode & 1u), 0x00u, 0x04u, 0x00u, hi_h };
     psx_guest_write(env_addr, hdr, sizeof hdr);
 }
 
@@ -134,7 +136,9 @@ void psx_libgpu_direct_clear_image(psx_cpu *c, uint32_t pc) {
 }
 
 void psx_libgpu_direct_clear_image2(psx_cpu *c, uint32_t pc) {
-    psx_gpu_gp0(0xE1000400u | (psx_gpu_stat(c->cycles) & 0x3FFu));
+    uint32_t st = psx_gpu_stat(c->cycles);
+    uint32_t y2 = psx_gpu_vram_2mb() ? (((st >> 15) & 1u) << 11) : 0u;
+    psx_gpu_gp0(0xE1000400u | (st & 0x3FFu) | y2);
     psx_libgpu_direct_clear_image(c, pc);
 }
 
@@ -235,8 +239,9 @@ void psx_libgpu_direct_put_draw_env(psx_cpu *c, uint32_t pc) {
     /* The texture window's mask and offset count in 8-pixel steps (psx-spx, "GP0(E2h)"). */
     uint32_t mask_x = (uint32_t)(-window.w & 0xFF) >> 3, mask_y = (uint32_t)(-window.h & 0xFF) >> 3;
     uint32_t from_x = (uint32_t)(window.x & 0xFF) >> 3, from_y = (uint32_t)(window.y & 0xFF) >> 3;
-    int x1 = clamp(area.x, 0, 1023), y1 = clamp(area.y, 0, 511);
-    int x2 = clamp(area.x + area.w - 1, 0, 1023), y2 = clamp(area.y + area.h - 1, 0, 511);
+    int max_y = psx_gpu_vram_2mb() ? 1023 : 511;
+    int x1 = clamp(area.x, 0, 1023), y1 = clamp(area.y, 0, max_y);
+    int x2 = clamp(area.x + area.w - 1, 0, 1023), y2 = clamp(area.y + area.h - 1, 0, max_y);
 
     psx_gpu_gp0(0xE1000000u | (rd_u16(env + 20) & 0x09FFu) | (env[22] ? 0x0200u : 0u) | (env[23] ? 0x0400u : 0u));
     psx_gpu_gp0(0xE2000000u | from_y << 15 | from_x << 10 | mask_y << 5 | mask_x);

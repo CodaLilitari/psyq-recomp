@@ -15,7 +15,8 @@ struct VSOut {
 
 VSOut main(VSIn inp) {
     VSOut o;
-    o.position = float4(inp.pos.x / 512.0 - 1.0, 1.0 - inp.pos.y / 256.0, 0.0, 1.0);
+    float half_h = ((inp.attr.w & 64u) != 0u) ? 512.0 : 256.0;
+    o.position = float4(inp.pos.x / 512.0 - 1.0, 1.0 - inp.pos.y / half_h, 0.0, 1.0);
     o.uv = inp.uv;
     o.col = inp.col;
     o.vram = inp.pos;

@@ -26,11 +26,11 @@ static const int dither_table[16] = {
      3, -1,  2, -2
 };
 
-uint fetch_vram_hw(uint x, uint y) {
-    return vram_raw.Load(int3(int(x & 1023u), int(y & 511u), 0));
+uint fetch_vram_hw(uint x, uint y, uint ymask) {
+    return vram_raw.Load(int3(int(x & 1023u), int(y & ymask), 0));
 }
 
-uint fetch_psx_texel(int iu, int iv, uint tpage, uint clut, uint texwin) {
+uint fetch_psx_texel(int iu, int iv, uint tpage, uint clut, uint texwin, uint ymask) {
     uint mx = texwin & 31u;
     uint my = (texwin >> 5u) & 31u;
     uint ox = (texwin >> 10u) & 31u;
@@ -38,18 +38,18 @@ uint fetch_psx_texel(int iu, int iv, uint tpage, uint clut, uint texwin) {
     uint uu = ((uint(iu) & 255u) & ~(mx * 8u)) | ((ox & mx) * 8u);
     uint vv = ((uint(iv) & 255u) & ~(my * 8u)) | ((oy & my) * 8u);
     uint base_x = (tpage & 15u) * 64u;
-    uint base_y = ((tpage >> 4u) & 1u) * 256u + ((tpage >> 11u) & 1u) * 512u;
+    uint base_y = ((tpage >> 4u) & 1u) * 256u + ((ymask > 511u) ? (((tpage >> 11u) & 1u) * 512u) : 0u);
     uint depth = (tpage >> 7u) & 3u;
     if (depth >= 2u) {
-        return fetch_vram_hw(base_x + uu, base_y + vv);
+        return fetch_vram_hw(base_x + uu, base_y + vv, ymask);
     } else if (depth == 1u) {
-        uint hw = fetch_vram_hw(base_x + (uu >> 1u), base_y + vv);
+        uint hw = fetch_vram_hw(base_x + (uu >> 1u), base_y + vv, ymask);
         uint idx = (hw >> ((uu & 1u) * 8u)) & 255u;
-        return fetch_vram_hw((clut & 63u) * 16u + idx, (clut >> 6u) & 511u);
+        return fetch_vram_hw((clut & 63u) * 16u + idx, (clut >> 6u) & ymask, ymask);
     } else {
-        uint hw = fetch_vram_hw(base_x + (uu >> 2u), base_y + vv);
+        uint hw = fetch_vram_hw(base_x + (uu >> 2u), base_y + vv, ymask);
         uint idx = (hw >> ((uu & 3u) * 4u)) & 15u;
-        return fetch_vram_hw((clut & 63u) * 16u + idx, (clut >> 6u) & 511u);
+        return fetch_vram_hw((clut & 63u) * 16u + idx, (clut >> 6u) & ymask, ymask);
     }
 }
 
@@ -69,10 +69,11 @@ float4 main(PSIn inp) : SV_Target0 {
     uint clut = inp.attr.y;
     uint texwin = inp.attr.z;
     uint flags = inp.attr.w;
+    uint ymask = ((flags & 64u) != 0u) ? 1023u : 511u;
 
     /* Special mode: LoadImage RGB555 upload -> HD vram_color blit */
     if ((flags & 8u) != 0u) {
-        uint hw = fetch_vram_hw(uint(int(floor(inp.uv.x))), uint(int(floor(inp.uv.y))));
+        uint hw = fetch_vram_hw(uint(int(floor(inp.uv.x))), uint(int(floor(inp.uv.y))), ymask);
         float3 rgb = expand5_8(hw) / 255.0;
         return float4(rgb, ((hw >> 15u) != 0u) ? 1.0 : 0.0);
     }
@@ -101,12 +102,12 @@ float4 main(PSIn inp) : SV_Target0 {
             if (hd.a < 0.5) discard;
             int iu = int(floor(inp.uv.x));
             int iv = int(floor(inp.uv.y));
-            uint center = fetch_psx_texel(iu, iv, tpage, clut, texwin);
+            uint center = fetch_psx_texel(iu, iv, tpage, clut, texwin, ymask);
             if (center == 0u && pass_mode != 0u) {
-                uint n0 = fetch_psx_texel(iu - 1, iv, tpage, clut, texwin);
-                uint n1 = fetch_psx_texel(iu + 1, iv, tpage, clut, texwin);
-                uint n2 = fetch_psx_texel(iu, iv - 1, tpage, clut, texwin);
-                uint n3 = fetch_psx_texel(iu, iv + 1, tpage, clut, texwin);
+                uint n0 = fetch_psx_texel(iu - 1, iv, tpage, clut, texwin, ymask);
+                uint n1 = fetch_psx_texel(iu + 1, iv, tpage, clut, texwin, ymask);
+                uint n2 = fetch_psx_texel(iu, iv - 1, tpage, clut, texwin, ymask);
+                uint n3 = fetch_psx_texel(iu, iv + 1, tpage, clut, texwin, ymask);
                 center = n0 | n1 | n2 | n3;
             }
             tex15 = (center >> 15u) & 1u;
@@ -116,7 +117,7 @@ float4 main(PSIn inp) : SV_Target0 {
         } else {
             int iu = int(floor(inp.uv.x));
             int iv = int(floor(inp.uv.y));
-            uint center = fetch_psx_texel(iu, iv, tpage, clut, texwin);
+            uint center = fetch_psx_texel(iu, iv, tpage, clut, texwin, ymask);
             if (center == 0u) discard;
             tex15 = (center >> 15u) & 1u;
             if (pass_mode == 1u && tex15 != 0u) discard;
@@ -127,10 +128,10 @@ float4 main(PSIn inp) : SV_Target0 {
                 float2 p = inp.uv - float2(0.5, 0.5);
                 int2 base = int2(floor(p));
                 float2 f = frac(p);
-                uint t00 = fetch_psx_texel(base.x,     base.y,     tpage, clut, texwin);
-                uint t10 = fetch_psx_texel(base.x + 1, base.y,     tpage, clut, texwin);
-                uint t01 = fetch_psx_texel(base.x,     base.y + 1, tpage, clut, texwin);
-                uint t11 = fetch_psx_texel(base.x + 1, base.y + 1, tpage, clut, texwin);
+                uint t00 = fetch_psx_texel(base.x,     base.y,     tpage, clut, texwin, ymask);
+                uint t10 = fetch_psx_texel(base.x + 1, base.y,     tpage, clut, texwin, ymask);
+                uint t01 = fetch_psx_texel(base.x,     base.y + 1, tpage, clut, texwin, ymask);
+                uint t11 = fetch_psx_texel(base.x + 1, base.y + 1, tpage, clut, texwin, ymask);
                 float w00 = (t00 != 0u) ? (1.0 - f.x) * (1.0 - f.y) : 0.0;
                 float w10 = (t10 != 0u) ? f.x         * (1.0 - f.y) : 0.0;
                 float w01 = (t01 != 0u) ? (1.0 - f.x) * f.y         : 0.0;

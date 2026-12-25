@@ -283,7 +283,7 @@ void psx_register_overlays(const psx_overlay *const *overlays, unsigned count) {
 
 static uint32_t ram_word(uint32_t address) {
     uint32_t v;
-    memcpy(&v, psx_ram + (address & (PSX_RAM_SIZE - 4)), 4);
+    memcpy(&v, psx_ram + (address & (psx_ram_mask & ~3u)), 4);
     return v;
 }
 
@@ -359,7 +359,7 @@ void psx_call(psx_cpu *c, uint32_t target, uint32_t pc) {
     if (s && s->native) { s->native(c, target, pc); return; }
     if (s && s->func) { s->func(c); return; }
     if (physical < 0x00800000u) {
-        psx_func f = overlay_lookup(0x80000000u | (physical & (PSX_RAM_SIZE - 1)), pc);
+        psx_func f = overlay_lookup(0x80000000u | (physical & psx_ram_mask), pc);
         if (f) { f(c); return; }
     }
     psx_stop(PSX_STOP_ERROR, pc, "call to %08x, where no function is known (from %08x)", target, pc);

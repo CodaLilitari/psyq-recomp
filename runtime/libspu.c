@@ -265,6 +265,7 @@ void psx_libspu_write(psx_cpu *c, uint32_t pc) {
         psx_spu_direct_write_ram(transfer_start_addr + done, chunk, n);
         done += n;
     }
+    psx_spu_note_write_done(transfer_start_addr, size);
     psx_note_progress();
     if (transfer_cb) invoke_guest_cb(c, transfer_cb, pc);
     c->r[2] = size;

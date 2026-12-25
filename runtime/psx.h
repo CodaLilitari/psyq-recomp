@@ -27,7 +27,7 @@ extern "C" {
 #define PSX_UNLIKELY(x) (x)
 #endif
 
-enum { PSX_RAM_SIZE = 0x200000, PSX_SCRATCH_SIZE = 0x400, PSX_KERNEL_END = 0x10000 };
+enum { PSX_RAM_SIZE = 0x200000, PSX_RAM_MAX_SIZE = 0x400000, PSX_SCRATCH_SIZE = 0x400, PSX_KERNEL_END = 0x10000 };
 
 /* COP0 registers that matter on the PS1 (psx-spx, "COP0 - Register Summary"). */
 enum { COP0_BPC = 3, COP0_BDA = 5, COP0_JUMPDEST = 6, COP0_DCIC = 7, COP0_BADVADDR = 8, COP0_BDAM = 9,
@@ -68,9 +68,13 @@ typedef struct psx_overlay {
     unsigned sample_count;
 } psx_overlay;
 
-extern uint8_t psx_ram[PSX_RAM_SIZE];
+extern uint8_t psx_ram[PSX_RAM_MAX_SIZE];
+extern uint32_t psx_ram_mask;       /* 0x1FFFFFu default (2 MB mirror); 0x3FFFFFu in 4 MB mode */
 extern int psx_cache_isolated;      /* SR.IsC: stores go to the cache, not to memory */
 extern uint64_t psx_next_event;     /* virtual time of the next device event or runtime check */
+void psx_memory_set_ram_4mb(int enabled);
+int psx_memory_ram_4mb(void);
+static inline uint32_t psx_ram_size(void) { return psx_ram_mask + 1u; }
 
 /* Slow paths and services (runtime). */
 uint32_t psx_read_slow(psx_cpu *c, uint32_t address, int size, uint32_t pc);
@@ -93,12 +97,12 @@ void gte_write_data(psx_cpu *c, int reg, uint32_t value);
 void gte_write_ctrl(psx_cpu *c, int reg, uint32_t value);
 void gte_command(psx_cpu *c, uint32_t command, uint32_t pc);
 
-/* RAM: 2 MB mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1. The kernel's first 64 KB,
- * misaligned accesses and everything outside RAM take the slow path. */
+/* RAM: 2 MB (or 4 MB when --ram-4mb is active) mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1.
+ * The kernel's first 64 KB, misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
     uint32_t physical = address & 0x1FFFFFFFu;
     if (physical >= 0x00800000u || (address & align_mask)) return UINT32_MAX;
-    uint32_t offset = physical & (PSX_RAM_SIZE - 1);
+    uint32_t offset = physical & psx_ram_mask;
     return offset >= PSX_KERNEL_END ? offset : UINT32_MAX;
 }
 
