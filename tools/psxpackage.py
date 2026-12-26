@@ -172,7 +172,41 @@ def helper_sources(root, helpers):
         yield name, path, "-D" + define
 
 
-def prepare_payload(root, title, runtime, sources, extras, work, args, helpers=()):
+def program_sources(root, programs):
+    """Independent SDL applications. No runtime, guest objects or player media."""
+    src = (root / "src").resolve()
+    seen = set()
+    for name, sources, define in programs:
+        if (not re.fullmatch("[a-z][a-z0-9_-]{1,62}", name) or name in seen
+                or not re.fullmatch("[A-Z][A-Z0-9_]*", define) or not sources or isinstance(sources, str)):
+            raise ValueError(f"Invalid native program {name}")
+        paths = [(src / source).resolve() for source in sources]
+        if (not paths or len(set(paths)) != len(paths)
+                or any(p.suffix != ".c" or not p.is_relative_to(src) or not p.is_file() for p in paths)):
+            raise ValueError(f"Invalid native sources for {name}")
+        seen.add(name)
+        yield name, paths, "-D" + define
+
+
+def build_programs(root, app, work, compiler, programs):
+    if not programs:
+        return
+    # dependencies() verified the complete archive. Keep the extra development
+    # headers out of the smaller compiler shipped for one-time setup.
+    with zipfile.ZipFile(compiler) as z:
+        for header in ("errno.h", "fcntl.h", "math.h"):
+            extract(z, LLVM[0][:-4] + "/include/" + header, work / "include" / header)
+    for name, paths, define in program_sources(root, programs):
+        target = app / "engine" / (name + ".exe")
+        if target.exists():
+            raise ValueError(f"Duplicate native program {name}")
+        subprocess.run([app / "cc/bin/clang.exe", "-std=c11", "-O2", "-s", "-D_CRT_SECURE_NO_WARNINGS",
+                        "-I", root / "src", "-I", work / "include", define, "-Wl,--subsystem,windows",
+                        "-ffile-prefix-map=" + str(root) + "=port", *paths, app / "engine/SDL3.lib", "-o", target],
+                       cwd=work, timeout=180, check=True)
+
+
+def prepare_payload(root, title, runtime, sources, extras, work, args, helpers=(), programs=()):
     folder = work / title
     app = folder / "app"
     dependencies(app, work, args)
@@ -182,12 +216,13 @@ def prepare_payload(root, title, runtime, sources, extras, work, args, helpers=(
         subprocess.run([app / "cc/bin/clang.exe", "-std=c11", "-O2", "-fwrapv", "-s", define,
                         "-ffile-prefix-map=" + str(root) + "=port", path, "-o", app / "engine" / (name + ".exe")],
                        cwd=work, timeout=120, check=True)
+    build_programs(root, app, work, args.compiler, programs)
     seal(app)
     return folder
 
 
-def package(root, title, define, runtime, sources, extras, work, args, helpers=()):
-    folder = prepare_payload(root, title, runtime, sources, extras, work, args, helpers)
+def package(root, title, define, runtime, sources, extras, work, args, helpers=(), programs=()):
+    folder = prepare_payload(root, title, runtime, sources, extras, work, args, helpers, programs)
     launch = root / "launcher"
     build_gui(launch, folder, work, title, define)
     copy(launch / "Start here.txt", folder / "Start here.txt")
@@ -220,7 +255,7 @@ def run(parser, build):
         build(args, Path(temp))
 
 
-def main(root, title, define, runtime, sources, extras, *, helpers=()):
+def main(root, title, define, runtime, sources, extras, *, helpers=(), programs=()):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--downloads", type=Path, help="folder with the three files below (tools/get_build_tools.py)")
     files = {"python_zip": PYTHON, "sdl": SDL, "compiler": LLVM}
@@ -233,5 +268,5 @@ def main(root, title, define, runtime, sources, extras, *, helpers=()):
                 if args.downloads is None:
                     parser.error("Give --downloads, or all of --python-zip, --sdl and --compiler")
                 setattr(args, name, args.downloads / file)
-        package(root.resolve(), title, define, runtime, sources, extras, work, args, helpers)
+        package(root.resolve(), title, define, runtime, sources, extras, work, args, helpers, programs)
     run(parser, build)

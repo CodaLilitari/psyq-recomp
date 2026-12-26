@@ -17,6 +17,22 @@ import psxupdate as update  # noqa: E402
 
 
 class Packages(unittest.TestCase):
+    def test_independent_programs_use_only_named_local_sources(self):
+        src = self.root / "src"
+        src.mkdir()
+        units = [src / "draw.c", src / "window.c"]
+        for unit in units:
+            unit.touch()
+        (self.root / "other.c").touch()
+        spec = ("example-tool", ["draw.c", "window.c"], "EXAMPLE_SDL")
+        self.assertEqual(list(windows.program_sources(self.root, [spec])),
+                         [("example-tool", units, "-DEXAMPLE_SDL")])
+        for item in (("../example", spec[1], spec[2]), ("tool", spec[1], "A=1"),
+                     ("tool", ["draw.c", "./draw.c"], "APP"), ("tool", [], "APP"),
+                     ("tool", ["missing.c"], "APP"), ("tool", ["../other.c"], "APP"), spec):
+            with self.subTest(spec=item), self.assertRaises(ValueError):
+                list(windows.program_sources(self.root, [spec, item]))
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

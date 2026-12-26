@@ -31,6 +31,8 @@ Define `GAME_OPT_IN_1` and `GAME_OPT_IN_2` together to forward two independent, 
 
 The game can export *EDITION_PAGES* and *BOARD_TARGETS* from its setup module for [check_package.py](../tests/check_package.py). The latter verifies clean failure without the required board media. A five-frame launch with real board media and a longer recorded fight still need local testing.
 
+A port can also pass `programs=[("example-tool", ["main.c", "draw.c"], "EXAMPLE_SDL")]` to both packagers for an independent C11 application. Each entry names the executable, its sources under `src/` and the definition enabling the window. The builders link only those sources, SDL3 and host system libraries. They add the program to `app/engine` before calculating the package digest. On Linux it finds SDL3 in the same directory. On Windows the build uses three additional headers from the checked compiler archive in temporary storage. See [the source checks](../tests/test_psxpackage.py) and the two packagers above.
+
 ## The Linux player
 
 Linking a program normally needs a distribution's development packages. Setup must not ask for those, so the package brings the three things that linking would take from them:

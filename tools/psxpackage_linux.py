@@ -19,7 +19,7 @@ import tarfile
 import time
 
 import psxhost
-from psxpackage import KIT, copy, digest, engine_units, helper_sources, run, seal, shared_payload, write
+from psxpackage import KIT, copy, digest, engine_units, helper_sources, program_sources, run, seal, shared_payload, write
 
 LINUX = KIT / "tools/linux"
 PYTHON = ("cpython-3.13.18+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
@@ -209,7 +209,7 @@ def pack(folder: Path, dest: Path, stamp: int):
                 archive.add(path, path.relative_to(folder.parent).as_posix(), recursive=False, filter=clean)
 
 
-def package(root, title, runtime, sources, extras, args, work, helpers=()):
+def package(root, title, runtime, sources, extras, args, work, helpers=(), programs=()):
     folder = work / title
     app = folder / "app"
     llvm = dependencies(app, work, args)
@@ -220,6 +220,16 @@ def package(root, title, runtime, sources, extras, args, work, helpers=()):
         build.compile(path, work / (name + ".o"), "-std=c11", "-fwrapv", define)
         build.run("clang", "--no-default-config", "--target=x86_64-linux-gnu", "-fuse-ld=lld", "-no-pie", "-s",
                   "-Wl,-z,now", "-Wl,-z,relro", work / (name + ".o"), "-o", app / "engine" / name)
+    for name, paths, define in program_sources(root, programs):
+        target = app / "engine" / name
+        if target.exists():
+            raise ValueError(f"Duplicate native program {name}")
+        objects = []
+        for i, source in enumerate(paths):
+            obj = work / f"program-{name}-{i}.o"
+            build.compile(source, obj, "-std=c11", "-I", root / "src", define)
+            objects.append(obj)
+        build.link(target, *objects, "-Wl,-rpath,$ORIGIN")
     build_launcher(root, folder, title, build)
     seal(app)
     for path in [folder / title, *(app / "engine").iterdir(), *(app / "cc").rglob("*")]:
@@ -235,7 +245,7 @@ def package(root, title, runtime, sources, extras, args, work, helpers=()):
     print(line, flush=True)
 
 
-def main(root, title, runtime, sources, extras, *, helpers=()):
+def main(root, title, runtime, sources, extras, *, helpers=(), programs=()):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--downloads", type=Path, required=True,
                         help=f"folder with {PYTHON[0]} and {LLVM[0]} (tools/get_build_tools.py)")
@@ -243,5 +253,5 @@ def main(root, title, runtime, sources, extras, *, helpers=()):
 
     def build(args, work):
         args.sdl, args.python, args.compiler = args.sdl.resolve(), args.downloads / PYTHON[0], args.downloads / LLVM[0]
-        package(root.resolve(), title, runtime, sources, extras, args, work, helpers)
+        package(root.resolve(), title, runtime, sources, extras, args, work, helpers, programs)
     run(parser, build)
