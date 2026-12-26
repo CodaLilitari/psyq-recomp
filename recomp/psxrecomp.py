@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Recompile a PS-X EXE (or a raw overlay) to C11 for the psyq-recomp runtime.
+"""Recompile a PS-X EXE, raw overlay or System 12 program ROM to C11 for the psyq-recomp runtime.
 
     python -B -m recomp.psxrecomp GAME.EXE --out generated/ [--config game.json] [--base 0x80122600]
                                   [--overlay NAME=FILE@BASE ...]
+    python -B -m recomp.psxrecomp mainrom.bin --target system12 --config board.json --out generated/
 
 Writes one C function per guest function into `recomp_NNN.c` files, `recomp_funcs.h`, the
 function table `recomp_table.c` (looked up at run time for indirect calls), and
@@ -36,12 +37,13 @@ import argparse
 import collections
 import dataclasses
 import hashlib
-import json
 import os
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from recomp import system12  # noqa: E402
 from recomp.mips import analysis, emit, isa  # noqa: E402
 
 
@@ -154,19 +156,30 @@ def analyse_together(image: analysis.Image, roots: set[int], switches: dict[int,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("binary")
+    parser.add_argument("binary", help="PS-X EXE, raw overlay or System 12 program ROM")
+    system12.add_arguments(parser)
     parser.add_argument("--out", required=True, help="directory for the generated C")
-    parser.add_argument("--config", help="JSON: extra roots, native overrides")
+    parser.add_argument("--config", help="JSON: System 12 layout, extra roots, native overrides")
     parser.add_argument("--base", type=lambda s: int(s, 0), help="load address of a raw overlay")
     parser.add_argument("--per-file", type=int, default=120, help="functions per generated C file")
     parser.add_argument("--no-comments", action="store_true", help="leave out the disassembly comments")
     parser.add_argument("--overlay", action="append", default=[], metavar="NAME=FILE@BASE",
                         help="also recompile an overlay: its name, the file as the game loads it, its load address")
     args = parser.parse_args(argv)
+    if args.per_file <= 0:
+        parser.error("--per-file needs a positive number of functions")
 
-    data = Path(args.binary).read_bytes()
+    try:
+        config = system12.read_config(args)
+        if args.target == "system12":
+            image, data, target_report = system12.read_program(args, config)
+        else:
+            data = Path(args.binary).read_bytes()
+            image = analysis.Image.from_bytes(data, args.base)
+            target_report = ""
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     sha256 = hashlib.sha256(data).hexdigest()
-    config = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config else {}
     roots = {parse_address(r) for r in config.get("roots", [])}
     overrides = natives(config, "overrides")
     hooks = natives(config, "hooks", overrides)
@@ -174,7 +187,6 @@ def main(argv: list[str] | None = None) -> int:
     options = emit.Options(overrides=overrides, hooks=hooks, wrappers=wrappers, comments=not args.no_comments)
     switches = {parse_address(k): [parse_address(t) for t in v]
                 for k, v in config.get("switches", {}).items()}
-    image = analysis.Image.from_bytes(data, args.base)
     overlays: list[Overlay] = []
     overlay_names: list[str] = []
     overlay_text: list[str] = []
@@ -226,8 +238,23 @@ def main(argv: list[str] | None = None) -> int:
         text += "overlays:\n" + "\n".join("  " + line for line in overlay_text) + "\n"
 
     out = Path(args.out)
+    # A neighbouring ovl_*.bin may be an input to this or another build.
+    generated = re.compile(r"(?:recomp|ovl_\w+)_(?:[0-9]{3,}\.c|table\.c|funcs\.h|notes\.txt)")
+    old_files = [p for p in out.glob("*") if generated.fullmatch(p.name) and p.is_file()]
+    if args.target == "system12":
+        image_path = out / system12.LOAD_FILE
+        try:
+            system12.protect_inputs(args, [image_path, out / "recomp-report.txt", *old_files,
+                                          *(out / name for name in files)])
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     out.mkdir(parents=True, exist_ok=True)
-    for old in list(out.glob("recomp_*.c")) + list(out.glob("ovl_*")):
+    if args.target == "system12":
+        if not image_path.exists() or image_path.read_bytes() != data:
+            image_path.write_bytes(data)
+        text += target_report
+        print(f"System 12 load image: {image_path}")
+    for old in old_files:
         if old.name not in files:
             old.unlink()
     for name, content in files.items():

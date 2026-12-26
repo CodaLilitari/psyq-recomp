@@ -24,7 +24,7 @@ PYTHON = ("python-3.13.15-embed-amd64.zip", "d1f04d990aee1253d8569e8e5104e30fa9f
 SDL = ("SDL3-devel-3.4.2-VC.zip", "fd4c60400634df13a86b69432b22b32f23bccd6a2f4c6a34b42b471c65eb4fd2")
 LLVM = ("llvm-mingw-20261215-ucrt-x86_64.zip", "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797")
 CSC = Path(os.environ.get("SystemRoot", "C:/Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-RECOMP = ("recomp/__init__.py recomp/psxrecomp.py recomp/mips/__init__.py recomp/mips/isa.py "
+RECOMP = ("recomp/__init__.py recomp/psxrecomp.py recomp/system12.py recomp/mips/__init__.py recomp/mips/isa.py "
           "recomp/mips/emit.py recomp/mips/analysis.py tools/psxdisc.py tools/psxruns.py tools/psxhost.py").split()
 HEADERS = "psx.h runtime.h runner.h agent.h devices.h net.h cdda.h png_io.h audio_pack.h gpu_hw.h gpu_hw_shaders.h".split()
 

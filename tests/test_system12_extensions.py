@@ -32,6 +32,7 @@ sys.path.insert(0, str(HERE))
 from asm import Asm, V0  # noqa: E402
 from cc import CC, EXE, EXTRA_FLAGS, WINDOWS  # noqa: E402
 from test_emit import BASE, RUNTIME  # noqa: E402
+from tools.psxagent import Agent  # noqa: E402
 
 
 def fnv1a64(data: bytes) -> int:
@@ -936,7 +937,7 @@ class System12Extensions(unittest.TestCase):
         self.assertEqual((cli_dir / "ram_2mb.bin").stat().st_size, 2 * 1024 * 1024)
         self.assertEqual((cli_dir / "vram_1mb.bin").stat().st_size, 1 * 1024 * 1024)
 
-        # 2. System 12 mode: --poke BEFORE --ram-4mb still works (pre-scan!), 4 MB RAM & 2 MB VRAM dumps!
+        # 2. Capacity flags after --poke still choose 4 MiB of RAM and 2 MiB of VRAM.
         ap = cli_dir / "ap"
         ap.mkdir(exist_ok=True)
         write_wav(ap / "xa_f1_c0.wav", [1000] * 128, channels=1, rate=44100)
@@ -953,7 +954,42 @@ class System12Extensions(unittest.TestCase):
         self.assertNotEqual(struct.unpack_from("<I", ram4, 0x010000)[0], 0xCAFEBABE)
         self.assertIn("audio pack: 0 VAGs (0 hits), 1 XA tracks", (cli_dir / "report.txt").read_text())
 
-        # 3. Missing --audio-pack directory returns PSX_RUN_ERROR (70).
+        # 3. The target profile must match the individual switches, including in agent mode.
+        def run(*flags):
+            return subprocess.run([str(headless), "loop.exe", "--frames", "2", *flags],
+                                  cwd=cli_dir, capture_output=True, text=True, timeout=15)
+
+        poke = ["--poke", "1:0x80210000=0xCAFEBABE"]
+        result = run(*poke, "--target", "system12", "--ram", "board.ram", "--vram-out", "board.vram",
+                     "--report", "board.txt")
+        self.assertEqual(result.returncode, 6, result.stderr)
+        self.assertIn("target: system12 (4096 KiB RAM, 2048 KiB VRAM)", (cli_dir / "board.txt").read_text())
+        self.assertEqual((cli_dir / "board.ram").read_bytes(), ram4)
+        self.assertEqual((cli_dir / "board.vram").read_bytes(), (cli_dir / "vram_2mb.bin").read_bytes())
+        self.assertEqual(run("--target", "psx").returncode, 6)
+        for flags in [poke, [*poke, "--target", "psx"], [*poke, "--report", "--ram-4mb"],
+                      ["--target", "xyz"], ["--target", "system12", "--target", "psx"]]:
+            with self.subTest(flags=flags):
+                self.assertEqual(run(*flags).returncode, 64)
+        with Agent(headless, cli_dir / "loop.exe", target="system12") as agent:
+            agent.poke(0x80210000, 0xDEADC0DE)
+            self.assertEqual(agent.peek(0x80210000), [0xDEADC0DE])
+            self.assertEqual(len(agent.ram()), 4 * 1024 * 1024)
+        with self.assertRaises(ValueError):
+            Agent(headless, cli_dir / "loop.exe", target="xyz")
+
+        # A segment cannot spill out of the selected physical RAM.
+        for field, value in [(0x1C, 0xFFFFFFFF), (0x28, 0x803FFFFC)]:
+            data = bytearray((cli_dir / "loop.exe").read_bytes())
+            struct.pack_into("<I", data, field, value)
+            if field == 0x28:
+                struct.pack_into("<I", data, 0x2C, 8)
+            (cli_dir / "oversize.exe").write_bytes(data)
+            bad = subprocess.run([str(headless), "oversize.exe", "--target", "system12", "--frames", "2"],
+                                 cwd=cli_dir, capture_output=True, timeout=15)
+            self.assertEqual(bad.returncode, 70, bad.stderr)
+
+        # 4. Missing --audio-pack directory returns PSX_RUN_ERROR (70).
         r_bad = subprocess.run([str(headless), "loop.exe", "--frames", "1",
                                 "--audio-pack", str(cli_dir / "does_not_exist")],
                                cwd=cli_dir, capture_output=True, text=True, timeout=15)

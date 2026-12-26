@@ -36,6 +36,8 @@ A step accepts 1 to 128 holds totaling up to 7,200 frames. The adapter allows 12
 
 A game whose programs hand state to each other can define `start_options(game, manifest, target, folder)` in its setup module. The adapter appends the options it returns to the player's command. OpenEhrgeiz uses it to start its fighter with the settings its title program writes.
 
+For either protocol, a game-specific launcher may pass `--target system12` with its local load image and adapter options. A standalone [Python agent](../tools/psxagent.py) accepts `Agent(runner, image, target="system12")`. Supply any port-specific media paths through the port's options because the Python agent runs in a temporary directory.
+
 ## Two-controller text protocol
 
 Launch a player built for the relevant target in an empty working directory. Pass the matching executable as the positional argument, --agent and only the normal --disc, --stack, --disable-device and --vram-in options as needed. The last one starts from a 1 MiB video memory snapshot written by --vram-out, for a program that expects what an earlier one left there. Use separate pipes for stdin and stdout. Keep diagnostics on stderr.
@@ -81,7 +83,7 @@ These look inside a run, change it, or go back in it:
 | --- | --- |
 | `peek 0x800b5248 4` | Add `words`, that many 32-bit words of main RAM (1 to 1,024) from an aligned address. |
 | `poke 0x801195d0 0x10003` | Write a word of main RAM before the paused frame goes on. |
-| `ram` | Write all 2 MB of main RAM to `agent.ram`, under the same rules as `shot`. |
+| `ram` | Write main RAM (2 MiB on PlayStation, 4 MiB on System 12) to `agent.ram`, under the same rules as `shot`. |
 | `script` | Write everything given so far to `agent.txt` in the [`--input` format](../runtime/runner.h), pokes included. Running that file from the start comes to the same place. |
 | `snap NAME` | Remember this moment under a name (1 to 31 letters, digits, `-` or `_`). The same name again replaces it. |
 | `load NAME` | Go back to it. The reply is the state of that moment. A snapshot can be loaded any number of times. |

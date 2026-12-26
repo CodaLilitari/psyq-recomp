@@ -10,6 +10,55 @@
 /* Keep setup and output errors distinct from all guest stop codes in runtime.h. */
 enum { PSX_RUN_USAGE = 64, PSX_RUN_ERROR = 70 };
 
+/* Choose the board before loading a program or handing off VRAM. A port supplies its own devices. */
+static const char *runner_target;
+
+static int set_runner_target(const char *name) {
+    if (runner_target || (strcmp(name, "psx") && strcmp(name, "system12"))) return 0;
+    runner_target = name;
+    if (!strcmp(name, "system12")) {
+        psx_memory_set_ram_4mb(1);
+        psx_gpu_set_vram_2mb(1);
+    }
+    return 1;
+}
+
+static void report_target(FILE *out) {
+    if (runner_target)
+        fprintf(out, "target: %s (%u KiB RAM, %zu KiB VRAM)\n",
+                runner_target, (unsigned)(psx_ram_size() / 1024), psx_gpu_vram_bytes() / 1024);
+}
+
+/* PS-X EXE or a System 12 load image from the compiler. Mirror addresses as before, but
+ * never allow a segment to cross the end of the selected memory, even on a short file. */
+static int load_runner_image(const char *path, uint32_t h[10]) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { perror(path); return PSX_RUN_ERROR; }
+    uint8_t header[0x800];
+    if (fread(header, 1, sizeof header, f) != sizeof header || memcmp(header, "PS-X EXE", 8)) {
+        fprintf(stderr, "%s: not a PS-X EXE load image\n", path);
+        fclose(f);
+        return PSX_RUN_ERROR;
+    }
+    memcpy(h, header + 0x10, 10 * sizeof *h);
+    psx_memory_reset();
+    uint32_t text = h[2] & psx_ram_mask, bss = h[6] & psx_ram_mask;
+    if (h[3] > psx_ram_size() - text || fread(psx_ram + text, 1, h[3], f) != h[3]) {
+        fprintf(stderr, "%s: text does not fit or is short\n", path);
+        fclose(f);
+        return PSX_RUN_ERROR;
+    }
+    fclose(f);
+    if (h[6] && h[7]) {
+        if (h[7] > psx_ram_size() - bss) {
+            fprintf(stderr, "%s: BSS does not fit\n", path);
+            return PSX_RUN_ERROR;
+        }
+        memset(psx_ram + bss, 0, h[7]);
+    }
+    return 0;
+}
+
 static int finish_output(FILE *stream, const char *path) {
     int failed = ferror(stream);
     if (fclose(stream) != 0 || failed) {
@@ -107,8 +156,8 @@ static int add_hold(input_script *script, uint64_t first, uint64_t frames, uint1
     return 1;
 }
 
-static int add_poke(input_script *script, uint64_t frame, uint32_t address, uint32_t value) {
-    if ((address & 0x1FFFFFFFu) >= psx_ram_size() || address & 3u) return 0;
+static int add_poke(input_script *script, uint64_t frame, uint32_t address, uint32_t value, uint32_t limit) {
+    if ((address & 0x1FFFFFFFu) >= limit || address & 3u) return 0;
     if (!grow((void **)&script->pokes, script->poke_count, sizeof *script->pokes)) return 0;
     poked *p = &script->pokes[script->poke_count++];
     p->frame = frame;
@@ -118,22 +167,34 @@ static int add_poke(input_script *script, uint64_t frame, uint32_t address, uint
 }
 
 /* "ADDRESS=VALUE" of a poke. */
-static int parse_poke(input_script *script, uint64_t frame, const char *text) {
+static int parse_poke(input_script *script, uint64_t frame, const char *text, uint32_t limit) {
     char *end;
     unsigned long long address = strtoull(text, &end, 0), value;
     if (end == text || *end != '=' || address > UINT32_MAX) return 0;
     text = end + 1;
     value = strtoull(text, &end, 0);
-    return end != text && !*end && value <= UINT32_MAX && add_poke(script, frame, (uint32_t)address, (uint32_t)value);
+    return end != text && !*end && value <= UINT32_MAX &&
+           add_poke(script, frame, (uint32_t)address, (uint32_t)value, limit);
 }
 
 /* "FRAME:ADDRESS=VALUE" of the --poke option. */
 static int parse_poke_option(input_script *script, const char *text) {
     char *end;
     uint64_t frame = strtoull(text, &end, 0);
-    if (end != text && *end == ':' && parse_poke(script, frame, end + 1)) return 1;
+    if (end != text && *end == ':' && parse_poke(script, frame, end + 1, PSX_RAM_MAX_SIZE)) return 1;
     fprintf(stderr, "--poke needs FRAME:ADDRESS=VALUE, a word of main RAM\n");
     return 0;
+}
+
+/* --target and --ram-4mb can follow --poke. Only the option parser knows which tokens are flags. */
+static int check_cli_pokes(const input_script *script) {
+    for (unsigned i = 0; i < script->poke_count; i++) {
+        if ((script->pokes[i].address & 0x1FFFFFFFu) >= psx_ram_size()) {
+            fprintf(stderr, "--poke address exceeds the selected RAM size\n");
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static int load_input(const char *path, input_script *script) {
@@ -150,7 +211,7 @@ static int load_input(const char *path, input_script *script) {
         if (got <= 0) continue;
         uint64_t frame = strtoull(first, NULL, 0);
         if (got == 3 && !strcmp(what, "poke")) {
-            if (parse_poke(script, frame, rest)) continue;
+            if (parse_poke(script, frame, rest, psx_ram_size())) continue;
             fprintf(stderr, "%s:%u: expected FRAME poke ADDRESS=VALUE, a word of main RAM\n", path, number_of_line);
             fclose(f);
             return PSX_RUN_ERROR;

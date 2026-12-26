@@ -272,28 +272,10 @@ static void on_frame(uint64_t frame) {
 }
 
 static int run_guest(void) {
-    FILE *f = fopen(arg_exe, "rb");
-    if (!f) { perror(arg_exe); return PSX_RUN_ERROR; }
-    uint8_t header[0x800];
-    if (fread(header, 1, sizeof header, f) != sizeof header || memcmp(header, "PS-X EXE", 8)) {
-        fprintf(stderr, "%s: not a PS-X EXE\n", arg_exe);
-        fclose(f);
-        return PSX_RUN_ERROR;
-    }
     uint32_t h[10];
-    memcpy(h, header + 0x10, sizeof h);
-    uint32_t pc0 = h[0], gp0 = h[1], t_addr = h[2], t_size = h[3], b_addr = h[6], b_size = h[7];
+    if (load_runner_image(arg_exe, h)) return PSX_RUN_ERROR;
+    uint32_t pc0 = h[0], gp0 = h[1], t_addr = h[2], t_size = h[3];
     uint32_t s_addr = h[8], s_size = h[9];
-
-    psx_memory_reset();
-    uint32_t text = t_addr & psx_ram_mask;
-    if (text + t_size > psx_ram_size() || fread(psx_ram + text, 1, t_size, f) != t_size) {
-        fprintf(stderr, "%s: text does not fit or is short\n", arg_exe);
-        fclose(f);
-        return PSX_RUN_ERROR;
-    }
-    fclose(f);
-    if (b_addr && b_size) memset(psx_ram + (b_addr & psx_ram_mask), 0, b_size);
     int online_modes = (arg_net_host != NULL) + (arg_net_join != NULL) + (arg_net_relay != NULL);
     if (online_modes || p2_connect) psx_pad_connected[1] = 1;
     psx_devices_reset();
@@ -582,9 +564,9 @@ static int usage(void) {
                     "[--renderer auto|gpu|cpu] [--res-scale N] [--aspect 4:3|16:9-wide|16:9|native] "
                     "[--widescreen] [--texture-filter nearest|linear] [--dither|--true-color] "
                     "[--gpu-driver NAME] [--dump-textures DIR] [--texture-pack DIR] "
-                    "[--vram-2mb] [--ram-4mb] [--audio-pack DIR] [--dump-audio DIR] "
+                    "[--target psx|system12] [--vram-2mb] [--ram-4mb] [--audio-pack DIR] [--dump-audio DIR] "
                     "[--mouse] [--mouse-sens FLOAT] [--mouse-invert-y] [--kb-layout classic|wasd]\n"
-                    "       play GAME.EXE (--agent | --agent-stdio) [--disc FILE] [--stack ADDR] [--disable-device NAMES] "
+                    "       play GAME.EXE (--agent | --agent-stdio) [--target psx|system12] [--disc FILE] [--stack ADDR] [--disable-device NAMES] "
                     "[--vram-in FILE] [--option NAME=VALUE]\n");
     return PSX_RUN_USAGE;
 }
@@ -628,11 +610,6 @@ int main(int argc, char **argv) {
     unsigned n_audio_dirs = 0;
     const char *audio_dirs[8], *dump_audio_dir = NULL;
     int scale = -1, options = 0;     /* -1 = as large as suits the screen */
-    /* Apply machine capacity switches first so --poke and --vram-in work regardless of flag order. */
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--vram-2mb")) psx_gpu_set_vram_2mb(1);
-        else if (!strcmp(argv[i], "--ram-4mb")) psx_memory_set_ram_4mb(1);
-    }
     int req_renderer = 0;            /* 0 = auto, 1 = gpu, 2 = cpu */
     int res_scale = 0;               /* 0 = default (4 in gpu mode, 1 in cpu mode) */
     int filter_linear = 0;
@@ -729,6 +706,9 @@ int main(int argc, char **argv) {
             tex_pack_dir = argv[++i];
             if (req_renderer == 0) req_renderer = 1;
         }
+        else if (!strcmp(argv[i], "--target") && i + 1 < argc) {
+            if (!set_runner_target(argv[++i])) return usage();
+        }
         else if (!strcmp(argv[i], "--vram-2mb")) psx_gpu_set_vram_2mb(1);
         else if (!strcmp(argv[i], "--ram-4mb")) psx_memory_set_ram_4mb(1);
         else if (!strcmp(argv[i], "--audio-pack") && i + 1 < argc && n_audio_dirs < 8u)
@@ -752,6 +732,7 @@ int main(int argc, char **argv) {
         else arg_exe = argv[i];
     }
     if (!arg_exe) return usage();
+    if (!check_cli_pokes(&script)) return PSX_RUN_USAGE;
     int online_req = (arg_net_host != NULL) + (arg_net_join != NULL) + (arg_net_relay != NULL);
     if (online_req > 1) {
         fprintf(stderr, "choose at most one of --host, --join, or --relay\n");
@@ -1045,6 +1026,7 @@ int main(int argc, char **argv) {
                 fprintf(out, "texture pack: %u PNGs indexed from %s (%u HD triangle hits)\n",
                         psx_gpu_hw_pack_count(gpu_hw), tex_pack_dir, psx_gpu_hw_pack_hits(gpu_hw));
         }
+        report_target(out);
         psx_overflow_report(out);
         psx_bios_report(out);
         psx_gpu_report(out);

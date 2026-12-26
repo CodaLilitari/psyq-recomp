@@ -81,11 +81,25 @@ def check_players(app: Path, setup, host, work: Path, gpu: bool):
         if colours(work / "frame.ppm") != {SHOWN}:
             raise SystemExit(f"{player.name} drew something else: {sorted(colours(work / 'frame.ppm'))[:4]}")
         print(f"{player.name}: built and run", flush=True)
+    if getattr(setup, "BOARD_TARGETS", ()):
+        # Exercise the packaged target reader without including any commercial ROM data.
+        image = (work / "TEST.EXE").read_bytes()
+        (work / "mainrom.bin").write_bytes(image[2048:])
+        layout = dict(offset=0, size=len(image) - 2048, load=0x80010000, entry=0x80010000,
+                      gp=0, sp=0x803FFF00)
+        (work / "test.json").write_text(json.dumps({"system12": layout}), encoding="utf-8")
+        run([sys.executable, "-I", "-B", app / "psyq-recomp/recomp/psxrecomp.py", "mainrom.bin",
+             "--target", "system12", "--config", "test.json", "--out", "board"], work, env=tools.env)
+        if (work / "board/system12.exe").read_bytes()[2048:] != image[2048:]:
+            raise SystemExit("System 12 loader changed the program")
+        ready = run([player, "board/system12.exe", "--agent", "--target", "system12"], work, input="STOP\n")
+        if not ready.startswith("READY "):
+            raise SystemExit("System 12 agent failed to start")
     for target in getattr(setup, "BOARD_TARGETS", ()):
         # A synthetic program should link but cannot boot a board without its local ROMs.
         board = work / setup.player(target)
         run(tools.link(target, board, sources), work, env=tools.env)
-        run([board, "TEST.EXE", "--renderer", "cpu", "--unthrottled", "--frames", "5"], work,
+        run([board, "board/system12.exe", "--target", "system12", "--renderer", "cpu", "--unthrottled", "--frames", "5"], work,
             expected=70, env=dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy"))
         print(f"{board.name}: missing board media refused", flush=True)
     for driver in ("direct3d12", "vulkan") if host.WINDOWS else ("vulkan",):

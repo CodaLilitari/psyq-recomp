@@ -18,7 +18,9 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
   GPU hardware renderer backend (Vulkan SPIR-V + Direct3D 12 DXIL, HD scaling),
   clean-room C11 PNG I/O (runtime/png_io.c), VRAM-hashed texture dumping and HD
   texture replacement packs, true expanded-FOV 16:9 GTE widescreen projection, and
-  mouse/WASD input with per-frame game aiming hook
+  mouse/WASD input with per-frame game aiming hook. Vespera also developed
+  the initial System 12 work for OpenEhrgeiz, including memory expansion,
+  board hooks and local audio packs.
 
   Muse Code (muse-wonder-full-1.0, by Meta): host fibers and fiber-safe stopping,
   the GTE commands, VRAM and the CPU renderer, MDEC, SPU with reverb and XA,
@@ -31,7 +33,8 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
   keyboard and gamepad input. Coda also developed the shared Windows packaging
   and update helpers, offline controller protocol, MCP adapter and tests.
   Coda added native wrappers, board synchronization, audio pack playback
-  fixes and support for packages with multiple editions.
+  fixes, support for packages with multiple editions and the explicit
+  System 12 target.
 
 These credits are attribution notices under Section 4(d) of the Apache License,
 Version 2.0, and are covered by the psyq-recomp AI Attribution Addendum

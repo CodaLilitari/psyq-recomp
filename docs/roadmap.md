@@ -58,6 +58,10 @@ In this order, each checked against the baseline and enforced via `--disable-dev
 11. Done, 21 December: every replacement compared with the original it stands in for, call by call (`tools/compare_calls.py`). It found faults in libgpu, libspu, libcd, libpress and libmcrd, now fixed ([handoff](handoff.md)). A second game's libraries, which are other versions, should go through the same comparison.
 12. Remaining: libsnd, libgte and the rest of libgpu, libcd and libetc run recompiled from the player's disc. They touch no hardware, so they need a replacement only where it does something the original cannot, or for a port that is to ship no recompiled code at all ([OpenMKSF's end state](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/roadmap.md#phase-7-end-state-a-true-port)).
 
+## Namco System 12
+
+Preview 5 supports a [board program target](system12.md) from survey to offline agents. OpenEhrgeiz exercises the two tested arcade revisions. To bring up another game, validate its boot layout and device contracts independently. Keep ROM maps in the individual ports. Move a shared device interface here when another port demonstrates the need.
+
 ## Phase 5: features
 
 At the boundary, as katana-recomp has them:

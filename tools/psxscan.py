@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Survey a PlayStation (MIPS R3000A) binary: code, functions, BIOS calls, hardware, GTE.
+"""Survey a PlayStation or System 12 MIPS binary: code, functions, BIOS calls, hardware, GTE.
 
-The first pass toward the library boundary. It reads a PS-X EXE, or a raw
-overlay given its load address, and reports:
+The first pass toward the library boundary. Reads a PS-X EXE, a raw overlay given its load
+address, or a System 12 program ROM with a board layout, and reports:
 
 - code: found by following control flow from the entry point, every `jal`
   target, `addiu sp, sp, -n` prologues that follow a `jr ra`, and code
@@ -33,6 +33,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from recomp import system12  # noqa: E402
 from recomp.mips import analysis, isa  # noqa: E402
 
 # I/O map (psx-spx, "Memory Map" and "I/O Map"). Start, end (exclusive), group.
@@ -355,7 +356,9 @@ def identify(result: dict, lib_start: int) -> dict[int, tuple[str, str]]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("binary", help="a PS-X EXE, or a raw overlay with --base")
+    parser.add_argument("binary", help="a PS-X EXE, raw overlay with --base or System 12 program ROM")
+    system12.add_arguments(parser)
+    parser.add_argument("--config", help="recompiler JSON with system12 layout and/or extra roots")
     parser.add_argument("--base", type=lambda s: int(s, 0), help="load address of a raw overlay")
     parser.add_argument("--tsv", help="write one row per function to this file")
     parser.add_argument("--sites", help="write one row per hardware access to this file")
@@ -375,9 +378,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.boundary and args.lib_start is None or args.libraries and not (args.identify and args.lib_start is not None):
         parser.error("--boundary needs --lib-start; --libraries needs --lib-start and --identify")
 
-    binary = Binary(args.binary, args.base)
-    roots = {int(x, 0) for x in args.roots.split(",") if x.strip()} if args.roots else None
-    r = scan(binary, roots)
+    try:
+        config = system12.read_config(args)
+        if args.target == "system12":
+            system12.protect_inputs(args, [Path(p) for p in (args.tsv, args.sites, args.boundary, args.libraries) if p])
+            binary, _, _ = system12.read_program(args, config)
+        else:
+            binary = Binary(args.binary, args.base)
+        roots = {int(x, 0) if isinstance(x, str) else x for x in config.get("roots", [])}
+        if args.roots:
+            roots.update(int(x, 0) for x in args.roots.split(",") if x.strip())
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    r = scan(binary, roots or None)
     functions, bios, hardware, gte = r["functions"], r["bios"], r["hardware"], r["gte"]
 
     print(f"{args.binary}: {binary.kind}, {len(binary.code)} bytes at {binary.base:#010x}..{binary.end:#010x}"

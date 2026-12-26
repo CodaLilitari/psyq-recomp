@@ -1,8 +1,8 @@
 # psyq-recomp
 
-A clean-room toolkit for native PC ports of PlayStation games built with Sony's PSY-Q libraries. The plan: translate the game's own MIPS R3000A code into C ahead of time, and stop the PlayStation at the library boundary. Calls into libgpu, libgte, libcd, libspu, libpad, libetc and the rest land in native code. Models of the console's chips exist only as the baseline those replacements are checked against, and are switched off as each family is replaced. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp) and works the same way.
+A clean-room toolkit for native PC ports of **PlayStation** and [**Namco System 12**](docs/system12.md) games. It translates MIPS code into C11 ahead of time and lets each project replace library calls and game systems with portable code. The toolkit supplies native PSY-Q implementations and reference device models for comparison. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp).
 
-**Developer Preview 4 · v0.1.0-preview.4 · 22 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.4) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.3)
+**Developer Preview 5 · v0.1.0-preview.5 · 26 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.5) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.3)
 
 ## Play on Windows or Linux
 
@@ -17,7 +17,9 @@ A clean-room toolkit for native PC ports of PlayStation games built with Sony's 
 | US SLUS-00809 · CUE or raw BIN with XA music · System 12 ZIPs for arcade editions in v0.4.0 | US SLUS-00562 · CUE with all 17 tracks |
 | Guides: [Windows](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) · [Linux](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/linux-launcher.md) | Guides: [Windows](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) · [Linux](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/linux-launcher.md) |
 
-Extract the entire package, open the game’s launcher and select your original US disc image. Choose **Set up and play** for the offline build. Later, open the same file and choose **Play**. The **Controls** page lists keyboard and SDL3 gamepad mappings. Update checks and [MCP control](docs/agent.md) are optional.
+Extract the entire package, open the game’s launcher and select your original disc or the board archives for your edition. Choose **Set up and play** for the offline build. Later, open the same file and choose **Play**. The **Controls** page lists keyboard and SDL3 gamepad mappings. Update checks and [MCP control](docs/agent.md) are optional.
+
+From OpenEhrgeiz v0.4.0, **PlayStation** takes the US disc alone. **Enhanced PSX** can add shared assets from your World archive. **Arcade · World** takes the World archive alone, and **Arcade · US** takes that archive plus the US program. [See the setup guide](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md).
 
 ### OpenMKSF
 
@@ -30,13 +32,11 @@ Extract the entire package, open the game’s launcher and select your original 
 
 Extract the whole ZIP and double-click the EXE beside `app`. Browse for your own matching BIN or single-track CUE with its BIN, then click **Set up and play**. The launcher verifies and builds locally. Open the same EXE to play next time. Both editions keep their own disc copy and save. [Illustrated setup and controls](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/windows-launcher.md) · [ZIP checksums](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.3/SHA256SUMS.txt)
 
-From OpenEhrgeiz v0.4.0, **PlayStation** takes the US disc alone. **Enhanced PSX** can add shared assets from your World archive. **Arcade · World** takes the World archive alone, and **Arcade · US** takes that archive plus the US program. [See the setup guide](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md).
-
 ## Toolkit overview
 
 The toolkit includes disc and control-flow analysis, a MIPS recompiler with overlay support, a C11 runtime and two front ends. Use the headless runner for scripted comparisons or the SDL3 player for interactive runs. The [architecture guide](docs/architecture.md) covers the native PSY-Q replacements and reference device models.
 
-OpenEhrgeiz, OpenTerasKasi and both OpenMKSF editions run through movies, title and gameplay with `--disable-device sio0,cdrom,gpu,mdec,spu,dma,irq,timers`: every model of a PlayStation device is off, and the game's library calls land in native code. Preview 4 is the first release in this state. Each replacement is [checked against the original](#check-a-replacement-against-the-original). The SDL3 GPU renderer supports Vulkan and Direct3D 12, internal scaling from 1× to 8×, expanded widescreen, texture replacement and mouse aiming.
+The PlayStation editions of OpenEhrgeiz, OpenTerasKasi and OpenMKSF run through movies, title and gameplay with `--disable-device sio0,cdrom,gpu,mdec,spu,dma,irq,timers`: every model of a PlayStation device is off, and the game's library calls land in native code. Preview 4 is the first release in this state. Each replacement is [checked against the original](#check-a-replacement-against-the-original). The SDL3 GPU renderer supports Vulkan and Direct3D 12, internal scaling from 1× to 8×, expanded widescreen, texture replacement and mouse aiming.
 
 [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
 
@@ -77,6 +77,15 @@ python -B -m unittest discover tests
 ```
 
 The tests build a synthetic disc and small MIPS programs. For compiled tests, install a C11 compiler such as GCC or Clang, or set `CC`. The emitter tests compare the generated code with an independent interpreter in `tests/mips_ref.py`. The runtime tests exercise interrupts, device models and library calls. SDL tests use `SDL3_DIR` on Windows or `pkg-config sdl3` on Linux. The offscreen renderer test also needs an SDL GPU backend and checks individual pixels at two scales.
+
+## Namco System 12
+
+Pass `--target system12` to the scanner, recompiler and runner. Use a combined program ROM or supply the even and odd byte lanes. The [System 12 guide](docs/system12.md) explains the layout, load image, 4 MiB RAM, 2 MiB VRAM and the adapter each port must supply. **OpenEhrgeiz** uses this path for both arcade revisions. The toolkit can also compare new C implementations against translated functions with [native wrappers](docs/architecture.md#native-wrappers).
+
+```sh
+python -B tools/psxscan.py ../board/mainrom.bin --target system12 --config ../board/board.json
+python -B recomp/psxrecomp.py ../board/mainrom.bin --target system12 --config ../board/board.json --out ../board/gen
+```
 
 ## Survey your own disc
 
@@ -163,7 +172,7 @@ Netplay peers must use the same widescreen projection. The handshake checks it b
 
 ## Offline sessions and packages for Windows and Linux
 
-[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) use the [shared packagers](docs/packaging.md) for [Windows](tools/psxpackage.py) and [Linux](tools/psxpackage_linux.py). Each project selects its own native source files, reference inputs, setup logic and artwork. Create the packages without mounting a game disc. The owner's first run verifies the disc and builds the game locally. [Update checks](tools/psxupdate.py) are optional and installation is a separate decision.
+[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) use the [shared packagers](docs/packaging.md) for [Windows](tools/psxpackage.py) and [Linux](tools/psxpackage_linux.py). Each project selects its own native source files, reference inputs, setup logic and artwork. Create the packages without mounting a game disc. The owner's first run verifies the selected media and builds the game locally. [Update checks](tools/psxupdate.py) are optional and installation is a separate decision.
 
 For those two games, the [MCP adapter](tools/psxmcp.py) uses `--agent` after setup. The [protocol and tests](docs/agent.md) describe how to start a separate player, advance either controller and inspect a rendered frame from a local stdio client.
 
@@ -171,15 +180,15 @@ OpenMKSF ships its [own Windows packager](https://github.com/CodaLilitari/OpenMK
 
 ## No game data, no SDK code
 
-This repository never contains disc images, files from discs, BIOS images, recompiled game code, or any code from Sony's or SN Systems' development kits: no headers, no library objects, no sample code, and no decompiled library code. Each game project tells you how to use your own disc. Rules for contributors, human or AI: [AGENTS.md](AGENTS.md).
+This repository never contains disc images, files from discs, BIOS images, recompiled game code, or any code from Sony's or SN Systems' development kits: no headers, no library objects, no sample code, and no decompiled library code. Each game project tells you how to use your own media. Rules for contributors, human or AI: [AGENTS.md](AGENTS.md).
 
 ## Credits
 
 - **Andrei Kiralv**: project lead
 - **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt handling, the first device models, `libetc` and `libapi` replacements with interrupt-style callback delivery, the replacement checkers (`tools/compare_calls.py`, `tools/compare_streams.py`), the joint analysis of overlays and main program, hooks, game options and scripted pokes, agent sessions in the headless runner with memory access and snapshots (`runtime/agent.h`, `tools/psxagent.py`), the Linux launcher and packages ([docs/packaging.md](docs/packaging.md)), tests, documentation
-- **Vespera** (Antigravity, Google DeepMind): Windows build check and fixes, device-model shutoff gate (`--disable-device`), overlay overrides, clean-room native `libpad`, direct-disc `libcd` with `--instant-cd`, native `libmcrd` over `card.c`, direct `libgpu` bypassing GPU/DMA2/DMA6, direct `libpress` bypassing MDEC/DMA0/DMA1, direct `libspu` bypassing SPU/DMA4, DMA controller shutoff in `libetc`/`libcd` callbacks, the SDL3 GPU hardware-accelerated renderer backend (`runtime/gpu_hw.c`, Vulkan SPIR-V + Direct3D 12 DXIL, HD scaling), clean-room C11 PNG encoder/decoder (`runtime/png_io.c`), VRAM-hashed texture dumping and HD texture replacement packs (`--dump-textures`, `--texture-pack`, `F6`), true expanded-FOV 16:9 GTE widescreen projection with smart FMV/2D pillarboxing (`--widescreen`, `F3`), and mouse/WASD input with per-frame game aiming hook (`--mouse`, `--kb-layout`, `F5`)
+- **Vespera** (Antigravity, Google DeepMind): Windows build check and fixes, device-model shutoff gate (`--disable-device`), overlay overrides, clean-room native `libpad`, direct-disc `libcd` with `--instant-cd`, native `libmcrd` over `card.c`, direct `libgpu` bypassing GPU/DMA2/DMA6, direct `libpress` bypassing MDEC/DMA0/DMA1, direct `libspu` bypassing SPU/DMA4, DMA controller shutoff in `libetc`/`libcd` callbacks, the SDL3 GPU hardware-accelerated renderer backend (`runtime/gpu_hw.c`, Vulkan SPIR-V + Direct3D 12 DXIL, HD scaling), clean-room C11 PNG encoder/decoder (`runtime/png_io.c`), VRAM-hashed texture dumping and HD texture replacement packs (`--dump-textures`, `--texture-pack`, `F6`), true expanded-FOV 16:9 GTE widescreen projection with smart FMV/2D pillarboxing (`--widescreen`, `F3`), and mouse/WASD input with per-frame game aiming hook (`--mouse`, `--kb-layout`, `F5`). Vespera also developed the original System 12 support for OpenEhrgeiz, including memory expansion, board hooks and local audio packs.
 - **Muse Code** (muse-wonder-full-1.0, by Meta): host fibers and fiber-safe stopping, the GTE commands, VRAM and the CPU renderer, MDEC, SPU with reverb and XA, SDL3 play front end, memory cards, initial Phase 4 replacements, tests
-- **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests. Further contributions include MIPS control flow, shared offline and online checks, GUI task cancellation and two-player input. Coda also developed the Windows packaging and update helpers, offline controller protocol, MCP adapter and tests. Recent contributions include native wrappers, board synchronization, audio pack playback fixes and multi-edition packaging.
+- **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests. Further contributions include MIPS control flow, shared offline and online checks, GUI task cancellation and two-player input. Coda also developed the Windows packaging and update helpers, offline controller protocol, MCP adapter and tests. Recent contributions include native wrappers, board synchronization, audio pack playback fixes, multi-edition packaging and the explicit System 12 target.
 
 ## License
 

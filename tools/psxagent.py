@@ -72,10 +72,14 @@ def schedule(text: str, start: int) -> list[tuple[str, int, int]]:
 class Agent:
     """One paused game. `state` is the last reply: its frame, its cycle count and the buttons held."""
 
-    def __init__(self, runner, exe, disc=None, stack=None, disable=(), options=None, vram_in=None):
+    def __init__(self, runner, exe, disc=None, stack=None, disable=(), options=None, vram_in=None, *, target=None):
+        if target not in (None, "psx", "system12"):
+            raise ValueError("target must be psx or system12")
         self.folder = tempfile.TemporaryDirectory(prefix="psxagent-")
         self.log = Path(self.folder.name) / "runner.log"
         command = [str(Path(runner).resolve()), str(Path(exe).resolve()), "--agent-stdio"]
+        if target:
+            command += ["--target", target]
         if disc:
             command += ["--disc", str(Path(disc).resolve())]
         if stack:
@@ -180,7 +184,7 @@ class Agent:
         return frame_png(self.shot())[0]
 
     def ram(self) -> bytes:
-        """The 2 MB of main RAM."""
+        """Main RAM, 2 MiB by default or 4 MiB for System 12."""
         return self._file("ram", "agent.ram")
 
     def peek(self, address: int, count: int = 1) -> list[int]:

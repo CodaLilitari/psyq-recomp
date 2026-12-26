@@ -103,6 +103,12 @@ Updated 21 December 2026.
   - **Two-player netplay.** [net.c](../runtime/net.c) exchanges controller input over direct UDP or a relay. The handshake rejects mismatched projection modes. F3 stays locked online because the expanded GTE projection changes game-visible coordinates. Peers compare state fingerprints every [30 frames](../runtime/net.h).
 - **Tests.** The [test suite](../tests) includes generated C against the independent MIPS interpreter, BIOS and device behavior, library replacements, disc parsing, overlays, input and network synchronization. [Front-end tests](../tests/test_frontends.py) exercise runner errors, budgets and Escape. See the [test prerequisites](../README.md#try-the-tools-without-a-disc) for C11, SDL3 and GPU support.
 
+## Namco System 12
+
+A [System 12 layout](system12.md) describes the program that the board bootstrap copies to RAM. The scanner and compiler share the [ROM reader](../recomp/system12.py) and use the existing MIPS instruction analysis and C emitter. Overlay discovery inherits the main program's 4 MiB address range. The compiler writes a private load image with a PS-X EXE header for the shared [loader](../runtime/runner.h). Both runners set the memory sizes before reading it. Input scripts, offline agents and VRAM transfers see the selected capacities.
+
+A program ROM is only part of a board. Global functions in [devices.h](../runtime/devices.h) let a port supply bus handlers without teaching the toolkit a game's memory map. The project owns ROM identification, bank switching, board-specific sound and other peripherals. Keep the full board identity for synchronization even if two regions happen to share an executable.
+
 ## Native wrappers
 
 An override takes over an entry. A hook observes an entry before its usual body. A wrapper chooses whether to call the original. Supply an address-to-name map under `wrappers` or under `overlay_wrappers` by overlay name. Use one binding per entry. [Configuration parsing](../recomp/psxrecomp.py) checks for collisions. The [emitter](../recomp/mips/emit.py) builds a second, private entry for the original and passes it to the wrapper.

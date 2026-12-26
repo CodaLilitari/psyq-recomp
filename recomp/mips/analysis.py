@@ -39,6 +39,7 @@ class Image:
         data = data[:len(data) & ~3]
         self.base, self.code, self.entry, self.kind, self.tables = base, data, entry, kind, tables
         self.header = header or {}
+        self.ram_bytes = tables.ram_bytes if tables is not None else 0x200000
         self.words = struct.unpack_from(f"<{len(data) // 4}I", data)
         self.end = base + len(data)
         self._insns: dict[int, isa.Insn] = {}
@@ -412,7 +413,7 @@ def whole_function(image: Image, start: int, code: set[int], functions: set[int]
             for target in targets:
                 if not image.contains(target):
                     # Another image's code, or nothing: only main memory can hold it.
-                    if not 0x80010000 <= target < 0x80200000 or insn.kind not in (isa.JUMP, isa.CALL):
+                    if not 0x80010000 <= target < 0x80000000 + image.ram_bytes or insn.kind not in (isa.JUMP, isa.CALL):
                         return None
                     leaves = leaves or insn.kind == isa.JUMP
                 elif target in functions and target != start:

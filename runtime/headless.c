@@ -137,11 +137,11 @@ static int usage(void) {
                     "[--poke FRAME:ADDRESS=VALUE] [--option NAME=VALUE] [--p2] "
                     "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm] [--sound FILE.wav] "
                     "[--ram FILE.bin] [--watch FILE:ADDR[,ADDR...]] [--card FILE.mcd] [--card2 FILE.mcd] "
-                    "[--disable-device NAMES] [--instant-cd] [--vram-2mb] [--ram-4mb] "
+                    "[--disable-device NAMES] [--instant-cd] [--target psx|system12] [--vram-2mb] [--ram-4mb] "
                     "[--audio-pack DIR] [--dump-audio DIR] [--host [ADDR:]PORT] [--join HOST[:PORT]] "
                     "[--relay HOST[:PORT] --room CODE [--relay-host]] [--input-delay N] [--net-log FILE] "
                     "[--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]\n"
-                    "       headless GAME.EXE --agent-stdio [--disc FILE] [--stack ADDR] [--disable-device NAMES] "
+                    "       headless GAME.EXE --agent-stdio [--target psx|system12] [--disc FILE] [--stack ADDR] [--disable-device NAMES] "
                     "[--vram-in FILE] [--option NAME=VALUE]\n");
     return PSX_RUN_USAGE;
 }
@@ -185,11 +185,6 @@ static int run(int argc, char **argv, int agent) {
         stack = start.stack;
         argc = 0;
     }
-    /* Apply machine capacity switches first so --poke and --vram-in work regardless of flag order. */
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--vram-2mb")) psx_gpu_set_vram_2mb(1);
-        else if (!strcmp(argv[i], "--ram-4mb")) psx_memory_set_ram_4mb(1);
-    }
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace = argv[++i];
         else if (!strcmp(argv[i], "--report") && i + 1 < argc) report = argv[++i];
@@ -227,6 +222,9 @@ static int run(int argc, char **argv, int agent) {
             psx_device_disable(mask);
         }
         else if (!strcmp(argv[i], "--instant-cd")) psx_libcd_direct_set_instant(1);
+        else if (!strcmp(argv[i], "--target") && i + 1 < argc) {
+            if (!set_runner_target(argv[++i])) return usage();
+        }
         else if (!strcmp(argv[i], "--vram-2mb")) psx_gpu_set_vram_2mb(1);
         else if (!strcmp(argv[i], "--ram-4mb")) psx_memory_set_ram_4mb(1);
         else if (!strcmp(argv[i], "--audio-pack") && i + 1 < argc && n_audio_dirs < 8u)
@@ -237,32 +235,17 @@ static int run(int argc, char **argv, int agent) {
         else exe = argv[i];
     }
     if (!exe) return usage();
+    if (!check_cli_pokes(&script)) return PSX_RUN_USAGE;
     int online_modes = (net_host_arg != NULL) + (net_join_arg != NULL) + (net_relay_arg != NULL);
     if (online_modes > 1) {
         fprintf(stderr, "choose at most one of --host, --join, or --relay\n");
         return PSX_RUN_USAGE;
     }
 
-    FILE *f = fopen(exe, "rb");
-    if (!f) { perror(exe); return PSX_RUN_ERROR; }
-    uint8_t header[0x800];
-    if (fread(header, 1, sizeof header, f) != sizeof header || memcmp(header, "PS-X EXE", 8)) {
-        fprintf(stderr, "%s: not a PS-X EXE\n", exe);
-        return PSX_RUN_ERROR;
-    }
     uint32_t h[10];
-    memcpy(h, header + 0x10, sizeof h);
-    uint32_t pc0 = h[0], gp0 = h[1], t_addr = h[2], t_size = h[3], b_addr = h[6], b_size = h[7];
+    if (load_runner_image(exe, h)) return PSX_RUN_ERROR;
+    uint32_t pc0 = h[0], gp0 = h[1], t_addr = h[2], t_size = h[3];
     uint32_t s_addr = h[8], s_size = h[9];
-
-    psx_memory_reset();
-    uint32_t text = t_addr & psx_ram_mask;
-    if (text + t_size > psx_ram_size() || fread(psx_ram + text, 1, t_size, f) != t_size) {
-        fprintf(stderr, "%s: text does not fit or is short\n", exe);
-        return PSX_RUN_ERROR;
-    }
-    fclose(f);
-    if (b_addr && b_size) memset(psx_ram + (b_addr & psx_ram_mask), 0, b_size);
     if (online_modes || p2_connect) psx_pad_connected[1] = 1;
     psx_devices_reset();
     if (dump_audio) psx_audio_pack_set_dump_dir(dump_audio);
@@ -408,6 +391,7 @@ static int run(int argc, char **argv, int agent) {
     fprintf(out, "registers:");
     for (int i = 0; i < 32; i++) fprintf(out, "%s r%-2d=%08x", i % 8 ? "" : "\n ", i, c->r[i]);
     fprintf(out, "\n  hi=%08x lo=%08x SR=%08x\n", c->hi, c->lo, c->cop0[COP0_SR]);
+    report_target(out);
     psx_overflow_report(out);
     psx_bios_report(out);
     psx_gpu_report(out);

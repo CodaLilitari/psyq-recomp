@@ -369,7 +369,8 @@ static int agent_look(const char *line, uint64_t frame) {
         uint32_t address, value;
         p = line + 5;
         if (!agent_word(&p, ' ', &address) || !agent_word(&p, 0, &value) ||
-            !add_poke(&agent_history, frame, address, value)) agent_reply("poke needs an address in main RAM and a word");
+            !add_poke(&agent_history, frame, address, value, psx_ram_size()))
+            agent_reply("poke needs an address in main RAM and a word");
         else { write_ram_word(address, value); agent_reply(NULL); }
     } else if (!strncmp(line, "snap ", 5) || !strncmp(line, "load ", 5) || !strncmp(line, "drop ", 5)) {
         const char *name = line + 5;
@@ -468,6 +469,8 @@ static int agent_arguments(int argc, char **argv, int json_mode, agent_start *st
             disabled = 1;
         } else if (!strcmp(arg, "--option") && i + 1 < argc) {
             if (!parse_game_option(argv[++i])) return PSX_RUN_USAGE;
+        } else if (!strcmp(arg, "--target") && i + 1 < argc) {
+            if (!set_runner_target(argv[++i])) return PSX_RUN_USAGE;
         } else if (!strcmp(arg, "--vram-2mb")) {
             psx_gpu_set_vram_2mb(1);
         } else if (!strcmp(arg, "--ram-4mb")) {
