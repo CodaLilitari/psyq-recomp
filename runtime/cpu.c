@@ -186,6 +186,23 @@ void psx_stop_leave(void) {
     longjmp(stop_jump, 1);
 }
 
+/* Some platforms need game-specific files before any translated code runs.
+ * Return a controlled startup error if the adapter rejects them. */
+int psx_try_init(psx_cpu *c, void (*init)(psx_cpu *)) {
+    if (running) return -1;
+    psx_stop_pending = 0;
+    running = 1;
+    if (setjmp(stop_jump) != 0) {
+        running = 0;
+        psx_stop_pending = 0;
+        fprintf(stderr, "Game initialization failed: %s\n", psx_last_run.message);
+        return -1;
+    }
+    init(c);
+    running = 0;
+    return 0;
+}
+
 psx_stop_kind psx_run_from(psx_cpu *c, uint32_t entry) {
     memset(&psx_last_run, 0, sizeof psx_last_run);
     psx_stop_pending = 0;

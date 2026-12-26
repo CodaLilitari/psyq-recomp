@@ -14,9 +14,9 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
-#include <direct.h>
 #include <windows.h>
 #else
+#include <stdatomic.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #endif
@@ -66,7 +66,12 @@ static uint32_t xa_count, xa_cap;
 static char *pack_dir_str;
 static char *dump_dir_str;
 static int pack_loaded;
-static volatile int bgm_enabled = 1;
+/* The event thread changes the music choice, the guest owns the stream cursor. */
+#ifdef _WIN32
+static volatile LONG bgm_enabled = 1;
+#else
+static atomic_int bgm_enabled = 1;
+#endif
 static uint32_t stat_vag_hits, stat_xa_hits;
 
 static spu_write_rec spu_writes[SPU_WRITE_SLOTS];
@@ -164,7 +169,7 @@ static int has_wav_ext(const char *name) {
 static void make_dir(const char *dir) {
     if (!dir || !*dir) return;
 #ifdef _WIN32
-    _mkdir(dir);
+    CreateDirectoryA(dir, NULL);
 #else
     mkdir(dir, 0755);
 #endif
@@ -475,7 +480,7 @@ void psx_audio_pack_unload(void) {
     free(pack_dir_str); pack_dir_str = NULL;
     free(logged_hashes); logged_hashes = NULL; logged_cap = logged_count = 0;
     pack_loaded = 0;
-    bgm_enabled = 1;
+    psx_audio_pack_set_bgm_enabled(1);
     stat_vag_hits = stat_xa_hits = 0;
     psx_audio_pack_spu_reset();
     psx_audio_pack_xa_reset();
@@ -483,6 +488,11 @@ void psx_audio_pack_unload(void) {
 
 int psx_audio_pack_load(const char *dir) {
     psx_audio_pack_unload();
+    return psx_audio_pack_add(dir);
+}
+
+/* Called only during startup, before the SDL and guest threads share the catalog. */
+int psx_audio_pack_add(const char *dir) {
     if (!dir || !*dir) return -1;
 #ifdef _WIN32
     DWORD attr = GetFileAttributesA(dir);
@@ -491,18 +501,31 @@ int psx_audio_pack_load(const char *dir) {
     struct stat st;
     if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
 #endif
-    pack_dir_str = dup_str(dir);
+    if (!pack_dir_str) pack_dir_str = dup_str(dir);
     scan_dir_recursive(dir);
     rebuild_vag_htab();
     pack_loaded = (vag_count > 0u || xa_count > 0u);
-    bgm_enabled = 1;
+    psx_audio_pack_set_bgm_enabled(1);
     return 0;
 }
 
 int psx_audio_pack_loaded(void) { return pack_loaded; }
 
-void psx_audio_pack_set_bgm_enabled(int enabled) { bgm_enabled = enabled ? 1 : 0; }
-int psx_audio_pack_bgm_enabled(void) { return pack_loaded && bgm_enabled; }
+void psx_audio_pack_set_bgm_enabled(int enabled) {
+#ifdef _WIN32
+    InterlockedExchange(&bgm_enabled, !!enabled);
+#else
+    atomic_store_explicit(&bgm_enabled, !!enabled, memory_order_relaxed);
+#endif
+}
+
+int psx_audio_pack_bgm_enabled(void) {
+#ifdef _WIN32
+    return pack_loaded && InterlockedCompareExchange(&bgm_enabled, 0, 0);
+#else
+    return pack_loaded && atomic_load_explicit(&bgm_enabled, memory_order_relaxed);
+#endif
+}
 
 void psx_audio_pack_set_dump_dir(const char *dir) {
     free(dump_dir_str);
@@ -674,7 +697,7 @@ int psx_audio_pack_xa_sector(uint32_t start_lba, uint32_t file_lba, uint8_t file
                     start_lba, file_lba, (unsigned)file, (unsigned)chan);
         }
     }
-    if (!pack_loaded || !bgm_enabled || xa_count == 0u || !out_stereo || out_pairs == 0u) return 0;
+    if (!pack_loaded || xa_count == 0u || !out_stereo || out_pairs == 0u) return 0;
 
     int idx = find_xa_index(start_lba, file_lba, file, chan);
     if (idx < 0) return 0;
@@ -695,6 +718,12 @@ int psx_audio_pack_xa_sector(uint32_t start_lba, uint32_t file_lba, uint8_t file
     uint64_t limit_fp = (uint64_t)nframes << 32;
     uint64_t step_fp = ((uint64_t)wav->sample_rate << 32) / 44100ull;
 
+    /* Keep position even when playing the disc. A later F7 should switch at
+     * the current sector, without resuming an earlier point in the song. */
+    if (!psx_audio_pack_bgm_enabled()) {
+        xa_pos_fp = (xa_pos_fp + step_fp * out_pairs) % limit_fp;
+        return 0;
+    }
     if (wav->sample_rate == 44100u && wav->channels == 2u) {
         uint32_t pos = (uint32_t)(xa_pos_fp >> 32) % nframes;
         for (unsigned i = 0; i < out_pairs; i++) {
@@ -712,16 +741,16 @@ int psx_audio_pack_xa_sector(uint32_t start_lba, uint32_t file_lba, uint8_t file
             if (wav->channels == 2u) {
                 int32_t l0 = wav->samples[2u * i0], l1 = wav->samples[2u * i1];
                 int32_t r0 = wav->samples[2u * i0 + 1], r1 = wav->samples[2u * i1 + 1];
-                out_stereo[2u * i]     = (int16_t)(l0 + (((l1 - l0) * frac) >> 16));
-                out_stereo[2u * i + 1] = (int16_t)(r0 + (((r1 - r0) * frac) >> 16));
+                out_stereo[2u * i]     = (int16_t)(l0 + (((int64_t)(l1 - l0) * frac) >> 16));
+                out_stereo[2u * i + 1] = (int16_t)(r0 + (((int64_t)(r1 - r0) * frac) >> 16));
             } else {
                 int32_t m0 = wav->samples[i0], m1 = wav->samples[i1];
-                int16_t s = (int16_t)(m0 + (((m1 - m0) * frac) >> 16));
+                int16_t s = (int16_t)(m0 + (((int64_t)(m1 - m0) * frac) >> 16));
                 out_stereo[2u * i]     = s;
                 out_stereo[2u * i + 1] = s;
             }
             pos_fp += step_fp;
-            if (pos_fp >= limit_fp) pos_fp -= limit_fp;
+            if (pos_fp >= limit_fp) pos_fp %= limit_fp;
         }
         xa_pos_fp = pos_fp;
     }
@@ -739,5 +768,5 @@ void psx_audio_pack_report(FILE *out) {
     if (!pack_loaded || !out) return;
     fprintf(out, "audio pack: %u VAGs (%u hits), %u XA tracks (%u sector hits, BGM %s) from %s\n",
             vag_count, stat_vag_hits, xa_count, stat_xa_hits,
-            bgm_enabled ? "pack" : "original-PSX", pack_dir_str ? pack_dir_str : "?");
+            psx_audio_pack_bgm_enabled() ? "pack" : "original-PSX", pack_dir_str ? pack_dir_str : "?");
 }

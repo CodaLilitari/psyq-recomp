@@ -306,6 +306,26 @@ static int run_guest(void) {
         for (unsigned slot = 0; slot < 2; slot++)
             if (arg_cards[slot] && psx_card_open(slot, arg_cards[slot])) return PSX_RUN_ERROR;
     }
+    if (arg_trace) {
+        psx_trace = fopen(arg_trace, "w");
+        if (!psx_trace) { perror(arg_trace); return PSX_RUN_ERROR; }
+    }
+    psx_frame_hook = agent_output ? agent_frame : on_frame;
+    if (!muted) psx_spu_sink = on_audio;
+
+    psx_cpu *c = &guest_cpu;
+    memset(c, 0, sizeof *c);
+    uint32_t stack = arg_stack ? arg_stack : (s_addr ? s_addr + s_size : 0x801FFF00u);
+    c->r[29] = stack;
+    c->r[30] = stack;
+    c->r[28] = gp0;
+    c->cop0[COP0_SR] = 0x00000401u;
+    psx_register_functions(recomp_functions, recomp_function_count);
+    psx_register_overlays(recomp_overlays, recomp_overlay_count);
+    psx_bios_init(c);
+    if (psx_try_init(c, psx_game_init)) return PSX_RUN_ERROR;
+    if (unknown_game_option()) return PSX_RUN_USAGE;
+    /* Board adapters select memory sizes and identify their ROM set during init. */
     if (online_modes) {
         uint64_t identity = psx_net_identity(recomp_functions, recomp_function_count,
                                              recomp_overlays, recomp_overlay_count, pc0);
@@ -354,25 +374,6 @@ static int run_guest(void) {
         }
         fprintf(stderr, "netplay: connected (%s)\n", psx_net_status(net_session));
     }
-    if (arg_trace) {
-        psx_trace = fopen(arg_trace, "w");
-        if (!psx_trace) { perror(arg_trace); return PSX_RUN_ERROR; }
-    }
-    psx_frame_hook = agent_output ? agent_frame : on_frame;
-    if (!muted) psx_spu_sink = on_audio;
-
-    psx_cpu *c = &guest_cpu;
-    memset(c, 0, sizeof *c);
-    uint32_t stack = arg_stack ? arg_stack : (s_addr ? s_addr + s_size : 0x801FFF00u);
-    c->r[29] = stack;
-    c->r[30] = stack;
-    c->r[28] = gp0;
-    c->cop0[COP0_SR] = 0x00000401u;
-    psx_register_functions(recomp_functions, recomp_function_count);
-    psx_register_overlays(recomp_overlays, recomp_overlay_count);
-    psx_bios_init(c);
-    psx_game_init(c);
-    if (unknown_game_option()) return PSX_RUN_USAGE;
     psx_trace_event(0, "start: %s entry %08x, text %08x+%x, gp %08x, sp %08x, SR %08x, %u functions, disc %s",
                     arg_exe, pc0, t_addr, t_size, gp0, stack, c->cop0[COP0_SR], recomp_function_count,
                     arg_disc ? arg_disc : "none");
@@ -624,7 +625,8 @@ int main(int argc, char **argv) {
     }
     const char *report = NULL, *frame = NULL, *gpu_driver = NULL;
     const char *dump_tex_dir = NULL, *tex_pack_dir = NULL;
-    const char *audio_pack_dir = NULL, *dump_audio_dir = NULL;
+    unsigned n_audio_dirs = 0;
+    const char *audio_dirs[8], *dump_audio_dir = NULL;
     int scale = -1, options = 0;     /* -1 = as large as suits the screen */
     /* Apply machine capacity switches first so --poke and --vram-in work regardless of flag order. */
     for (int i = 1; i < argc; i++) {
@@ -729,7 +731,8 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--vram-2mb")) psx_gpu_set_vram_2mb(1);
         else if (!strcmp(argv[i], "--ram-4mb")) psx_memory_set_ram_4mb(1);
-        else if (!strcmp(argv[i], "--audio-pack") && i + 1 < argc) audio_pack_dir = argv[++i];
+        else if (!strcmp(argv[i], "--audio-pack") && i + 1 < argc && n_audio_dirs < 8u)
+            audio_dirs[n_audio_dirs++] = argv[++i];
         else if (!strcmp(argv[i], "--dump-audio") && i + 1 < argc) dump_audio_dir = argv[++i];
         else if (!strcmp(argv[i], "--mouse")) use_mouse = 1;
         else if (!strcmp(argv[i], "--mouse-sens") && i + 1 < argc) {
@@ -774,8 +777,9 @@ int main(int argc, char **argv) {
     }
     if (arg_mscript && load_mouse_script(arg_mscript)) return PSX_RUN_ERROR;
     if (dump_audio_dir) psx_audio_pack_set_dump_dir(dump_audio_dir);
-    if (audio_pack_dir && psx_audio_pack_load(audio_pack_dir) != 0) {
-        fprintf(stderr, "%s: cannot open audio pack directory\n", audio_pack_dir);
+    for (unsigned i = 0; i < n_audio_dirs; ++i) {
+        if (psx_audio_pack_add(audio_dirs[i]) == 0) continue;
+        fprintf(stderr, "%s: cannot open audio pack directory\n", audio_dirs[i]);
         return PSX_RUN_ERROR;
     }
     kb_wasd = (kb_layout_opt >= 0) ? kb_layout_opt : use_mouse;

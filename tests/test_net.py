@@ -34,10 +34,14 @@ static void fail(const char *msg) {
     exit(1);
 }
 
+static uint64_t board_value = 7;
+static uint64_t board_state(void) { return board_value; }
+
 static int run_pair(int use_relay, uint16_t relay_port, int force_desync, int wrong_ident) {
     char err[256] = "";
     uint64_t ident = psx_net_identity(NULL, 0, NULL, 0, 0x80010000u);
     if (wrong_ident == 2) psx_gte_set_widescreen(3, 4);
+    if (wrong_ident == 3) psx_net_extension(0x12345678u, board_state);
     uint64_t remote = psx_net_identity(NULL, 0, NULL, 0, 0x80010000u);
     if (wrong_ident == 1) remote ^= 1ull;
     psx_net *host = NULL, *guest = NULL;
@@ -167,6 +171,12 @@ static int test_p2_libpad(void) {
     psx_ram[0x1234] ^= 0x01u;
     uint64_t h3 = psx_net_state_hash(&cpu);
     if (h3 == h1) fail("state hash did not detect RAM bit flip");
+    psx_net_extension(81u, board_state);
+    uint64_t ha = psx_net_state_hash(&cpu);
+    board_value++;
+    if (ha == psx_net_state_hash(&cpu)) fail("external state was ignored");
+    psx_net_extension(0, NULL);
+    if (h3 != psx_net_state_hash(&cpu)) fail("external state was not detached");
     return 0;
 }
 
@@ -175,6 +185,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "direct")) return run_pair(0, 0, 0, 0);
     if (!strcmp(argv[1], "desync")) return run_pair(0, 0, 1, 0);
     if (!strcmp(argv[1], "projection")) return run_pair(0, 0, 0, 2);
+    if (!strcmp(argv[1], "board")) return run_pair(0, 0, 0, 3);
     if (!strcmp(argv[1], "refused")) return run_pair(0, 0, 0, 1);
     if (!strcmp(argv[1], "relay") && argc >= 3) return run_pair(1, (uint16_t)atoi(argv[2]), 0, 0);
     if (!strcmp(argv[1], "p2")) return test_p2_libpad();
@@ -232,6 +243,10 @@ class NetplayRuntimeTests(unittest.TestCase):
 
     def test_mismatched_projection_refused_before_first_frame(self):
         r = self._run("projection")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_external_identity_refusal(self):
+        r = self._run("board")
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_build_identity_refusal(self):

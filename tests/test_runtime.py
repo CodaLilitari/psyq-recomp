@@ -528,6 +528,16 @@ class Runtime(unittest.TestCase):
         self.assertIn(f"integer overflows wrapped: 3, the first at {a.labels['first']:08x} (function {BASE:08x})",
                       self.last_stderr)
 
+    def test_failed_game_initialization_can_be_retried_before_running(self):
+        a = Asm(BASE)
+        a.label("main")
+        a.addiu(V0, A0, 2)
+        a.jr(RA)
+        a.nop()
+        stop, regs, _ = self.run_program(a, "main", "init_retry", {"HARNESS_TRY_INIT": "1"})
+        self.assertEqual((stop, regs[V0]), (5, 42))
+        self.assertIn("Game initialization failed: test board is missing", self.last_stderr)
+
     def test_vblank_interrupt_reaches_a_custom_exit(self):
         """The libetc pattern: SaveState + SetCustomExitFromException, then interrupts arrive there."""
         a = Asm(BASE)

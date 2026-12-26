@@ -81,6 +81,13 @@ def check_players(app: Path, setup, host, work: Path, gpu: bool):
         if colours(work / "frame.ppm") != {SHOWN}:
             raise SystemExit(f"{player.name} drew something else: {sorted(colours(work / 'frame.ppm'))[:4]}")
         print(f"{player.name}: built and run", flush=True)
+    for target in getattr(setup, "BOARD_TARGETS", ()):
+        # A synthetic program should link but cannot boot a board without its local ROMs.
+        board = work / setup.player(target)
+        run(tools.link(target, board, sources), work, env=tools.env)
+        run([board, "TEST.EXE", "--renderer", "cpu", "--unthrottled", "--frames", "5"], work,
+            expected=70, env=dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy"))
+        print(f"{board.name}: missing board media refused", flush=True)
     for driver in ("direct3d12", "vulkan") if host.WINDOWS else ("vulkan",):
         done = start([player, "TEST.EXE", "--renderer", "gpu", "--gpu-driver", driver, "--unthrottled", "--frames", "60",
                       "--frame", "gpu.ppm"], work, env=dict(os.environ, SDL_AUDIO_DRIVER="dummy"))
@@ -92,18 +99,20 @@ def check_players(app: Path, setup, host, work: Path, gpu: bool):
             print(f"{player.name}: no {driver} here ({(done.stderr.strip().splitlines() or ['no message'])[-1][:150]})", flush=True)
 
 
-def check_launcher(launcher: Path, pictures: Path, work: Path):
+def check_launcher(launcher: Path, pictures: Path, work: Path, editions=()):
     pictures.mkdir(parents=True, exist_ok=True)
     empty = dict(os.environ, LOCALAPPDATA=str(work / "empty"), XDG_DATA_HOME=str(work / "empty"))
     if "--setup-only" not in run([launcher, "--help"], work):
         raise SystemExit("The launcher's help is missing.")
-    for page in PAGES:
+    for page in (*PAGES, *editions):
         picture = pictures / f"{launcher.stem}-{page}.png"
         run([launcher, "--preview", picture, "--preview-state", page], work)
         if picture.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n" or picture.stat().st_size < 50000:
             raise SystemExit(f"The launcher did not draw its {page} page.")
     run([launcher, "--smoke-test"], work, expected=10, env=empty)
-    print(f"{launcher.name}: {len(PAGES)} pages drawn, asks for a disc", flush=True)
+    for edition in editions:
+        run([launcher, "--smoke-test", "--edition", edition], work, expected=10, env=empty)
+    print(f"{launcher.name}: {len(PAGES) + len(editions)} pages drawn, asks for local media", flush=True)
 
 
 def check_updater(app: Path):
@@ -135,7 +144,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="check ") as temp:
         work = Path(temp).resolve()
         check_players(app, setup_game, psxhost, work, args.gpu)
-        check_launcher(folder / psxhost.program(setup_game.PROJECT), (args.pictures or work / "pictures").resolve(), work)
+        check_launcher(folder / psxhost.program(setup_game.PROJECT), (args.pictures or work / "pictures").resolve(), work,
+                       getattr(setup_game, "EDITION_PAGES", ()))
         check_updater(app)
     print("The package works here.")
 

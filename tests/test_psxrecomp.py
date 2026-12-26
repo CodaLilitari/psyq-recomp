@@ -1,6 +1,7 @@
 """The recompiler's command line on a main program and an overlay that use each other's functions."""
 import contextlib
 import io
+import json
 import re
 import sys
 import tempfile
@@ -47,6 +48,29 @@ def programs() -> tuple[Asm, Asm]:
 
 
 class Overlays(unittest.TestCase):
+    def test_reference_entry_is_private_for_main_and_overlay(self):
+        main, overlay = programs()
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            (work / "main.exe").write_bytes(main.exe("main"))
+            (work / "panel.bin").write_bytes(overlay.assemble())
+            config = {"wrappers": {hex(main.labels["called"]): "on_call"},
+                      "overlay_wrappers": {"panel": {hex(overlay.labels["back"]): "on_return"}}}
+            settings = work / "config.json"
+            settings.write_text(json.dumps(config))
+            cmd = [str(work / "main.exe"), "--out", str(work / "out"), "--config", str(settings),
+                   "--overlay", f"panel={work / 'panel.bin'}@{REGION:#x}"]
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(psxrecomp.main(cmd), 0)
+            for prefix, name in (("recomp", "on_call"), ("ovl_panel", "on_return")):
+                body = (work / f"out/{prefix}_000.c").read_text(encoding="utf-8")
+                self.assertRegex(body, rf"\b{name}\(c, f_\w+_reference, 0x[0-9A-F]{{8}}u\);")
+                self.assertNotIn("_reference", (work / f"out/{prefix}_table.c").read_text(encoding="utf-8"))
+            for key in ["hooks", "overrides"]:
+                settings.write_text(json.dumps({**config, key: {hex(main.labels["called"]): "other"}}))
+                with self.assertRaisesRegex(SystemExit, "wrappers"):
+                    psxrecomp.main(cmd)
+
     def test_functions_used_only_across_images(self):
         main, overlay = programs()
         with tempfile.TemporaryDirectory(prefix="psyq-recomp-overlay-") as folder:

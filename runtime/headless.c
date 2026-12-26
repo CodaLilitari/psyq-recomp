@@ -167,7 +167,8 @@ static int parse_host_arg(const char *spec, char *addr_out, size_t addr_cap, uns
 static int run(int argc, char **argv, int agent) {
     const char *exe = NULL, *trace = NULL, *report = NULL, *disc = NULL, *input = NULL, *input2 = NULL;
     const char *frame = NULL, *sound = NULL, *ram_dump = NULL, *watch = NULL, *vram_in = NULL, *vram_out = NULL;
-    const char *audio_pack = NULL, *dump_audio = NULL;
+    unsigned n_audio_dirs = 0;
+    const char *audio_dirs[8], *dump_audio = NULL;
     const char *cards[2] = {NULL, NULL};
     const char *net_host_arg = NULL, *net_join_arg = NULL, *net_relay_arg = NULL, *net_log_path = NULL;
     uint32_t net_room = 1999;
@@ -228,7 +229,8 @@ static int run(int argc, char **argv, int agent) {
         else if (!strcmp(argv[i], "--instant-cd")) psx_libcd_direct_set_instant(1);
         else if (!strcmp(argv[i], "--vram-2mb")) psx_gpu_set_vram_2mb(1);
         else if (!strcmp(argv[i], "--ram-4mb")) psx_memory_set_ram_4mb(1);
-        else if (!strcmp(argv[i], "--audio-pack") && i + 1 < argc) audio_pack = argv[++i];
+        else if (!strcmp(argv[i], "--audio-pack") && i + 1 < argc && n_audio_dirs < 8u)
+            audio_dirs[n_audio_dirs++] = argv[++i];
         else if (!strcmp(argv[i], "--dump-audio") && i + 1 < argc) dump_audio = argv[++i];
         else if (!strcmp(argv[i], "--trace-reads")) psx_trace_reads = 1;
         else if (argv[i][0] == '-') return usage();
@@ -264,8 +266,9 @@ static int run(int argc, char **argv, int agent) {
     if (online_modes || p2_connect) psx_pad_connected[1] = 1;
     psx_devices_reset();
     if (dump_audio) psx_audio_pack_set_dump_dir(dump_audio);
-    if (audio_pack && psx_audio_pack_load(audio_pack) != 0) {
-        fprintf(stderr, "%s: cannot open audio pack directory\n", audio_pack);
+    for (unsigned i = 0; i < n_audio_dirs; ++i) {
+        if (psx_audio_pack_add(audio_dirs[i]) == 0) continue;
+        fprintf(stderr, "%s: cannot open audio pack directory\n", audio_dirs[i]);
         return PSX_RUN_ERROR;
     }
     if (vram_in && transfer_vram(vram_in, 0)) return PSX_RUN_ERROR;
@@ -287,6 +290,43 @@ static int run(int argc, char **argv, int agent) {
         fprintf(stderr, "a poke or a game option could put online players out of step\n");
         return PSX_RUN_USAGE;
     }
+    if (watch) {
+        const char *colon = strrchr(watch, ':');   /* last: a Windows path has its own */
+        if (!colon) { fprintf(stderr, "--watch needs FILE:ADDR[,ADDR...]\n"); return PSX_RUN_USAGE; }
+        char path[1024];
+        size_t length = (size_t)(colon - watch);
+        if (length >= sizeof path) { fprintf(stderr, "--watch path too long\n"); return PSX_RUN_ERROR; }
+        memcpy(path, watch, length);
+        path[length] = 0;
+        for (const char *p = colon + 1; *p && watch_count < 8;) {
+            char *end;
+            watch_addr[watch_count++] = (uint32_t)strtoul(p, &end, 0);
+            p = *end == ',' ? end + 1 : end;
+        }
+        watch_file = fopen(path, "w");
+        if (!watch_file) { perror(path); return PSX_RUN_ERROR; }
+    }
+    if (watch_input || watch_input2 || pokes || watch_file || online_modes) psx_frame_hook = on_frame;
+    if (agent) psx_frame_hook = agent_frame;
+
+    if (trace) {
+        psx_trace = fopen(trace, "w");
+        if (!psx_trace) { perror(trace); return PSX_RUN_ERROR; }
+    }
+
+    psx_cpu *c = &headless_cpu;
+    memset(c, 0, sizeof *c);
+    if (!stack) stack = s_addr ? s_addr + s_size : 0x801FFF00u;
+    c->r[29] = stack;
+    c->r[30] = stack;
+    c->r[28] = gp0;
+    c->cop0[COP0_SR] = 0x00000401u;    /* interrupts enabled, hardware interrupt line unmasked */
+    psx_register_functions(recomp_functions, recomp_function_count);
+    psx_register_overlays(recomp_overlays, recomp_overlay_count);
+    psx_bios_init(c);
+    if (psx_try_init(c, psx_game_init)) return PSX_RUN_ERROR;
+    if (unknown_game_option()) return agent ? agent_end(PSX_RUN_USAGE, PSX_STOP_EXIT) : PSX_RUN_USAGE;
+    /* Board adapters select memory sizes and identify their ROM set during init. */
     if (online_modes) {
         uint64_t identity = psx_net_identity(recomp_functions, recomp_function_count,
                                              recomp_overlays, recomp_overlay_count, pc0);
@@ -325,42 +365,6 @@ static int run(int argc, char **argv, int agent) {
         }
         fprintf(stderr, "netplay: connected (%s)\n", psx_net_status(net_session));
     }
-    if (watch) {
-        const char *colon = strrchr(watch, ':');   /* last: a Windows path has its own */
-        if (!colon) { fprintf(stderr, "--watch needs FILE:ADDR[,ADDR...]\n"); return PSX_RUN_USAGE; }
-        char path[1024];
-        size_t length = (size_t)(colon - watch);
-        if (length >= sizeof path) { fprintf(stderr, "--watch path too long\n"); return PSX_RUN_ERROR; }
-        memcpy(path, watch, length);
-        path[length] = 0;
-        for (const char *p = colon + 1; *p && watch_count < 8;) {
-            char *end;
-            watch_addr[watch_count++] = (uint32_t)strtoul(p, &end, 0);
-            p = *end == ',' ? end + 1 : end;
-        }
-        watch_file = fopen(path, "w");
-        if (!watch_file) { perror(path); return PSX_RUN_ERROR; }
-    }
-    if (watch_input || watch_input2 || pokes || watch_file || net_session) psx_frame_hook = on_frame;
-    if (agent) psx_frame_hook = agent_frame;
-
-    if (trace) {
-        psx_trace = fopen(trace, "w");
-        if (!psx_trace) { perror(trace); return PSX_RUN_ERROR; }
-    }
-
-    psx_cpu *c = &headless_cpu;
-    memset(c, 0, sizeof *c);
-    if (!stack) stack = s_addr ? s_addr + s_size : 0x801FFF00u;
-    c->r[29] = stack;
-    c->r[30] = stack;
-    c->r[28] = gp0;
-    c->cop0[COP0_SR] = 0x00000401u;    /* interrupts enabled, hardware interrupt line unmasked */
-    psx_register_functions(recomp_functions, recomp_function_count);
-    psx_register_overlays(recomp_overlays, recomp_overlay_count);
-    psx_bios_init(c);
-    psx_game_init(c);
-    if (unknown_game_option()) return agent ? agent_end(PSX_RUN_USAGE, PSX_STOP_EXIT) : PSX_RUN_USAGE;
     psx_trace_event(0, "start: %s entry %08x, text %08x+%x, gp %08x, sp %08x, SR %08x, %u functions, disc %s", exe,
                     pc0, t_addr, t_size, gp0, stack, c->cop0[COP0_SR], recomp_function_count, disc ? disc : "none");
 

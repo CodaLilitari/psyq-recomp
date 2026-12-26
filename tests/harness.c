@@ -301,6 +301,15 @@ static FILE *sound_capture;
 static void sound_sink(const int16_t *stereo, unsigned pairs) {
     if (sound_capture) fwrite(stereo, sizeof(int16_t) * 2, pairs, sound_capture);
 }
+static void fail_setup(psx_cpu *c) {
+    (void)c;
+    psx_stop(PSX_STOP_ERROR, 0, "test board is missing");
+}
+
+static void ready_setup(psx_cpu *c) {
+    c->r[4] = 40;
+}
+
 int main(int argc, char **argv) {
     if (argc < 7) return 2;
     FILE *f = fopen(argv[1], "rb");
@@ -347,6 +356,9 @@ int main(int argc, char **argv) {
         memset(c, 0, sizeof *c);
         memcpy(c->r, regs, sizeof regs);
         psx_bios_init(c);
+        if (getenv("HARNESS_TRY_INIT")) {
+            if (psx_try_init(c, fail_setup) == 0 || psx_try_init(c, ready_setup) != 0) return 3;
+        }
         psx_stop_kind stop = psx_run_from(c, entry);
         printf("%08x %d %08x\n", entry, (int)stop, stop == PSX_STOP_EXIT ? 0 : psx_last_run.stop_pc);
         if (getenv("HARNESS_VERBOSE")) fprintf(stderr, "%08x: %s (%llu cycles, %llu frames)\n", entry,

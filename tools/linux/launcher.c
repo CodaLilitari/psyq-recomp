@@ -52,6 +52,10 @@ extern char **environ;
 typedef struct options {
     bool check, smoke, verify, prepare, setup, play, relay_host, help;
     const char *disc, *mode, *layout, *host, *join, *relay, *room, *delay, *preview, *state;
+#ifdef GAME_EDITIONS
+    const char *edition, *music, *archive, *variant;
+    bool disabled[3];
+#endif
     float scale;
 } options;
 
@@ -95,10 +99,16 @@ static const char *parse(int argc, char **argv, options *o) {
     static char text[160];
     *o = (options){.state = "setup", .scale = 1};
     const struct { const char *name; bool *value; } flags[] = {
+#ifdef GAME_EDITIONS
+        {GAME_TOGGLE_1, &o->disabled[0]}, {GAME_TOGGLE_2, &o->disabled[1]}, {GAME_TOGGLE_3, &o->disabled[2]},
+#endif
         {"--setup", &o->setup}, {"--setup-only", &o->prepare}, {"--check-updates", &o->check}, {"--help", &o->help},
         {"--verify-reference", &o->verify}, {"--smoke-test", &o->smoke}, {"--play", &o->play}, {"--relay-host", &o->relay_host}};
     const char *scale = NULL;
     const struct { const char *name; const char **value; } values[] = {
+#ifdef GAME_EDITIONS
+        {"--edition", &o->edition}, {"--music", &o->music}, {GAME_ARCHIVE, &o->archive}, {GAME_VARIANT, &o->variant},
+#endif
         {"--disc", &o->disc}, {"--mode", &o->mode}, {"--kb-layout", &o->layout}, {"--host", &o->host}, {"--join", &o->join},
         {"--relay", &o->relay}, {"--room", &o->room}, {"--input-delay", &o->delay}, {"--preview", &o->preview},
         {"--preview-state", &o->state}, {"--preview-scale", &scale}};
@@ -122,6 +132,14 @@ static const char *parse(int argc, char **argv, options *o) {
         if (checks) return "Setup checks cannot start an online match.";
         o->play = true;
     }
+#ifdef GAME_EDITIONS
+    if (o->edition && !game_edition(o->edition)) return "Unknown edition. See --help.";
+    if (o->music && !game_music(o->music)) return "Unknown music selection. See --help.";
+#ifdef GAME_MEDIA_OPTIONS
+    const char *error = game_media_options(&o->edition, o->disc, o->archive, o->variant);
+    if (error) return error;
+#endif
+#endif
     return problem(o);
 }
 
@@ -182,7 +200,7 @@ typedef struct job {
     void (*line)(const struct job *j, const char *text, bool error);
 } job;
 
-static const char *arguments[40];
+static const char *arguments[64];
 static int argument_count;
 
 static void add(const char *text) {
@@ -203,6 +221,13 @@ static void python(const char *script) {
 }
 
 static void add_player_options(const options *o) {
+#ifdef GAME_EDITIONS
+    add_value("--edition", o->edition);
+    add_value("--music", o->music);
+    if (o->disabled[0]) add(GAME_TOGGLE_1);
+    if (o->disabled[1]) add(GAME_TOGGLE_2);
+    if (o->disabled[2]) add(GAME_TOGGLE_3);
+#endif
     add_value("--mode", o->mode);
     add_value("--kb-layout", o->layout);
     add_value("--host", o->host);
@@ -292,6 +317,10 @@ static void setup_arguments(const options *o) {
     python("setup_game.py");
     add_player_options(o);
     add_value("--disc", o->disc);
+#ifdef GAME_EDITIONS
+    add_value(GAME_ARCHIVE, o->archive);
+    add_value(GAME_VARIANT, o->variant);
+#endif
     if (o->prepare) add("--setup-only");
     if (o->verify) add("--verify-reference");
     if (o->smoke) add("--smoke-test");
@@ -613,7 +642,7 @@ static void text_field(field *f, const char *hint, float x, float y, float w, bo
 }
 
 /* ---- the pages ---------------------------------------------------------------------------------------------- */
-typedef enum page { MAIN, NETWORK, LOG, CONTROLS, UPDATES } page;
+typedef enum page { MAIN, NETWORK, LOG, CONTROLS, UPDATES, MEDIA } page;
 enum { LINE_EVENT, EXIT_EVENT, FILE_EVENT };
 static Uint32 our_event;
 
@@ -631,14 +660,18 @@ static struct { char address[256], room[16], delay[16]; int role; } connection;
 static char *session;                 /* the log page's text */
 static size_t session_length;
 static float log_scroll;
-static const char *next_program[24];  /* the new release's launcher, to start after this one */
+static const char *next_program[SDL_arraysize(arguments)];  /* the new release's launcher, to start after this one */
 static char next_path[PATH + 256];
 
 static const char *const roles[] = {"Direct host", "Direct join", "Relay host", "Relay join"};
 
 static void show(page p) {
     shown = p;
+#ifdef GAME_EDITIONS
+    ui.focus = p == MEDIA ? 2 : -1;
+#else
     ui.focus = p == MAIN && choosing ? 4 : -1;        /* the disc's path */
+#endif
     ui.held = -1;
     log_scroll = 0;
 }
@@ -648,19 +681,34 @@ static void say_status(const char *text, bool error) {
     status_is_error = error;
 }
 
+#ifdef GAME_EDITIONS
+/* Optional game-owned edition and media pages. Games with one disc keep the original flow. */
+static void rows(const char *const *, int, float, int, bool, void (*)(int));
+static void browse_for(int slot);
+static void begin_play(void);
+static bool save_settings(void);
+static void usual_status(void);
+#include "editions.h"
+#endif
+
 static void usual_status(void) {
     if (busy) return;
+#ifdef GAME_EDITIONS
+    if (edition_status()) return;
+#endif
     say_status(online ? "Use matching builds. Network play is experimental." : mode ? GAME_JOIN :
                choosing ? "The first build may take a few minutes." :
                wasd ? "WASD for movement. Press Enter or Start to begin." : "Arrow keys for movement. Press Enter or Start to begin.", false);
 }
 
+#ifndef GAME_EDITIONS
 static void choose_disc(bool setup) {
     choosing = setup;
     snprintf(setup_label, sizeof setup_label, "%s", setup ? "Set up and play" : "Play");
     usual_status();
     show(MAIN);
 }
+#endif
 
 static void keep_log(const char *text) {
     size_t length = strlen(text);
@@ -688,21 +736,30 @@ static bool save_settings(void) {
     FILE *f = fopen(in(home, "launcher.ini"), "we");
     if (!f) return false;
     fprintf(f, "%s\n%s\n%s\n", modes[mode], wasd ? "wasd" : "classic", automatic ? "check-updates" : "offline");
+#ifdef GAME_EDITIONS
+    save_edition(f);
+#endif
     return !fclose(f);
 }
 
 static void load_settings(options *o) {
-    char lines[3][40] = {"", "", ""};
+    char lines[8][40] = {{0}};
     FILE *f = fopen(in(home, "launcher.ini"), "re");
-    for (int i = 0; f && i < 3 && fgets(lines[i], sizeof lines[i], f); i++) lines[i][strcspn(lines[i], "\r\n")] = 0;
+    for (int i = 0; f && i < 8 && fgets(lines[i], sizeof lines[i], f); i++) lines[i][strcspn(lines[i], "\r\n")] = 0;
     if (f) fclose(f);
     automatic = !strcmp(lines[2], "check-updates");
+#ifdef GAME_EDITIONS
+    load_edition(o, lines);
+#endif
     if (!o->mode && mode_number(lines[0]) >= 0) o->mode = modes[mode_number(lines[0])];
     if (!o->layout && !strcmp(lines[1], "wasd")) o->layout = "wasd";
 }
 
 static options selected(void) {
     options o = {.mode = online ? "solo" : modes[mode], .layout = wasd ? "wasd" : "classic"};
+#ifdef GAME_EDITIONS
+    selected_edition(&o);
+#endif
     if (online) {
         if (connection.role == 0) o.host = connection.address;
         else if (connection.role == 1) o.join = connection.address;
@@ -739,25 +796,40 @@ static void begin(int kind) {
 }
 
 static void SDLCALL on_file(void *data, const char *const *files, int filter) {
-    (void)data; (void)filter;
-    if (!files) push(FILE_EVENT, 0, NULL, 1);
-    else if (files[0]) push(FILE_EVENT, 0, files[0], 0);
+    (void)filter;
+    int slot = (int)(intptr_t)data;
+    if (!files) push(FILE_EVENT, slot, NULL, 1);
+    else if (files[0]) push(FILE_EVENT, slot, files[0], 0);
 }
 
-static void browse(void) {
+static void browse_for(int slot) {
     static const SDL_DialogFileFilter filters[] = {{GAME_FILTER_NAME, GAME_FILTER}, {"All files", "*"}};
+#ifdef GAME_EDITIONS
+    static const SDL_DialogFileFilter other[] = {{GAME_ARCHIVE_LABEL, GAME_ARCHIVE_FILTER}, {"All files", "*"}};
+    if (slot) {
+        SDL_ShowOpenFileDialog(on_file, (void *)(intptr_t)slot, window, other, 2, NULL, false);
+        return;
+    }
+#else
+    (void)slot;
+#endif
     SDL_ShowOpenFileDialog(on_file, NULL, window, filters, 2, NULL, false);
 }
 
 static void begin_play(void) {
     if (busy || previewing || installing) return;
+    static options o;
+    o = selected();
+#ifdef GAME_EDITIONS
+    if (!prepare_media(&o)) return;
+    show(MAIN);
+#else
     static char path[1024];
     snprintf(path, sizeof path, "%s", disc.text + strspn(disc.text, " \"'"));
     for (size_t n = strlen(path); n && strchr(" \"'", path[n - 1]);) path[--n] = 0;
-    if (choosing && !path[0]) { browse(); return; }
-    static options o;
-    o = selected();
+    if (choosing && !path[0]) { browse_for(0); return; }
     o.disc = choosing ? path : NULL;
+#endif
     save_settings();
     busy = true;
     progress_total = 0;
@@ -774,7 +846,7 @@ static void show_offer(void) {
     snprintf(update_text, sizeof update_text, "Install the new release in a separate folder next to this one?\n\n"
              "This downloads the Linux package and checks it before opening the new launcher. Your current version stays "
              "in its folder. Both versions use the same local game files and saves.%s",
-             choosing ? "\n\nSelect your disc in the new launcher to finish setup." : "");
+             choosing ? "\n\nSelect your files in the new launcher to finish setup." : "");
     show(UPDATES);
 }
 
@@ -836,7 +908,7 @@ static void main_page(void) {
     static const char *const names[] = {"Solo", "Two players", "Keyboard + pad", "Online\u2026"};
     const float top = BANNER;
     int still = busy ? DISABLED : 0;
-    write_text(choosing ? installed ? "Change your disc" : "One-time setup" : "Ready to play", 40, top + 19, 440, 24, 1, GAME_TEXT);
+    write_text(choosing ? installed ? "Change your files" : "One-time setup" : "Ready to play", 40, top + 19, 440, 24, 1, GAME_TEXT);
     if (check_box("Auto update checks", 516, top + 2, 160, 32, automatic, !busy)) {
         automatic = !automatic;
         if (save_settings()) snprintf(check_status, sizeof check_status, "%s", automatic ? "Daily checks enabled at startup." : "Automatic checks off.");
@@ -849,20 +921,26 @@ static void main_page(void) {
         if (offer[0]) show_offer(); else check_updates(true);
         return;
     }
+#ifdef GAME_EDITIONS
+    if (edition_panel(top, still)) return;
+    const float players = top + 196;
+#else
     write_text(choosing ? GAME_NEED : "Your disc is installed on this PC. Choose your players, then press Play.",
                40, top + 53, 768, 14, 0, GAME_SOFT);
     if (choosing) {
         text_field(&disc, GAME_DROP, 40, top + 78, installed ? 450 : 601, !busy);
-        if (button("Browse\u2026", installed ? 500 : 653, top + 78, installed ? 141 : 155, 46, still)) browse();
+        if (button("Browse\u2026", installed ? 500 : 653, top + 78, installed ? 141 : 155, 46, still)) browse_for(0);
         if (installed && button("Use installed", 653, top + 78, 155, 46, still)) { choose_disc(false); return; }
     } else {
         stroke(46, top + 101, 46, top + 101, 8, GAME_ACCENT);
         write_text("Local installation     /     " GAME_SERIAL "     /     US retail", 64, top + 101, 560, 15, 1, GAME_ACCENT);
         if (button("Change disc", 653, top + 78, 155, 46, still)) { choose_disc(true); return; }
     }
-    write_text("PLAYERS", 40, top + 156, 220, 12, 1, GAME_ACCENT);
-    write_line(check_status, strlen(check_status), 262, top + 156, 546, 13, 0, RIGHT, GAME_SOFT);
-    rows(names, 4, top + 176, online ? 3 : mode, !busy, set_mode);
+    const float players = top + 176;
+#endif
+    write_text("PLAYERS", 40, players - 16, 220, 12, 1, GAME_ACCENT);
+    write_line(check_status, strlen(check_status), 262, players - 16, 546, 13, 0, RIGHT, GAME_SOFT);
+    rows(names, 4, players, online ? 3 : mode, !busy, set_mode);
     if (shown != MAIN) return;
     char hint[400];
     if (online && connection.role == 0) snprintf(hint, sizeof hint, "Direct host   /   Port %s   /   One local player", connection.address);
@@ -871,8 +949,8 @@ static void main_page(void) {
     else snprintf(hint, sizeof hint, "%s", mode == 0 ? "Use the keyboard or a gamepad. Move with the D-pad or left stick." :
                   mode == 1 ? "Share one keyboard or connect two gamepads. The first gamepad controls P1." :
                   "P1 uses the keyboard. The first connected gamepad controls P2.");
-    write_text(hint, 40, top + 243, 768, 14, 0, GAME_SOFT);
-    write_text(status, 40, top + 270, 768, 14, 0, status_is_error ? GAME_GOLD : busy ? GAME_ACCENT : GAME_TEXT);
+    write_text(hint, 40, players + 60, 768, 14, 0, GAME_SOFT);
+    write_text(status, 40, top + 276, 768, 14, 0, status_is_error ? GAME_GOLD : busy ? GAME_ACCENT : GAME_TEXT);
     if (busy) {
         fill(40, top + 287, 768, 6, GAME_SURFACE);
         if (progress_total > 0) fill(40, top + 287, 768 * (float)progress_done / (float)progress_total, 6, GAME_ACCENT);
@@ -1005,7 +1083,11 @@ static void updates_page(void) {
 }
 
 static void run_page(void) {
-    static void (*const pages[])(void) = {main_page, network_page, log_page, controls_page, updates_page};
+    static void (*const pages[])(void) = {main_page, network_page, log_page, controls_page, updates_page,
+#ifdef GAME_EDITIONS
+        media_page
+#endif
+    };
     ui.count = 0;
     ui.typing = false;
     if (drawing) {
@@ -1056,11 +1138,14 @@ static void move_focus(int step, float dx, float dy) {
 }
 
 static void back(void) {
+#ifdef GAME_EDITIONS
+    if (shown == MEDIA) select_edition(edition);
+#endif
     if (shown != MAIN && !installing) show(MAIN);
 }
 
 static void primary(void) {
-    if (shown == MAIN) begin_play();
+    if (shown == MAIN || shown == MEDIA) begin_play();
     else if (shown == NETWORK) use_connection();
     else back();
 }
@@ -1140,9 +1225,16 @@ static void setup_ended(int code) {
     result = code;
     if (!code) { quit = true; return; }
     if (playing) { playing = false; SDL_ShowWindow(window); SDL_RaiseWindow(window); }
-    if (code == NEEDS_DISC && !choosing) { installed = false; choose_disc(true); }
+    if (code == NEEDS_DISC && !choosing) {
+        installed = false;
+#ifdef GAME_EDITIONS
+        choosing = true;
+#else
+        choose_disc(true);
+#endif
+    }
     snprintf(setup_label, sizeof setup_label, "%s", choosing ? "Set up and play" : "Try again");
-    say_status(errors[SETUP_JOB][0] ? errors[SETUP_JOB] : code == NEEDS_DISC ? "Choose your disc again to restore the local installation." :
+    say_status(errors[SETUP_JOB][0] ? errors[SETUP_JOB] : code == NEEDS_DISC ? "Choose your files again to restore the local installation." :
                "Could not start the game. See the log for details.", true);
 }
 
@@ -1178,7 +1270,7 @@ static void install_ended(int code) {
     add(next_path);
     if (choosing) add("--setup");
     else { add("--play"); add_player_options(&o); }
-    for (int i = 0; i <= argument_count && i < 23; i++) next_program[i] = arguments[i];
+    for (int i = 0; i <= argument_count; i++) next_program[i] = arguments[i];
     quit = true;
 }
 
@@ -1212,11 +1304,17 @@ static void on_event(const SDL_Event *e) {
             if (kind == SETUP_JOB) setup_ended(value);
             else if (kind == CHECK_JOB) check_ended(value);
             else install_ended(value);
-        } else if (value) say_status("No file chooser is installed. Drop your disc here, or paste its path.", true);
-        else if (!busy) {
-            if (!choosing) choose_disc(true);
-            set_field(&disc, text);
-            show(MAIN);
+        } else if (!busy) {
+#ifdef GAME_EDITIONS
+            accept_file(kind, text);
+#else
+            if (value) say_status("No file chooser is installed. Drop your disc here, or paste its path.", true);
+            else {
+                if (!choosing) choose_disc(true);
+                set_field(&disc, text);
+                show(MAIN);
+            }
+#endif
         }
         SDL_free(text);
         return;
@@ -1241,7 +1339,11 @@ static void on_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN: on_key(&e->key); break;
     case SDL_EVENT_TEXT_INPUT: ui.text = e->text.text; input(TYPE); break;
     case SDL_EVENT_DROP_FILE:
+#ifdef GAME_EDITIONS
+        if (!busy && e->drop.data && (shown == MAIN || shown == MEDIA)) drop_file(e->drop.data);
+#else
         if (!busy && e->drop.data && (shown == MAIN)) { choose_disc(true); set_field(&disc, e->drop.data); }
+#endif
         break;
     case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e->gdevice.which); break;
     case SDL_EVENT_GAMEPAD_REMOVED: SDL_CloseGamepad(SDL_GetGamepadFromID(e->gdevice.which)); break;
@@ -1306,7 +1408,11 @@ static void prepare_pages(options *o) {
     set_field(&room_code, "1999");
     set_field(&delay, "2");
     if (o->disc) set_field(&disc, o->disc);
+#ifdef GAME_EDITIONS
+    prepare_edition(o);
+#else
     choose_disc(o->setup || !installed || o->disc);
+#endif
 }
 
 /* Draw a page into a PNG, for the guide and for checks without a screen. */
@@ -1322,6 +1428,9 @@ static int preview(options *o) {
     else if (!strcmp(o->state, "log")) { keep_log("Checking the disc and local installation\u2026"); show(LOG); }
     else if (!strcmp(o->state, "update")) { snprintf(offer, sizeof offer, "v9.9.9"); show_offer(); }
     else if (!strcmp(o->state, "working")) { on_line(SETUP_JOB, "Compiling player (42 of 75)...", false); busy = true; snprintf(setup_label, sizeof setup_label, "Setting up\u2026"); }
+#ifdef GAME_EDITIONS
+    else if (game_edition(o->state)) { installed = false; select_edition(game_edition(o->state) - 1); open_media(); }
+#endif
     else if (strcmp(o->state, "setup") && strcmp(o->state, "ready")) { fprintf(stderr, "Invalid preview state.\n"); return USAGE; }
     scale = o->scale;
     canvas = SDL_CreateSurface((int)lroundf(WIDTH * scale), (int)lroundf(HEIGHT * scale), SDL_PIXELFORMAT_XRGB8888);
@@ -1343,7 +1452,11 @@ static int run_window(options *o) {
     our_event = SDL_RegisterEvents(1);
     ui.x = ui.y = -1;
     prepare_pages(o);
+#ifdef GAME_EDITIONS
+    if (o->disc || o->archive || o->variant) begin_play();
+#else
     if (o->disc) begin_play();
+#endif
     else if (!o->setup) check_updates(false);
     while (!quit) {
         SDL_Event e;
@@ -1357,6 +1470,9 @@ static int run_window(options *o) {
 }
 
 static void help(void) {
+#ifdef GAME_EDITIONS
+    puts(GAME_EDITION_HELP);
+#endif
     puts(GAME_NAME " [--setup] [--disc PATH] [--mode solo|two|mixed] [--kb-layout classic|wasd]\n"
          "  --setup-only --disc PATH     Prepare without playing\n"
          "  --check-updates              Check for a release without installing\n"
@@ -1376,6 +1492,11 @@ int main(int argc, char **argv) {
     bool quiet = o.check || o.smoke || o.verify || o.prepare || o.play;
     static char full[PATH];
     if (o.disc && realpath(o.disc, full)) o.disc = full;
+#ifdef GAME_EDITIONS
+    static char archive_path[PATH], variant_path[PATH];
+    if (o.archive && realpath(o.archive, archive_path)) o.archive = archive_path;
+    if (o.variant && realpath(o.variant, variant_path)) o.variant = variant_path;
+#endif
     wrong = find_places();
     if (!wrong && !lock_game()) wrong = GAME_NAME " is already running.";
     if (wrong) {
@@ -1388,7 +1509,7 @@ int main(int argc, char **argv) {
         if (o.check) { python("psxupdate.py"); add("--check-now"); }
         else setup_arguments(&o);
         int code = launch(&j) ? finish_job(&j) : FAILED;
-        if (code == NEEDS_DISC) fprintf(stderr, "Set the game up first: ./" GAME_NAME " --setup-only --disc PATH\n");
+        if (code == NEEDS_DISC) fprintf(stderr, "Set the game up first. See ./" GAME_NAME " --help\n");
         return code;
     }
     int code = run_window(&o);

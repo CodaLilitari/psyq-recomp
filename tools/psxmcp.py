@@ -189,27 +189,39 @@ class Session:
         game = home() / "game"
         manifest = json.loads((self.app / "data/disc-us.json").read_text(encoding="utf-8"))
         build = (self.app / "version.txt").read_text(encoding="ascii").strip()
-        if self.project != setup_game.PROJECT or not setup_game.cached(game, manifest, build):
-            raise RuntimeError("Set the game up with this package's launcher first. No installed game was changed.")
         entry = self.presets[preset]
         target = entry["target"]
-        if target not in setup_game.TARGETS:
-            raise ValueError("Unknown target.")
+        custom = getattr(setup_game, "agent_command", None)
+        if self.project != setup_game.PROJECT:
+            raise RuntimeError("Mismatched game package.")
+        if not custom:
+            if not setup_game.cached(game, manifest, build):
+                raise RuntimeError("Set the game up with this package's launcher first. No installed game was changed.")
+            if target not in setup_game.TARGETS:
+                raise ValueError("Unknown target.")
         schedule = []
         if "case" in entry:
             cases = json.loads((self.app / "data/runs-us.json").read_text(encoding="utf-8"))["cases"]
             case = next(c for c in cases if c["name"] == entry["case"])
             script = (self.app / case["input"]).read_text(encoding="utf-8") if "input" in case else ""
             schedule = preset_holds(script, case["frames"])
+        elif "input" in entry:
+            script = (self.app / entry["input"]).read_text(encoding="utf-8")
+            schedule = preset_holds(script, entry["frames"])
+        if not game.parent.is_dir():
+            raise RuntimeError("Set up this edition in the launcher first.")
         self.temp = tempfile.TemporaryDirectory(prefix="local-agent-", dir=game.parent)
         self.cwd = Path(self.temp.name)
-        cmd = [game / setup_game.player(target), "../game/" + setup_game.executable(manifest, target),
-               "--disc", "../game/" + setup_game.DISC, "--stack", "0x" + manifest["system_cnf"]["STACK"],
-               "--disable-device", "sio0,cdrom,gpu,mdec,spu,dma,irq,timers", "--agent"]
-        # A program can expect what an earlier one leaves in video memory. The game's setup knows how to get it.
-        prepare = getattr(setup_game, "start_options", None)
-        if prepare:
-            cmd += prepare(game, manifest, target, self.cwd)
+        if custom:
+            cmd = custom(game.parent, entry, build, self.cwd)
+        else:
+            cmd = [game / setup_game.player(target), "../game/" + setup_game.executable(manifest, target),
+                   "--disc", "../game/" + setup_game.DISC, "--stack", "0x" + manifest["system_cnf"]["STACK"],
+                   "--disable-device", "sio0,cdrom,gpu,mdec,spu,dma,irq,timers", "--agent"]
+            # A program can expect what an earlier one leaves in video memory. The game's setup knows how to get it.
+            prepare = getattr(setup_game, "start_options", None)
+            if prepare:
+                cmd += prepare(game, manifest, target, self.cwd)
         self.child = subprocess.Popen(cmd, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, text=True, encoding="ascii", errors="replace",
                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

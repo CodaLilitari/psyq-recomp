@@ -63,14 +63,22 @@ class Emitted(unittest.TestCase):
                             "-I", str(ROOT / "runtime"), "-c", str(source), "-o", str(obj)], check=True)
             cls.objects.append(obj)
 
-    def compare(self, a: Asm, entries: list[str], seed: int = 1, name: str = "case"):
+    def compare(self, a: Asm, entries: list[str], seed: int = 1, name: str = "case", *, wrapper=None):
         """Recompile `a`, run each entry in C and in the reference, and compare."""
         code = a.assemble()
         image_bytes = code + b"\0" * ((DATA - BASE) - len(code)) + data_words(seed)
         addresses = [a.labels[e] for e in entries]
         image = analysis.Image(BASE, code)
         program = analysis.analyse(image, set(addresses), use_pointers=False)
-        files = emit.emit_program(program, emit.Options(), per_file=1000)
+        opts = emit.Options()
+        if wrapper:
+            opts.wrappers[a.labels[wrapper]] = "run_reference"
+        files = emit.emit_program(program, opts, per_file=1000)
+        if wrapper:
+            files["wrap.c"] = ('#include "recomp_funcs.h"\n#include <stdlib.h>\n'
+                               'void run_reference(psx_cpu *c, psx_func ref, uint32_t entry) {\n'
+                               f'    if (entry != {a.labels[wrapper]}u) abort();\n'
+                               '    static int inside; if (inside++) abort(); ref(c); inside--;\n}\n')
         files["recomp_overlays.c"] = emit.emit_overlay_list([])
         work = self.tmp / name
         work.mkdir(exist_ok=True)
@@ -110,6 +118,15 @@ class Emitted(unittest.TestCase):
                 self.assertEqual(window, ref.ram[o:o + WINDOW].hex(), f"{label}: RAM window")
 
     # ---- directed cases -------------------------------------------------------------------------
+    def test_callable_reference(self):
+        a = Asm(BASE)
+        a.label("direct")
+        a.move(T0, RA); a.jal("wrapped"); a.nop()
+        a.move(RA, T0); a.jr(RA); a.nop()
+        a.label("wrapped")
+        a.addiu(V0, ZERO, 47); a.jr(RA); a.sw(V0, 0, GP)
+        self.compare(a, ["direct", "wrapped"], name="reference", wrapper="wrapped")
+
     def test_alu(self):
         a = Asm(BASE)
         a.label("alu")

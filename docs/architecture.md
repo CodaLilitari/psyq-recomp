@@ -103,6 +103,20 @@ Updated 21 December 2026.
   - **Two-player netplay.** [net.c](../runtime/net.c) exchanges controller input over direct UDP or a relay. The handshake rejects mismatched projection modes. F3 stays locked online because the expanded GTE projection changes game-visible coordinates. Peers compare state fingerprints every [30 frames](../runtime/net.h).
 - **Tests.** The [test suite](../tests) includes generated C against the independent MIPS interpreter, BIOS and device behavior, library replacements, disc parsing, overlays, input and network synchronization. [Front-end tests](../tests/test_frontends.py) exercise runner errors, budgets and Escape. See the [test prerequisites](../README.md#try-the-tools-without-a-disc) for C11, SDL3 and GPU support.
 
+## Native wrappers
+
+An override takes over an entry. A hook observes an entry before its usual body. A wrapper chooses whether to call the original. Supply an address-to-name map under `wrappers` or under `overlay_wrappers` by overlay name. Use one binding per entry. [Configuration parsing](../recomp/psxrecomp.py) checks for collisions. The [emitter](../recomp/mips/emit.py) builds a second, private entry for the original and passes it to the wrapper.
+
+```c
+void port_decode(psx_cpu *cpu, psx_func reference, uint32_t entry);
+```
+
+Call `reference(cpu)` for a fallback before changing guest state. Going back through public dispatch at the same address would enter the wrapper again. For comparison, produce the native answer in separate buffers, run the reference once and compare what the caller sees. Only one implementation should advance time or modify the live state. Keep the portable function independent of guest memory, the CPU and the translator. Put the address translation and caller contract in the game's adapter. [Emitter tests](../tests/test_emit.py) and [parser tests](../tests/test_psxrecomp.py) cover the interface.
+
+**Startup and multiplayer.** [psx_try_init](../runtime/cpu.c) turns a stopped initialization into a startup error. The [player](../runtime/play.c) initializes the game before network negotiation. During initialization a port can call [psx_net_extension](../runtime/net.h) with a deterministic compatibility stamp and optional state digest callback. Include the revision of the game and any board data that affects simulation in the stamp. Hash mutable, game-visible state separately in the callback. Keep host handles, timestamps, presentation choices and pointers out of both. See [network tests](../tests/test_net.py).
+
+**Audio packs.** The player can combine separate sound and music directories. The [mixer](../runtime/spu.c) advances the original ADPCM voice independently of the selected replacement's sample length. End flags, pitch feedback and interrupts still follow the original voice. Music switching uses an atomic flag and preserves the current track position. [Synthetic tests](../tests/test_system12_extensions.py) cover short and long clips, bank selection and toggling. The pack files stay local to the player.
+
 ## Determinism, save states and features
 
 The [offline control protocols](agent.md) share a vblank pause in [play.c](../runtime/play.c). Waiting for input consumes no guest time. The single-controller JSON mode starts with an explicit `state` request. The two-controller mode sends `READY` at the first pause. Both update pads before the game hook and library poll and capture the native CPU display. See the [front-end tests](../tests/test_frontends.py).

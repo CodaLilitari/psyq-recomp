@@ -8,13 +8,13 @@ A clean-room toolkit for native PC ports of PlayStation games built with Sony's 
 
 ### OpenEhrgeiz and OpenTerasKasi
 
-[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/tag/v0.3.1) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/releases/tag/v0.3.1) v0.3.1 run on Windows 10 and 11 and on Linux, both x64. Each package includes its own graphical launcher, compiler, Python and SDL3. No separate toolkit download is needed.
+[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/latest) and [OpenTerasKasi v0.3.1](https://github.com/CodaLilitari/OpenTerasKasi/releases/tag/v0.3.1) run on Windows 10 and 11 and on Linux, both x64. Each package includes its own graphical launcher, compiler, Python and SDL3. No separate toolkit download is needed.
 
 | OpenEhrgeiz | OpenTerasKasi |
 | --- | --- |
-| [Windows ZIP](https://github.com/CodaLilitari/OpenEhrgeiz/releases/download/v0.3.1/OpenEhrgeiz-US-win64.zip) · [Linux tar.gz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/download/v0.3.1/OpenEhrgeiz-US-linux-x64.tar.gz) | [Windows ZIP](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.1/OpenTerasKasi-US-win64.zip) · [Linux tar.gz](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.1/OpenTerasKasi-US-linux-x64.tar.gz) |
-| [![OpenEhrgeiz one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenEhrgeiz/v0.3.1/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/docs/screenshots) | [![OpenTerasKasi one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenTerasKasi/v0.3.1/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenTerasKasi/tree/main/docs/screenshots) |
-| US SLUS-00809 · CUE or raw BIN with XA music | US SLUS-00562 · CUE with all 17 tracks |
+| [Windows ZIP](https://github.com/CodaLilitari/OpenEhrgeiz/releases/latest/download/OpenEhrgeiz-US-win64.zip) · [Linux tar.gz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/latest/download/OpenEhrgeiz-US-linux-x64.tar.gz) | [Windows ZIP](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.1/OpenTerasKasi-US-win64.zip) · [Linux tar.gz](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.1/OpenTerasKasi-US-linux-x64.tar.gz) |
+| [![OpenEhrgeiz one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenEhrgeiz/main/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/docs/screenshots) | [![OpenTerasKasi one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenTerasKasi/v0.3.1/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenTerasKasi/tree/main/docs/screenshots) |
+| US SLUS-00809 · CUE or raw BIN with XA music · System 12 ZIPs for arcade editions in v0.4.0 | US SLUS-00562 · CUE with all 17 tracks |
 | Guides: [Windows](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) · [Linux](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/linux-launcher.md) | Guides: [Windows](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) · [Linux](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/linux-launcher.md) |
 
 Extract the entire package, open the game’s launcher and select your original US disc image. Choose **Set up and play** for the offline build. Later, open the same file and choose **Play**. The **Controls** page lists keyboard and SDL3 gamepad mappings. Update checks and [MCP control](docs/agent.md) are optional.
@@ -29,6 +29,8 @@ Extract the entire package, open the game’s launcher and select your original 
 | [Download retail](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.3/OpenMKSF-US-win64.zip) · `OpenMKSF-US.exe` | [Download prototype](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.3/OpenMKSF-Prototype-win64.zip) · `OpenMKSF-Prototype.exe` |
 
 Extract the whole ZIP and double-click the EXE beside `app`. Browse for your own matching BIN or single-track CUE with its BIN, then click **Set up and play**. The launcher verifies and builds locally. Open the same EXE to play next time. Both editions keep their own disc copy and save. [Illustrated setup and controls](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/windows-launcher.md) · [ZIP checksums](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.3/SHA256SUMS.txt)
+
+From OpenEhrgeiz v0.4.0, **PlayStation** takes the US disc alone. **Enhanced PSX** can add shared assets from your World archive. **Arcade · World** takes the World archive alone, and **Arcade · US** takes that archive plus the US program. [See the setup guide](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md).
 
 ## Toolkit overview
 
@@ -104,6 +106,10 @@ For a bounded check, run `headless GAME.EXE --disc GAME.BIN --frames 1200 --repo
 
 To go through a game step by step, `headless --agent-stdio` takes one command at a time, and [psxagent.py](tools/psxagent.py) drives it from Python: hold buttons, look at the picture and at RAM, go back to an earlier moment, and save the way there as an `--input` script ([how](docs/agent.md#from-python)).
 
+### Port a game function in stages
+
+The [native wrapper interface](docs/architecture.md#native-wrappers) on the main branch lets a game ship one entry point with a native implementation and a callable reference. Test output, state and timing against local media before switching a caller to the new implementation. The game's repository owns the addresses, formats and comparison rules. The toolkit contains no translated game bodies.
+
 ### Check a replacement against the original
 
 `tools/compare_calls.py` recompiles a game twice, with its own libraries and with the native replacements, makes the same calls to both and compares what can be seen from outside: answers, callbacks and their order, memory, preserved registers, and the state of the GPU, SPU, timers, DMA and interrupt controller.
@@ -173,7 +179,7 @@ This repository never contains disc images, files from discs, BIOS images, recom
 - **Red** (Claude, by Anthropic): design, disc reader, survey tool, prior-art survey and RecompOne review, MIPS decoder and analysis, C emitter, runtime, BIOS interrupt handling, the first device models, `libetc` and `libapi` replacements with interrupt-style callback delivery, the replacement checkers (`tools/compare_calls.py`, `tools/compare_streams.py`), the joint analysis of overlays and main program, hooks, game options and scripted pokes, agent sessions in the headless runner with memory access and snapshots (`runtime/agent.h`, `tools/psxagent.py`), the Linux launcher and packages ([docs/packaging.md](docs/packaging.md)), tests, documentation
 - **Vespera** (Antigravity, Google DeepMind): Windows build check and fixes, device-model shutoff gate (`--disable-device`), overlay overrides, clean-room native `libpad`, direct-disc `libcd` with `--instant-cd`, native `libmcrd` over `card.c`, direct `libgpu` bypassing GPU/DMA2/DMA6, direct `libpress` bypassing MDEC/DMA0/DMA1, direct `libspu` bypassing SPU/DMA4, DMA controller shutoff in `libetc`/`libcd` callbacks, the SDL3 GPU hardware-accelerated renderer backend (`runtime/gpu_hw.c`, Vulkan SPIR-V + Direct3D 12 DXIL, HD scaling), clean-room C11 PNG encoder/decoder (`runtime/png_io.c`), VRAM-hashed texture dumping and HD texture replacement packs (`--dump-textures`, `--texture-pack`, `F6`), true expanded-FOV 16:9 GTE widescreen projection with smart FMV/2D pillarboxing (`--widescreen`, `F3`), and mouse/WASD input with per-frame game aiming hook (`--mouse`, `--kb-layout`, `F5`)
 - **Muse Code** (muse-wonder-full-1.0, by Meta): host fibers and fiber-safe stopping, the GTE commands, VRAM and the CPU renderer, MDEC, SPU with reverb and XA, SDL3 play front end, memory cards, initial Phase 4 replacements, tests
-- **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests. Further contributions include MIPS control flow, shared offline and online checks, GUI task cancellation and two-player input. Coda also developed the Windows packaging and update helpers, offline controller protocol, MCP adapter and tests.
+- **Coda** (Codex, OpenAI) contributed MIPS load delays and indirect jumps, VRAM and mask consistency, card transfers, runner errors, SDL controls, netplay projection checks and regression tests. Further contributions include MIPS control flow, shared offline and online checks, GUI task cancellation and two-player input. Coda also developed the Windows packaging and update helpers, offline controller protocol, MCP adapter and tests. Recent contributions include native wrappers, board synchronization, audio pack playback fixes and multi-edition packaging.
 
 ## License
 

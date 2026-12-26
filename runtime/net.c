@@ -858,7 +858,14 @@ void psx_net_close(psx_net *n) {
     free(n);
 }
 
-/* ---- deterministic identity & full-machine state fingerprint --------------------------------- */
+/* ---- deterministic identity and state fingerprint ---- */
+static uint64_t extra_identity;
+static uint64_t (*extra_state)(void);
+
+void psx_net_extension(uint64_t identity, uint64_t (*state)(void)) {
+    extra_identity = identity;
+    extra_state = state;
+}
 
 static uint64_t fnv_u64(uint64_t h, uint64_t v) {
     h ^= v;
@@ -877,6 +884,7 @@ uint64_t psx_net_identity(const psx_function *funcs, unsigned func_count,
     h = fnv_u64(h, ((uint64_t)(uint32_t)num << 32) | (uint32_t)den);
     if (psx_memory_ram_4mb() || psx_gpu_vram_2mb())
         h = fnv_u64(h, ((uint64_t)(uint32_t)psx_memory_ram_4mb() << 1) | (uint64_t)(uint32_t)psx_gpu_vram_2mb());
+    if (extra_identity) h = fnv_u64(h, extra_identity);
     h = fnv_u64(h, entry);
     h = fnv_u64(h, func_count);
     for (unsigned i = 0; i < func_count; i++) h = fnv_u64(h, funcs[i].address);
@@ -906,5 +914,6 @@ uint64_t psx_net_state_hash(const psx_cpu *c) {
     }
     h = fnv_u64(h, psx_frames);
     h = fnv_u64(h, psx_gpu_vram_hash());
+    if (extra_state) h = fnv_u64(h, extra_state());
     return h ? h : 1ull;
 }

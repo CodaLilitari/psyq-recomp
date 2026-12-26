@@ -103,6 +103,7 @@ void psx_overflow_report(FILE *out);
 /* Native code a game links in: overrides, patches. Every program provides it; runtime/game_none.c
  * is the empty one. Called once the functions and the BIOS are registered. */
 void psx_game_init(psx_cpu *c);
+int psx_try_init(psx_cpu *c, void (*init)(psx_cpu *));
 
 /* Settings of the game's own, given to a front end as --option NAME=VALUE. psx_game_init asks for the ones it
  * knows by name and gets NULL for those not given; a front end then refuses any that nobody asked for, or

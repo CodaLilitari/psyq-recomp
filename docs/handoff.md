@@ -1,6 +1,10 @@
 # Handoff, December 2026
 
-## Pick up here (22 December 2026)
+## 26 December 2026
+
+[Native wrappers](architecture.md#native-wrappers) let ports compare a C implementation with the translated function and then choose the native path. The same section covers guarded startup, board compatibility and the audio fix for players using different local sound packs. [Multi-edition packages](packaging.md#additional-editions) build setup utilities on the build host. Run the [test suite](../tests) and exercise both packaged launchers before shipping. These changes follow Developer Preview 4.
+
+## 22 December 2026
 
 **The cancelled *Urban Assault* prototypes run** on the baseline: eleven of thirteen builds get into the game, and the others stop for reasons of their own. They needed four things here, all with tests: switch tables an overlay keeps in the main program, a function that follows a call which never returns, calls into what a smaller overlay left of a larger one, and a BIOS `WaitEvent` that waits ([architecture](architecture.md#4-what-exists)). The builds, their addresses and the findings are in [OpenUrbanAssaultPSX](https://github.com/CodaLilitari/OpenUrbanAssaultPSX). Its [build script](https://github.com/CodaLilitari/OpenUrbanAssaultPSX/blob/main/tools/build.py) takes a disc image, tells which build it is and does the rest. Only one of the thirteen needs a config.
 

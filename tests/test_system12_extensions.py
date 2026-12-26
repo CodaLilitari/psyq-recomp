@@ -300,6 +300,10 @@ static void test_disc_hook_and_xa_pack(const char *disc_path, const char *pack_d
     psx_audio_pack_set_bgm_enabled(1);
     assert(psx_audio_pack_bgm_enabled() == 1);
     assert(psx_audio_pack_xa_sector(500u, 500u, 1u, 2u, buf, 2352u) == 1);
+    /* 2 * 2352 samples have elapsed even though the second sector used disc audio. */
+    assert(buf[0] == 7000 && buf[1] == -7000);
+    psx_audio_pack_xa_reset();
+    assert(psx_audio_pack_xa_sector(500u, 500u, 1u, 2u, buf, 1u) == 1);
     assert(buf[0] == 8000 && buf[1] == -8000);
 
     /* Fallback LBA-independent track xa_f1_c3.wav! */
@@ -408,7 +412,14 @@ static void test_spu_vag_pack(const char *pack_dir, const char *dump_dir) {
     psx_spu_direct_write_reg(0x188u, 0x0001u); /* KON voice 0 */
 
     reset_capture();
-    advance_spu(416u);
+    /* The original three-block VAG ends at 84 samples. A long
+     * replacement must keep playing without postponing ENDX or ADSR=0. */
+    advance_spu(64u);
+    assert((psx_spu_direct_read_reg(0x19Cu) & 1u) == 0u);
+    advance_spu(64u);
+    assert((psx_spu_direct_read_reg(0x19Cu) & 1u) != 0u);
+    assert(psx_spu_direct_read_reg(0x00Cu) == 0u);
+    advance_spu(288u);
     assert(captured_pairs >= 400u);
     /* First ~200 samples must be strongly positive (~+3000 after 0x3FFF*0x3FFF scaling), then silence after 256! */
     int32_t early = 0, late = 0;
@@ -418,11 +429,11 @@ static void test_spu_vag_pack(const char *pack_dir, const char *dump_dir) {
     late /= 100;
     assert(early > 2000);
     assert(late == 0);
-    /* ENDX bit 0 must be set once one-shot PCM finishes! */
+    /* One-shot PCM completion must leave the original ENDX alone. */
     assert((psx_spu_direct_read_reg(0x19Cu) & 1u) != 0u);
 
-    /* Key on voice 1 at 0x2040 with pitch=0x0400 (11025 Hz) -> hits vag_<hash1>_r11025.wav (44.1 kHz ramp).
-     * Rate compensation multiplies step by 44100/11025 = 4.0, so 1000-sample WAV plays in 1000 ticks (not 4000)! */
+    /* Key on voice 1 at 0x2040 with pitch=0x0400 (11025 Hz) -> hits vag_<hash1>_r11025.wav (44.1 kHz constant).
+     * Rate compensation multiplies step by 44100/11025 = 4.0, so the 200-sample WAV plays in 200 ticks. */
     psx_spu_direct_write_reg(0x10u, 0x3FFFu); /* V1 VOL_L */
     psx_spu_direct_write_reg(0x12u, 0x0000u); /* V1 VOL_R = 0 (hard-left pan check!) */
     psx_spu_direct_write_reg(0x14u, 0x0400u); /* V1 PITCH = 11025 Hz */
@@ -433,6 +444,11 @@ static void test_spu_vag_pack(const char *pack_dir, const char *dump_dir) {
 
     reset_capture();
     advance_spu(320u); /* +320 samples */
+    /* A shorter replacement cannot make the 336-tick original end early. */
+    assert((psx_spu_direct_read_reg(0x19Cu) & 2u) == 0u);
+    assert(psx_spu_direct_read_reg(0x01Cu) != 0u);
+    advance_spu(64u);
+    assert((psx_spu_direct_read_reg(0x19Cu) & 2u) != 0u);
     /* WAV1 has 200 samples of -10000; with _r11025 compensation at pitch 0x0400, it finishes around 200 ticks! */
     int32_t v1_l_early = 0, v1_r_early = 0, v1_l_late = 0;
     for (uint32_t i = 20; i < 160; i++) {
@@ -551,11 +567,21 @@ static void test_ext_bus_hooks(void) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 4);
+    assert(argc == 5);
     test_ram_4mb();
     test_vram_2mb_cpu();
     test_disc_hook_and_xa_pack(argv[1], argv[2]);
     test_spu_vag_pack(argv[2], argv[3]);
+    assert(psx_audio_pack_load(argv[2]) == 0);
+    assert(psx_audio_pack_add(argv[4]) == 0);
+    assert(psx_audio_pack_xa_count() == 3);
+    assert(psx_audio_pack_vag_count() == 3);
+    int16_t buf[4] = {0};
+    psx_audio_pack_set_bgm_enabled(1);
+    assert(psx_audio_pack_xa_sector(101u, 0u, 2u, 4u, buf, 2u));
+    assert(buf[0] == -32768 && buf[1] == -32768);
+    assert(buf[2] == 16192 && buf[3] == 16192);  /* phase .75 across a full swing */
+    psx_audio_pack_unload();
     test_ext_bus_hooks();
     return 0;
 }
@@ -753,7 +779,9 @@ class System12Extensions(unittest.TestCase):
         dump_dir = self.work / "audio_dump"
 
         # XA exact LBA 500 f1 c2: stereo 44.1 kHz (+8000 L, -8000 R) with extra JUNK chunk!
-        write_wav(pack_dir / "xa_500_f1_c2.wav", [8000, -8000] * 4096, channels=2, rate=44100,
+        samples = [8000, -8000] * 4096
+        samples[1216:1218] = [7000, -7000]  # frame 608, first frame after two sectors and wrap
+        write_wav(pack_dir / "xa_500_f1_c2.wav", samples, channels=2, rate=44100,
                   extra_chunk=b"TESTJUNKCHUNK")
         # XA fallback f1 c3: mono 22050 Hz (+4000) -> tests mono + resampling!
         write_wav(pack_dir / "xa_f1_c3.wav", [4000] * 2048, channels=1, rate=22050)
@@ -785,7 +813,10 @@ class System12Extensions(unittest.TestCase):
         binary = self.work / ("sys12_probe" + EXE)
         subprocess.run([*self.common, str(probe_c), *self.objects, "-o", str(binary)],
                        cwd=self.work, check=True, timeout=60)
-        res = subprocess.run([str(binary), str(disc), str(pack_dir), str(dump_dir)],
+        music = self.work / "mix"
+        music.mkdir()
+        write_wav(music / "xa_f2_c4.wav", [-32768, 32512], channels=1, rate=33075)
+        res = subprocess.run([str(binary), str(disc), str(pack_dir), str(dump_dir), str(music)],
                              cwd=self.work, capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("ram_4mb: ok", res.stdout)

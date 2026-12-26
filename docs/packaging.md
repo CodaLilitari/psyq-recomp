@@ -21,6 +21,14 @@ Every download is pinned by its SHA-256. [get_build_tools.py](../tools/get_build
 - **[psxmcp.py](../tools/psxmcp.py)** offers the installed game to a local MCP client ([agent.md](agent.md)).
 - **Online play.** Both packages of a release translate the game with the same recompiler, so a Windows and a Linux player can meet.
 
+## Additional editions
+
+A game can declare optional setup utilities with the packagers' *helpers* keyword. Each tuple gives an output name, a C source path relative to the game's source directory and a preprocessor definition. Both builders compile these on the build host, before the package reaches the player. The utilities ship without any original game files.
+
+In a multi-edition Linux launcher, the game's launcher header defines *GAME_EDITIONS*, names the media and feature options, and supplies the edition and music lookups. Its *editions.h* owns the file fields, preferences, edition checks and pages. The optional *GAME_MEDIA_OPTIONS* callback can infer the edition from the supplied files and reject incompatible combinations. A launcher without these definitions keeps the single-disc flow.
+
+The game can export *EDITION_PAGES* and *BOARD_TARGETS* from its setup module for [check_package.py](../tests/check_package.py). The latter verifies clean failure without the required board media. A five-frame launch with real board media and a longer recorded fight still need local testing.
+
 ## The Linux player
 
 Linking a program normally needs a distribution's development packages. Setup must not ask for those, so the package brings the three things that linking would take from them:

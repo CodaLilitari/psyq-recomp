@@ -162,18 +162,32 @@ def seal(app):
     write(app / "version.txt", hashlib.sha256(json.dumps(records).encode()).hexdigest())
 
 
-def prepare_payload(root, title, runtime, sources, extras, work, args):
+def helper_sources(root, helpers):
+    """Compile optional setup utilities on the build host, never from the player's files."""
+    for name, source, define in helpers:
+        path = (root / "src" / source).resolve()
+        if (not re.fullmatch("[a-z][a-z0-9_]+", name) or not re.fullmatch("[A-Z][A-Z0-9_]+", define)
+                or path.suffix != ".c" or not path.is_relative_to((root / "src").resolve())):
+            raise ValueError(f"Invalid setup helper {name}")
+        yield name, path, "-D" + define
+
+
+def prepare_payload(root, title, runtime, sources, extras, work, args, helpers=()):
     folder = work / title
     app = folder / "app"
     dependencies(app, work, args)
     build_engine(root, app, work, runtime, sources)
     shared_payload(root, title, sources, extras, app)
+    for name, path, define in helper_sources(root, helpers):
+        subprocess.run([app / "cc/bin/clang.exe", "-std=c11", "-O2", "-fwrapv", "-s", define,
+                        "-ffile-prefix-map=" + str(root) + "=port", path, "-o", app / "engine" / (name + ".exe")],
+                       cwd=work, timeout=120, check=True)
     seal(app)
     return folder
 
 
-def package(root, title, define, runtime, sources, extras, work, args):
-    folder = prepare_payload(root, title, runtime, sources, extras, work, args)
+def package(root, title, define, runtime, sources, extras, work, args, helpers=()):
+    folder = prepare_payload(root, title, runtime, sources, extras, work, args, helpers)
     launch = root / "launcher"
     build_gui(launch, folder, work, title, define)
     copy(launch / "Start here.txt", folder / "Start here.txt")
@@ -206,7 +220,7 @@ def run(parser, build):
         build(args, Path(temp))
 
 
-def main(root, title, define, runtime, sources, extras):
+def main(root, title, define, runtime, sources, extras, *, helpers=()):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--downloads", type=Path, help="folder with the three files below (tools/get_build_tools.py)")
     files = {"python_zip": PYTHON, "sdl": SDL, "compiler": LLVM}
@@ -219,5 +233,5 @@ def main(root, title, define, runtime, sources, extras):
                 if args.downloads is None:
                     parser.error("Give --downloads, or all of --python-zip, --sdl and --compiler")
                 setattr(args, name, args.downloads / file)
-        package(root.resolve(), title, define, runtime, sources, extras, work, args)
+        package(root.resolve(), title, define, runtime, sources, extras, work, args, helpers)
     run(parser, build)

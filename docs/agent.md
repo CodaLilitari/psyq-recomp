@@ -1,6 +1,6 @@
 # Offline player protocol
 
-The [SDL player](../runtime/play.c) has two protocols for deterministic offline tests. Both pause at the same frame boundary. The [headless runner](../runtime/headless.c) speaks the single-player one too, and [psxagent.py](../tools/psxagent.py) drives either from Python ([below](#from-python)). Run the game’s launcher once with your supported disc, then configure the matching MCP adapter. Only the calling client receives requested game images. Use a trusted client as it may forward those images to a model.
+The [SDL player](../runtime/play.c) has two protocols for deterministic offline tests. Both pause at the same frame boundary. The [headless runner](../runtime/headless.c) speaks the single-player one too, and [psxagent.py](../tools/psxagent.py) drives either from Python ([below](#from-python)). Run the game’s launcher once with the supported media for that edition, then configure the matching MCP adapter. Only the calling client receives requested game images. Use a trusted client as it may forward those images to a model.
 
 | Project | Native mode | MCP setup |
 | --- | --- | --- |
@@ -9,7 +9,7 @@ The [SDL player](../runtime/play.c) has two protocols for deterministic offline 
 
 ## Use from an MCP client
 
-For OpenEhrgeiz and OpenTerasKasi, complete the one-time setup of the [Windows](../README.md#play-on-windows-or-linux) or [Linux package](packaging.md) with your original disc. Once the launcher shows **Ready to play**, close it before starting a separate MCP session. In the unpacked release folder, print the installation-specific stdio entry.
+For OpenEhrgeiz and OpenTerasKasi, complete the one-time setup of the [Windows](../README.md#play-on-windows-or-linux) or [Linux package](packaging.md) with your own media. In OpenEhrgeiz v0.4.0, set up each desired edition separately. The package may supply an `agent_command` callback to resolve a named preset to a verified local player and its board files. A preset can name a packaged input script and frame count, or a recorded case. The adapter never imports media. Once the launcher shows **Ready to play**, close it before starting a separate MCP session. In the unpacked release folder, print the installation-specific stdio entry.
 
 ~~~powershell
 .\app\python\python.exe -I -B -X utf8 .\app\psxmcp.py --print-config

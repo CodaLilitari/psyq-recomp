@@ -33,6 +33,8 @@ void psx_wav_free(psx_wav_data *wav);
 
 /* Scan DIR recursively for vag_*.wav and xa_*.wav entries. Returns 0 on success. */
 int psx_audio_pack_load(const char *dir);
+/* Append another independent group (e.g. voices or a particular mix) before starting playback. */
+int psx_audio_pack_add(const char *dir);
 void psx_audio_pack_unload(void);
 int psx_audio_pack_loaded(void);
 

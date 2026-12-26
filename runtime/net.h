@@ -4,7 +4,7 @@
  * BIOS, GTE, and CPU-side VRAM rendering are deterministic functions of the disc and per-frame
  * controller inputs, exchanging only 6-byte controller readings per frame keeps every peer
  * synchronized bit-for-bit. Periodic 64-bit state fingerprints (2 MB RAM + CPU registers +
- * 1 MB VRAM) verify parity every 30 frames and report any divergence immediately.
+ * 1 MB VRAM by default, plus registered board state) check for divergence every 30 frames.
  *
  * Supports two transports on the same wire protocol ("PXNP"):
  *   - Direct P2P: host binds a UDP port (default 7845), guest joins HOST[:PORT].
@@ -55,6 +55,10 @@ typedef struct psx_net_stats {
 } psx_net_stats;
 
 typedef struct psx_net psx_net;
+
+/* Optional board-specific compatibility stamp and extra deterministic state,
+ * installed by the game's initialization before the connection handshake. */
+void psx_net_extension(uint64_t identity, uint64_t (*state)(void));
 
 /* Direct P2P Host/Join. `address` for host may be NULL (all interfaces) or e.g. "127.0.0.1".
  * `port` may be 0 (ephemeral OS port). `delay` is 1..30 frames. `identity` is the 64-bit build

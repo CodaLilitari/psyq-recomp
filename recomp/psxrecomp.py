@@ -20,7 +20,10 @@ there: overlays that load at the same address share those calls.
 
 The config (JSON) can add function starts the analysis misses, name native functions that replace
 guest functions, and name hooks: native functions called whenever a guest function is entered, which
-still runs. `overlay_roots`, `overlay_overrides` and `overlay_hooks` hold the same by overlay name.
+still runs. A `wrappers` entry calls native code with (psx_cpu *, psx_func reference, uint32_t entry)
+so it can run
+the original body for comparison or fallback. Use one of override, hook or wrapper per entry.
+`overlay_wrappers`, `overlay_roots`, `overlay_overrides` and `overlay_hooks` hold the same by overlay name.
 
     {"roots": ["0x80012345"], "overrides": {"0x800164c0": "game_process_dispatch"},
      "hooks": {"0x8006f02c": "game_on_new_game"}}
@@ -74,6 +77,9 @@ def report(program: analysis.Program, options: emit.Options, sha256: str, notes:
     if options.overrides:
         lines.append("native overrides:")
         lines += [f"  {a:#010x} -> {name}" for a, name in sorted(options.overrides.items())]
+    if options.wrappers:
+        lines.append("native wrappers with reference body:")
+        lines += [f"  {a:#010x} -> {name}" for a, name in sorted(options.wrappers.items())]
     if options.hooks:
         lines.append("native hooks, called when the function is entered:")
         lines += [f"  {a:#010x} -> {name}" for a, name in sorted(options.hooks.items())]
@@ -116,7 +122,7 @@ class Overlay:
     exact: bool                # the config names its roots: take no others from the main program's calls
 
     def analyse(self, main_external: set[int]) -> analysis.Program:
-        starts = self.roots | set(self.options.overrides) | set(self.options.hooks)
+        starts = self.roots | set(self.options.overrides) | set(self.options.hooks) | set(self.options.wrappers)
         program = analysis.analyse(self.image, starts, extra_switches=self.switches)
         # The main program's calls into the region are meant for whichever overlay is loaded; one that
         # lands inside code this overlay already has (a delay slot, the middle of a function), or on
@@ -163,7 +169,9 @@ def main(argv: list[str] | None = None) -> int:
     config = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config else {}
     roots = {parse_address(r) for r in config.get("roots", [])}
     overrides = natives(config, "overrides")
-    options = emit.Options(overrides=overrides, hooks=natives(config, "hooks", overrides), comments=not args.no_comments)
+    hooks = natives(config, "hooks", overrides)
+    wrappers = natives(config, "wrappers", {**overrides, **hooks})
+    options = emit.Options(overrides=overrides, hooks=hooks, wrappers=wrappers, comments=not args.no_comments)
     switches = {parse_address(k): [parse_address(t) for t in v]
                 for k, v in config.get("switches", {}).items()}
     image = analysis.Image.from_bytes(data, args.base)
@@ -184,14 +192,15 @@ def main(argv: list[str] | None = None) -> int:
         ov_roots_cfg = config.get("overlay_roots", {})
         ov_overrides = natives(config.get("overlay_overrides", {}), name)
         ov_hooks = natives(config.get("overlay_hooks", {}), name, ov_overrides)
+        ov_wrappers = natives(config.get("overlay_wrappers", {}), name, {**ov_overrides, **ov_hooks})
         overlays.append(Overlay(
             name, blob, analysis.Image(base, blob, tables=image), {parse_address(r) for r in ov_roots_cfg.get(name, [])},
-            emit.Options(overrides=ov_overrides, hooks=ov_hooks, comments=not args.no_comments),
+            emit.Options(overrides=ov_overrides, hooks=ov_hooks, wrappers=ov_wrappers, comments=not args.no_comments),
             {parse_address(k): [parse_address(t) for t in v]
              for k, v in config.get("overlay_switches", {}).get(name, {}).items()},
             name in ov_roots_cfg))
 
-    program, overlay_programs = analyse_together(image, roots | set(overrides) | set(options.hooks), switches, overlays)
+    program, overlay_programs = analyse_together(image, roots | set(overrides) | set(hooks) | set(wrappers), switches, overlays)
     files = emit.emit_program(program, options, args.per_file)
     named_by: dict[int, list[str]] = {}
     for overlay, ov_program in zip(overlays, overlay_programs):

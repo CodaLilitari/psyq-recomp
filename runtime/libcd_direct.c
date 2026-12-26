@@ -298,7 +298,7 @@ static void step_sector(psx_cpu *c, uint32_t pc, int fire_cb) {
                    (!(cd_mode & 0x08u) || (raw[16] == filter_file && raw[17] == filter_chan));
     if (xa_audio) {
         if (!xa_muted) {
-            if (psx_audio_pack_bgm_enabled() && psx_audio_pack_xa_count() > 0u) {
+            if (psx_audio_pack_xa_count() > 0u) {
                 static int16_t pack_pcm[9408 * 2];
                 uint8_t coding = raw[19];
                 int stereo = coding & 1, eight_bit = (coding >> 4) & 1;
@@ -577,6 +577,7 @@ static void run_control(psx_cpu *c, uint32_t pc, int wants_result) {
     case 0x06u: /* CdlReadN */
     case 0x1Bu: /* CdlReadS */
         if (setloc_pending) { cur_lba = setloc_lba; setloc_pending = 0; }
+        psx_audio_pack_xa_reset();
         xa_start_lba = cur_lba;
         file_read_rem = 0;
         playing = 0;
@@ -592,6 +593,7 @@ static void run_control(psx_cpu *c, uint32_t pc, int wants_result) {
     case 0x08u: /* CdlStop */
     case 0x09u: /* CdlPause */
     case 0x1Cu: /* CdlReset */
+        psx_audio_pack_xa_reset();
         file_read_rem = 0;
         reading = 0;
         playing = 0;

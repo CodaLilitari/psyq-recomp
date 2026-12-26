@@ -74,6 +74,7 @@ class Options:
     hooks: dict[int, str] = field(default_factory=dict)       # the same, called on entry; the guest function still runs
     comments: bool = True
     prefix: str = ""                                          # C name prefix, for an overlay's functions
+    wrappers: dict[int, str] = field(default_factory=dict)    # native C receives a callable reference body
 
 
 class FunctionEmitter:
@@ -347,6 +348,13 @@ class FunctionEmitter:
         header = f"void {self.fname(entry)}(psx_cpu *c) {{\n"
         if entry in self.options.overrides:
             return header + f"    {self.options.overrides[entry]}(c);\n}}\n\n"
+        if entry in self.options.wrappers:
+            # Keep one public dispatch point for direct, indirect and tail calls. The callback
+            # points to the translated body only, so a comparison will not re-enter the wrapper.
+            ref = self.fname(entry) + "_reference"
+            native = self.options.wrappers[entry]
+            header = (f"static void {ref}(psx_cpu *c);\n" + header +
+                      f"    {native}(c, {ref}, {imm32(entry)});\n}}\n\nstatic void {ref}(psx_cpu *c) {{\n")
         if entry in self.options.hooks:
             header += f"    {self.options.hooks[entry]}(c);\n"
         body = func.body
@@ -444,7 +452,8 @@ def emit_program(program: Program, options: Options | None = None, per_file: int
     options = options or Options()
     ident = overlay_id(overlay) if overlay else ""
     if overlay:
-        options = Options(overrides=options.overrides, hooks=options.hooks, comments=options.comments, prefix=ident + "_")
+        options = Options(overrides=options.overrides, hooks=options.hooks, comments=options.comments, prefix=ident + "_",
+                          wrappers=options.wrappers)
     stem = f"ovl_{ident}" if overlay else "recomp"
     name = lambda address: fname(address, options.prefix)  # noqa: E731
     files: dict[str, str] = {}
@@ -457,6 +466,8 @@ def emit_program(program: Program, options: Options | None = None, per_file: int
         decls.write(f"void {name(e)}(psx_cpu *c);\n")
     for native in sorted(set(options.overrides.values()) | set(options.hooks.values())):
         decls.write(f"void {native}(psx_cpu *c);\n")
+    for native in sorted(set(options.wrappers.values())):
+        decls.write(f"void {native}(psx_cpu *c, psx_func reference, uint32_t entry);\n")
     decls.write("#endif\n")
     files[f"{stem}_funcs.h"] = decls.getvalue()
     notes: list[str] = []

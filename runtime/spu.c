@@ -92,6 +92,12 @@ static const int16_t gauss[512] = {
 enum { ENV_ATTACK, ENV_DECAY, ENV_SUSTAIN, ENV_RELEASE, ENV_OFF };
 
 typedef struct {
+    int phase;
+    int32_t level;
+    uint32_t wait;
+} envelope;
+
+typedef struct {
     uint32_t cur;                 /* current ADPCM block, a sound RAM byte address */
     int16_t block[28];
     unsigned block_at;            /* next sample of the block to feed the interpolation */
@@ -99,9 +105,7 @@ typedef struct {
     int32_t hist[4];              /* newest last: decoded samples feeding the interpolation */
     int32_t old, older;           /* the ADPCM predictor */
     uint32_t counter;             /* the pitch counter; bits 12+ count samples within the block */
-    int env_phase;
-    int32_t env_level;
-    uint32_t env_wait;
+    envelope env, pcm_env;        /* hardware state and independent presentation envelope */
     int32_t vol_l, vol_r;         /* current (possibly sweeping) voice volumes */
     uint32_t sweep_wait_l, sweep_wait_r;
     int32_t outx;                 /* last sample after the envelope (pitch modulation, capture) */
@@ -144,37 +148,36 @@ static int32_t env_step(int32_t level, int shift, int step_base, int exponential
     return level < lo ? lo : level > hi ? hi : level;
 }
 
-static void adsr_tick(voice_state *v, int n) {
+static void adsr_tick(envelope *e, int n) {
     uint16_t lo = vreg(n, 4), hi = vreg(n, 5);
-    switch (v->env_phase) {
+    switch (e->phase) {
     case ENV_ATTACK: {
         int exp = (lo >> 15) & 1, shift = (lo >> 10) & 0x1F, step = 7 - ((lo >> 8) & 3);
-        v->env_level = env_step(v->env_level, shift, step, exp, 1, &v->env_wait, 0, 0x7FFF);
-        if (v->env_level >= 0x7FFF) { v->env_phase = ENV_DECAY; v->env_wait = 0; }
+        e->level = env_step(e->level, shift, step, exp, 1, &e->wait, 0, 0x7FFF);
+        if (e->level >= 0x7FFF) { e->phase = ENV_DECAY; e->wait = 0; }
         break;
     }
     case ENV_DECAY: {
         int shift = (lo >> 4) & 0xF;
         int32_t sustain = ((lo & 0xF) + 1) * 0x800;
-        v->env_level = env_step(v->env_level, shift, -8, 1, 0, &v->env_wait, 0, 0x7FFF);
-        if (v->env_level <= sustain) { v->env_phase = ENV_SUSTAIN; v->env_wait = 0; }
+        e->level = env_step(e->level, shift, -8, 1, 0, &e->wait, 0, 0x7FFF);
+        if (e->level <= sustain) { e->phase = ENV_SUSTAIN; e->wait = 0; }
         break;
     }
     case ENV_SUSTAIN: {
         int exp = (hi >> 15) & 1, down = (hi >> 14) & 1, shift = (hi >> 8) & 0x1F;
         int step = down ? -(8 - ((hi >> 6) & 3)) : 7 - ((hi >> 6) & 3);
-        v->env_level = env_step(v->env_level, shift, step, exp, !down, &v->env_wait, 0, 0x7FFF);
+        e->level = env_step(e->level, shift, step, exp, !down, &e->wait, 0, 0x7FFF);
         break;
     }
     case ENV_RELEASE: {
         int exp = (hi >> 5) & 1, shift = hi & 0x1F;
-        v->env_level = env_step(v->env_level, shift, -8, exp, 0, &v->env_wait, 0, 0x7FFF);
-        if (v->env_level <= 0) { v->env_level = 0; v->env_phase = ENV_OFF; }
+        e->level = env_step(e->level, shift, -8, exp, 0, &e->wait, 0, 0x7FFF);
+        if (e->level <= 0) { e->level = 0; e->phase = ENV_OFF; }
         break;
     }
     default: break;
     }
-    regs[n * 8 + 6] = (uint16_t)v->env_level;
 }
 
 /* A fixed or sweeping volume: the current level for one side of one control register. With the
@@ -204,7 +207,7 @@ static void decode_block(voice_state *v, int n) {
     for (int i = 0; i < 28; i++) {
         int nib = (p[2 + i / 2] >> (4 * (i & 1))) & 0xF;
         if (nib & 8) nib -= 16;
-        int s = ((nib << 12) >> (int)shift) + ((v->old * adpcm_f0[filter] + v->older * adpcm_f1[filter] + 32) >> 6);
+        int s = ((nib * 4096) >> (int)shift) + ((v->old * adpcm_f0[filter] + v->older * adpcm_f1[filter] + 32) >> 6);
         s = sat16(s);
         v->block[i] = (int16_t)s;
         v->older = v->old;
@@ -221,8 +224,8 @@ static void block_done(voice_state *v, int n) {
         regs[0xCE + (n >= 16)] |= (uint16_t)(1u << (n & 15));         /* ENDX */
         v->cur = (uint32_t)vreg(n, 7) * 8;
         if (!(v->block_flags & 2)) {                                  /* end + mute */
-            v->env_phase = ENV_OFF;
-            v->env_level = 0;
+            v->env.phase = ENV_OFF;
+            v->env.level = 0;
             regs[n * 8 + 6] = 0;
         }
     } else {
@@ -242,11 +245,12 @@ static void key_on(int n) {
     v->counter = 0;
     v->old = v->older = 0;
     memset(v->hist, 0, sizeof v->hist);
-    v->env_phase = ENV_ATTACK;
-    v->env_level = 0;
-    v->env_wait = 0;
+    v->env.phase = ENV_ATTACK;
+    v->env.level = 0;
+    v->env.wait = 0;
     regs[n * 8 + 6] = 0;
     v->started = 1;
+    v->pcm_env = v->env;
     v->pcm_wav = NULL;
     v->pcm_pos_fp = 0;
     v->pcm_loop = 0;
@@ -260,60 +264,59 @@ static void key_on(int n) {
     }
 }
 
-/* One output sample from one voice: interpolation (or noise), then the envelope. */
+/* Replacement audio is presentation only. A WAV can be longer or shorter
+ * than its VAG, but must never drive the game's ENDX, envelope, IRQs, pitch
+ * modulation or voice captures. Keep the override selected until key-on so
+ * that a short WAV cannot expose a tail of the underlying sample. */
+static int32_t pcm_tick(voice_state *v, int n, int step) {
+    if (v->pcm_env.phase == ENV_OFF) return 0;
+    const psx_wav_data *wav = v->pcm_wav;
+    uint32_t nframes = wav->frames;
+    uint32_t i0 = (uint32_t)(v->pcm_pos_fp >> 32);
+    if (i0 >= nframes) i0 = nframes - 1u;
+    uint32_t i1 = (i0 + 1u < nframes) ? (i0 + 1u) : (v->pcm_loop ? 0u : i0);
+    int32_t frac = (int32_t)((v->pcm_pos_fp >> 16) & 0xFFFFu);
+    int32_t s0, s1;
+    if (wav->channels == 2u) {
+        s0 = ((int32_t)wav->samples[2u * i0] + (int32_t)wav->samples[2u * i0 + 1u]) >> 1;
+        s1 = ((int32_t)wav->samples[2u * i1] + (int32_t)wav->samples[2u * i1 + 1u]) >> 1;
+    } else {
+        s0 = wav->samples[i0];
+        s1 = wav->samples[i1];
+    }
+    int32_t sample = s0 + (int32_t)(((int64_t)(s1 - s0) * frac) >> 16);
+
+    uint64_t inc_fp;
+    if (wav->nominal_rate > 0u) {
+        double ratio = (double)wav->sample_rate / (double)wav->nominal_rate;
+        inc_fp = (uint64_t)((double)step * ratio * (double)(1ull << 20));
+    } else {
+        inc_fp = (uint64_t)step << 20;                            /* exact step / 4096.0 in 32.32 fp */
+    }
+    v->pcm_pos_fp += inc_fp;
+    uint64_t limit_fp = (uint64_t)nframes << 32;
+    if (v->pcm_pos_fp >= limit_fp) {
+        if (v->pcm_loop) v->pcm_pos_fp %= limit_fp;
+        else v->pcm_env.phase = ENV_OFF;
+    }
+    adsr_tick(&v->pcm_env, n);
+    return sample * v->pcm_env.level >> 15;
+}
+
+/* Always advance the original voice, including on machines with a local pack. */
 static int32_t voice_tick(voice_state *v, int n, int32_t prev_outx) {
     if (!v->started) return 0;
-    if (!(spucnt() & 0x8000)) { v->env_level = 0; v->env_phase = ENV_OFF; regs[n * 8 + 6] = 0; }
+    if (!(spucnt() & 0x8000)) {
+        v->env.level = 0;
+        v->env.phase = v->pcm_env.phase = ENV_OFF;
+    }
     int noise = (regs[0xCA + (n >= 16)] >> (n & 15)) & 1;
     int32_t sample;
+    int step = 0;
     if (noise) {
         sample = noise_level;
-    } else if (v->pcm_wav) {
-        const psx_wav_data *wav = v->pcm_wav;
-        int step = vreg(n, 2);
-        if (n > 0 && ((regs[0xC8 + (n >= 16)] >> (n & 15)) & 1)) {    /* pitch modulation */
-            int32_t factor = prev_outx + 0x8000;
-            step = (int32_t)(int16_t)step * factor >> 15;
-            step &= 0xFFFF;
-        }
-        if (step > 0x3FFF) step = 0x4000;
-        uint32_t nframes = wav->frames;
-        uint32_t i0 = (uint32_t)(v->pcm_pos_fp >> 32);
-        if (i0 >= nframes) i0 = nframes - 1u;
-        uint32_t i1 = (i0 + 1u < nframes) ? (i0 + 1u) : (v->pcm_loop ? 0u : i0);
-        int32_t frac = (int32_t)((v->pcm_pos_fp >> 16) & 0xFFFFu);
-        int32_t s0, s1;
-        if (wav->channels == 2u) {
-            s0 = ((int32_t)wav->samples[2u * i0] + (int32_t)wav->samples[2u * i0 + 1u]) >> 1;
-            s1 = ((int32_t)wav->samples[2u * i1] + (int32_t)wav->samples[2u * i1 + 1u]) >> 1;
-        } else {
-            s0 = wav->samples[i0];
-            s1 = wav->samples[i1];
-        }
-        sample = s0 + (((s1 - s0) * frac) >> 16);
-
-        uint64_t inc_fp;
-        if (wav->nominal_rate > 0u) {
-            double ratio = (double)wav->sample_rate / (double)wav->nominal_rate;
-            inc_fp = (uint64_t)((double)step * ratio * (double)(1ull << 20));
-        } else {
-            inc_fp = (uint64_t)step << 20;                            /* exact step / 4096.0 in 32.32 fp */
-        }
-        v->pcm_pos_fp += inc_fp;
-        uint64_t limit_fp = (uint64_t)nframes << 32;
-        if (v->pcm_pos_fp >= limit_fp) {
-            regs[0xCE + (n >= 16)] |= (uint16_t)(1u << (n & 15));     /* ENDX */
-            if (v->pcm_loop) {
-                v->pcm_pos_fp %= limit_fp;
-            } else {
-                v->env_phase = ENV_OFF;
-                v->env_level = 0;
-                regs[n * 8 + 6] = 0;
-                v->pcm_wav = NULL;
-            }
-        }
     } else {
-        int step = vreg(n, 2);
+        step = vreg(n, 2);
         if (n > 0 && ((regs[0xC8 + (n >= 16)] >> (n & 15)) & 1)) {    /* pitch modulation */
             int32_t factor = prev_outx + 0x8000;
             step = (int32_t)(int16_t)step * factor >> 15;
@@ -331,13 +334,14 @@ static int32_t voice_tick(voice_state *v, int n, int32_t prev_outx) {
         sample = (gauss[0xFF - i] * v->hist[0] >> 15) + (gauss[0x1FF - i] * v->hist[1] >> 15) +
                  (gauss[0x100 + i] * v->hist[2] >> 15) + (gauss[i] * v->hist[3] >> 15);
     }
-    adsr_tick(v, n);
-    v->outx = sample * v->env_level >> 15;
+    adsr_tick(&v->env, n);
+    regs[n * 8 + 6] = (uint16_t)v->env.level;
+    v->outx = sample * v->env.level >> 15;
     v->vol_l = volume_tick(vreg(n, 0), v->vol_l, &v->sweep_wait_l);
     v->vol_r = volume_tick(vreg(n, 1), v->vol_r, &v->sweep_wait_r);
     regs[0x100 + n * 2] = (uint16_t)v->vol_l;
     regs[0x100 + n * 2 + 1] = (uint16_t)v->vol_r;
-    return v->outx;
+    return v->pcm_wav && !noise ? pcm_tick(v, n, step) : v->outx;
 }
 
 /* ---- IRQ address, noise, CD input, and the mixer ------------------------------------------------ */
@@ -519,8 +523,8 @@ static void mix_block(int16_t *out) {
             sum_l += cl;
             sum_r += cr;
             if ((regs[0xCC + (n >= 16)] >> (n & 15)) & 1) { send_l += cl; send_r += cr; }   /* EON */
-            if (n == 1) capture_write(0x800, (int16_t)sat16(o));
-            if (n == 3) capture_write(0xC00, (int16_t)sat16(o));
+            if (n == 1) capture_write(0x800, (int16_t)sat16(v->outx));
+            if (n == 3) capture_write(0xC00, (int16_t)sat16(v->outx));
         }
         capture_write(0x000, cd_in[0]);
         capture_write(0x400, cd_in[1]);
@@ -615,9 +619,15 @@ static void spu_write_reg16(uint32_t physical, uint16_t v) {
     if (physical == 0x1F801D8Cu || physical == 0x1F801D8Eu) {
         int base = physical == 0x1F801D8Eu ? 16 : 0;
         for (int b = 0; b < 16 && base + b < 24; b++)
-            if ((v >> b & 1) && voices[base + b].env_phase != ENV_OFF) voices[base + b].env_phase = ENV_RELEASE;
+            if (v >> b & 1) {
+                voice_state *voice = &voices[base + b];
+                if (voice->env.phase != ENV_OFF) voice->env.phase = ENV_RELEASE;
+                if (voice->pcm_env.phase != ENV_OFF) voice->pcm_env.phase = ENV_RELEASE;
+            }
     }
-    if (index < 24 * 8 && (index & 7) == 6) voices[index / 8].env_level = (int16_t)v;
+    if (index < 24 * 8 && (index & 7) == 6) {
+        voices[index / 8].env.level = voices[index / 8].pcm_env.level = (int16_t)v;
+    }
     if (index >= 0x100 && index < 0x100 + 48) {
         voice_state *voice = &voices[(index - 0x100) / 2];
         if ((index & 1) == 0) voice->vol_l = (int16_t)v; else voice->vol_r = (int16_t)v;
@@ -729,8 +739,8 @@ void psx_spu_report(FILE *out) {
             reg_at(0x1F801DAAu), reg_at(0x1F801D80u), reg_at(0x1F801D82u), reg_at(0x1F801D84u), reg_at(0x1F801D86u),
             reg_at(0x1F801DA2u) * 8u, reg_at(0x1F801DB0u), reg_at(0x1F801DB2u));
     for (int n = 0; n < 24; n++)
-        if (voices[n].env_phase != ENV_OFF && voices[n].env_level > 0)
+        if (voices[n].env.phase != ENV_OFF && voices[n].env.level > 0)
             fprintf(out, "  voice %d: envelope %04x, volume %04x %04x, pitch %04x, starts at %05x, repeats at %05x, ADSR %04x %04x\n",
-                    n, (unsigned)voices[n].env_level, vreg(n, 0), vreg(n, 1), vreg(n, 2), vreg(n, 3) * 8u, vreg(n, 7) * 8u, vreg(n, 4), vreg(n, 5));
+                    n, (unsigned)voices[n].env.level, vreg(n, 0), vreg(n, 1), vreg(n, 2), vreg(n, 3) * 8u, vreg(n, 7) * 8u, vreg(n, 4), vreg(n, 5));
 }
 
