@@ -2,6 +2,8 @@
 
 ## 26 December 2026
 
+**Developer Preview 6** adds [presentation callbacks](presentation.md). The first client is the optional local fighter renderer in OpenEhrgeiz. The [offscreen probe](../tests/gpu_hw_probe.c) demonstrates subdivision, inserting an adjacent triangle, using a subrectangle of a texture upload and returning to stock rendering. The Linux launcher supports two optional switches in [multi-edition packages](packaging.md#additional-editions).
+
 **Developer Preview 5** adds [Namco System 12](system12.md) to the scanner, recompiler, runners and offline agents. Vespera's original OpenEhrgeiz build wrapped a program slice before calling the PS-X EXE compiler. The toolkit now reads combined ROMs and byte lanes directly. The game keeps the layout and board adapter. Both input forms reproduced the earlier load image and all 25 generated C and header files for each of EG2 and EG3. The program slices match between revisions, while their complete ROMs differ. Compare the complete board identity in multiplayer.
 
 [Native wrappers](architecture.md#native-wrappers) let ports compare a C implementation with the translated function and then choose the native path. The same section covers guarded startup, board compatibility and the audio fix for players using different local sound packs. [Multi-edition packages](packaging.md#additional-editions) build setup utilities on the build host. Run the [test suite](../tests) and exercise both packaged launchers before shipping. These changes are included in Preview 5.

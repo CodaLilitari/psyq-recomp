@@ -8,6 +8,9 @@
  * as unused still stops the run and says so.
  */
 #include "devices.h"
+#include "presentation.h"
+
+void (*psx_projection_hook)(const psx_projection *point);
 
 static volatile int gte_ws_num = 1;
 static volatile int gte_ws_den = 1;
@@ -284,6 +287,18 @@ static void rtps_one(gte *g, int which) {
     if (sy < -0x400) { g->flag |= FLAG_SY; sy = -0x400; }
     if (sy > 0x3FF) { g->flag |= FLAG_SY; sy = 0x3FF; }
     g->d[14] = ((uint32_t)sy << 16) | ((uint32_t)sx & 0xFFFFu);
+    if (psx_projection_hook) {
+        float lens = (float)(g->k[26] & 0xffffu);
+        psx_projection p = {
+            {v[0], v[1], v[2]},
+            {raw[0] / 4096.f, raw[1] / 4096.f, raw[2] / 4096.f},
+            (int32_t)sx, (int32_t)sy,
+            (proj_x + (int32_t)g->k[24]) / 65536.f,
+            ((int64_t)n * ir2 + (int32_t)g->k[25]) / 65536.f,
+            lens * ws_n / ws_d, lens
+        };
+        psx_projection_hook(&p);
+    }
     mac0 = store_mac0(g, (int64_t)n * s16(g->k[27]) + (int32_t)g->k[28]);
     int64_t ir0 = mac0 >> 12;
     if (ir0 < 0) { g->flag |= FLAG_IR0; ir0 = 0; }

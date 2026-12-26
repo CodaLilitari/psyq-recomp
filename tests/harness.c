@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "devices.h"
+#include "presentation.h"
 #include "cdda.h"
 extern const psx_function recomp_functions[];
 extern const unsigned recomp_function_count;
@@ -187,6 +188,7 @@ void harness_gpu_direct_draw_sync_cb(psx_cpu *c) { psx_libgpu_direct_draw_sync_c
 void harness_gpu_direct_clear_image2(psx_cpu *c) { psx_libgpu_direct_clear_image2(c, 0); }
 void harness_gpu_direct_get_disp_env(psx_cpu *c) { psx_libgpu_direct_get_disp_env(c, 0); }
 void harness_gpu_display_control(psx_cpu *c) { c->r[2] = psx_gpu_display_control(c->r[4]); }
+void harness_gpu_peek(psx_cpu *c) { c->r[2] = psx_gpu_peek_vram(c->r[4], c->r[5]); }
 void harness_gpu_draw_mode(psx_cpu *c) { c->r[2] = psx_gpu_stat(c->cycles) & 0x1FFFu; }
 void harness_spu_register(psx_cpu *c) { c->r[2] = psx_spu_direct_read_reg(c->r[4]); }
 void harness_gpu_direct_load_image(psx_cpu *c) { psx_libgpu_direct_load_image(c, 0); }
@@ -268,6 +270,27 @@ void harness_gte_set_widescreen(psx_cpu *c) {
 }
 void harness_gte_rtps_count(psx_cpu *c) {
     c->r[2] = (uint32_t)psx_gte_rtps_count();
+}
+static psx_projection observed;
+static unsigned observed_count;
+static void observe_projection(const psx_projection *p) {
+    observed = *p;
+    ++observed_count;
+}
+void harness_projection(psx_cpu *c) {
+    uint32_t dst = c->r[4];
+    if (!dst) {
+        observed_count = 0;
+        psx_projection_hook = observe_projection;
+        return;
+    }
+    psx_projection_hook = NULL;
+    psx_sw(c, dst, observed_count, 0);
+    psx_sw(c, dst + 4, (uint32_t)observed.local[0], 0);
+    psx_sw(c, dst + 8, (uint32_t)observed.camera[2], 0);
+    psx_sw(c, dst + 12, (uint32_t)observed.screen_x, 0);
+    psx_sw(c, dst + 16, (uint32_t)observed.lens_x, 0);
+    psx_sw(c, dst + 20, (uint32_t)observed.lens_y, 0);
 }
 static uint32_t harness_frame_hook_addr;
 static void harness_on_game_frame(psx_cpu *c, uint64_t frame) {

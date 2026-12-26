@@ -141,6 +141,7 @@ int psx_gpu_vram_2mb(void);
 size_t psx_gpu_vram_bytes(void);                       /* 1 MB default, 2 MB when vram_2mb is active */
 void psx_gpu_load_vram(const uint16_t *src);           /* load raw 1 MB (or 2 MB) VRAM snapshot */
 void psx_gpu_save_vram(uint16_t *dst);                 /* save raw 1 MB (or 2 MB) VRAM snapshot */
+uint16_t psx_gpu_peek_vram(uint32_t x, uint32_t y);    /* guest thread, wrapped word coordinates, no GP0 side effects */
 uint64_t psx_gpu_vram_hash(void);                      /* deterministic 64-bit FNV-1a hash of VRAM + GPU state */
 void psx_gpu_read_display(uint32_t *rgba, uint32_t *width, uint32_t *height);
     /* the display area as 0xFFBBGGRR pixels, row by row; rgba must hold 1024*512 pixels */

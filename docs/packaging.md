@@ -27,6 +27,8 @@ A game can declare optional setup utilities with the packagers' *helpers* keywor
 
 In a multi-edition Linux launcher, the game's launcher header defines *GAME_EDITIONS*, names the media and feature options, and supplies the edition and music lookups. Its *editions.h* owns the file fields, preferences, edition checks and pages. The optional *GAME_MEDIA_OPTIONS* callback can infer the edition from the supplied files and reject incompatible combinations. A launcher without these definitions keeps the single-disc flow.
 
+Define `GAME_OPT_IN_1` and `GAME_OPT_IN_2` together to forward two independent, initially disabled switches. The game's page reads and writes `options.enabled[0]` and `options.enabled[1]`. The common settings reader accepts ten lines. Treat absent opt-in lines in older settings files as off. The Windows launcher and setup script must use the same option names and defaults.
+
 The game can export *EDITION_PAGES* and *BOARD_TARGETS* from its setup module for [check_package.py](../tests/check_package.py). The latter verifies clean failure without the required board media. A five-frame launch with real board media and a longer recorded fight still need local testing.
 
 ## The Linux player

@@ -389,6 +389,7 @@ class Runtime(unittest.TestCase):
         bytes; the display range is the original's for each width (measured with tools/compare_calls.py)."""
         names = ("clear_image", "clear_image2", "store_image", "put_disp_env", "get_disp_env", "draw_prim")
         extra = {n: f"harness_gpu_direct_{n}" for n in names} | {"range": "harness_gpu_display_control", "mode": "harness_gpu_draw_mode"}
+        extra["vram"] = "harness_gpu_peek"
         rect, pixels, env = DATA + 0x400, DATA + 0x500, DATA + 0x600
         xy = lambda x, y: (x & 0xFFFF) | ((y & 0xFFFF) << 16)                              # noqa: E731
         calls, at = [("ResetCallback",)], {}
@@ -404,6 +405,7 @@ class Runtime(unittest.TestCase):
 
         add("mask bits on", ("poke", DATA + 0x700, 0x01FFFFFF, 0xE6000003), ("draw_prim", DATA + 0x700))
         add("red", ("poke", rect, xy(5, 7), xy(10, 2)), ("clear_image", rect, 0xFF, 0, 0))
+        add("observed", ("vram", 5, 7), ("vram", 1029, 519), ("vram", 15, 7))
         show(0, 7); show(0, 9)
         add("blue", ("poke", rect, xy(1020, 511), xy(16, 4)), ("clear_image2", rect, 0, 0, 0xFF))
         add("mode", ("mode",))
@@ -427,6 +429,7 @@ class Runtime(unittest.TestCase):
             Runtime.NATIVES.update(old)
         row = lambda where: [h for w in out[at[where]:at[where] + 8] for h in (w & 0xFFFF, w >> 16)]   # noqa: E731
         self.assertEqual(row((0, 7)), [0] * 5 + [0x001F] * 10 + [0])
+        self.assertEqual(out[at["observed"]:at["observed"] + 3], [0x1F, 0x1F, 0])
         self.assertEqual(row((0, 9)), [0] * 16)
         self.assertEqual(out[at["mode"]], 0x400)                      # drawing to the display allowed, mask bits off
         self.assertEqual(row((1008, 511)), [0] * 12 + [0x7C00] * 4)
@@ -2913,6 +2916,7 @@ class Runtime(unittest.TestCase):
         a = Asm(BASE)
         a.label("set_ws"); a.jr(RA); a.nop()
         a.label("rtps_cnt"); a.jr(RA); a.nop()
+        a.label("observe"); a.jr(RA); a.nop()
         a.label("main")
         a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
         a.li(S0, DATA)
@@ -2928,6 +2932,7 @@ class Runtime(unittest.TestCase):
         })
         a.jal("rtps_cnt"); a.nop()
         a.sw(V0, 0x00, S0)
+        a.li(A0, 0); a.jal("observe"); a.nop()
         # 4:3 baseline RTPT + NCLIP
         a.gte(0x0280030)
         a.gte(0x1400006)
@@ -2940,6 +2945,7 @@ class Runtime(unittest.TestCase):
         a.swc2(12, 0x18, S0); a.swc2(13, 0x1C, S0); a.swc2(14, 0x20, S0); a.swc2(24, 0x24, S0)
         a.jal("rtps_cnt"); a.nop()
         a.sw(V0, 0x28, S0)
+        a.addiu(A0, S0, 0x30); a.jal("observe"); a.nop()
         # Restore 1/1
         a.li(A0, 1); a.li(A1, 1); a.jal("set_ws"); a.nop()
         a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
@@ -2947,6 +2953,7 @@ class Runtime(unittest.TestCase):
         stop, _, ram = self.run_program(a, "main", "gte-widescreen", overrides={
             "set_ws": "harness_gte_set_widescreen",
             "rtps_cnt": "harness_gte_rtps_count",
+            "observe": "harness_projection",
         })
         self.assertEqual(stop, 5, self.last_stderr)
         u32 = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
@@ -2963,6 +2970,7 @@ class Runtime(unittest.TestCase):
         self.assertGreater(s32(0x10), 0)
         self.assertGreater(s32(0x24), 0)                # NCLIP sign preserved
         self.assertEqual(u32(0x28) - u32(0x00), 6)      # 2 x RTPT = 6 vertex projections
+        self.assertEqual([s32(i) for i in range(0x30, 0x48, 4)], [6, -160, 200, 136, 150, 200])
 
     def test_mouse_input_and_game_frame_hook(self):
         """Mouse deltas accumulate, consume clears them, and psx_game_frame_hook runs on vblank."""

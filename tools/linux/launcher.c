@@ -55,6 +55,9 @@ typedef struct options {
 #ifdef GAME_EDITIONS
     const char *edition, *music, *archive, *variant;
     bool disabled[3];
+#ifdef GAME_OPT_IN_1
+    bool enabled[2];
+#endif
 #endif
     float scale;
 } options;
@@ -101,6 +104,9 @@ static const char *parse(int argc, char **argv, options *o) {
     const struct { const char *name; bool *value; } flags[] = {
 #ifdef GAME_EDITIONS
         {GAME_TOGGLE_1, &o->disabled[0]}, {GAME_TOGGLE_2, &o->disabled[1]}, {GAME_TOGGLE_3, &o->disabled[2]},
+#ifdef GAME_OPT_IN_1
+        {GAME_OPT_IN_1, &o->enabled[0]}, {GAME_OPT_IN_2, &o->enabled[1]},
+#endif
 #endif
         {"--setup", &o->setup}, {"--setup-only", &o->prepare}, {"--check-updates", &o->check}, {"--help", &o->help},
         {"--verify-reference", &o->verify}, {"--smoke-test", &o->smoke}, {"--play", &o->play}, {"--relay-host", &o->relay_host}};
@@ -227,6 +233,10 @@ static void add_player_options(const options *o) {
     if (o->disabled[0]) add(GAME_TOGGLE_1);
     if (o->disabled[1]) add(GAME_TOGGLE_2);
     if (o->disabled[2]) add(GAME_TOGGLE_3);
+#ifdef GAME_OPT_IN_1
+    if (o->enabled[0]) add(GAME_OPT_IN_1);
+    if (o->enabled[1]) add(GAME_OPT_IN_2);
+#endif
 #endif
     add_value("--mode", o->mode);
     add_value("--kb-layout", o->layout);
@@ -743,9 +753,9 @@ static bool save_settings(void) {
 }
 
 static void load_settings(options *o) {
-    char lines[8][40] = {{0}};
+    char lines[10][40] = {{0}};
     FILE *f = fopen(in(home, "launcher.ini"), "re");
-    for (int i = 0; f && i < 8 && fgets(lines[i], sizeof lines[i], f); i++) lines[i][strcspn(lines[i], "\r\n")] = 0;
+    for (int i = 0; f && i < 10 && fgets(lines[i], sizeof lines[i], f); i++) lines[i][strcspn(lines[i], "\r\n")] = 0;
     if (f) fclose(f);
     automatic = !strcmp(lines[2], "check-updates");
 #ifdef GAME_EDITIONS

@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "devices.h"
+#include "presentation.h"
 
 static uint32_t stat_bits;        /* the GPUSTAT bits that commands set; the rest is worked out */
 static uint32_t read_latch;       /* GPUREAD outside a VRAM transfer */
@@ -37,6 +38,7 @@ int psx_gpu_vram_2mb(void) { return vram_2mb_enabled; }
 size_t psx_gpu_vram_bytes(void) { return (size_t)VRAM_W * vram_h() * sizeof(uint16_t); }
 
 const psx_gpu_hw_sink *psx_gpu_hw;
+void (*psx_render_filter)(psx_render_vertex *, psx_render_edit *, uint32_t);
 
 /* The guest always draws into native VRAM. The renderer also draws HD primitives, so
  * only refresh its raw sampler when a later draw needs these words or a frame ends.
@@ -880,6 +882,10 @@ void psx_gpu_load_vram(const uint16_t *src) {
 
 void psx_gpu_save_vram(uint16_t *dst) {
     memcpy(dst, vram, psx_gpu_vram_bytes());
+}
+
+uint16_t psx_gpu_peek_vram(uint32_t x, uint32_t y) {
+    return *vram_at(x, y);
 }
 
 uint64_t psx_gpu_vram_hash(void) {

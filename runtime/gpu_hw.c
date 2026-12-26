@@ -17,6 +17,7 @@
 #include "gpu_hw.h"
 #include "gpu_hw_shaders.h"
 #include "png_io.h"
+#include "presentation.h"
 
 enum {
     HW_VRAM_W = 1024,
@@ -40,15 +41,7 @@ enum {
     FLAG_PASS_SHIFT = 8u,
 };
 
-typedef struct hw_vertex {
-    float x, y;
-    float u, v;
-    uint8_t r, g, b, a;
-    uint32_t tpage;
-    uint32_t clut;
-    uint32_t texwin;
-    uint32_t flags;
-} hw_vertex;
+typedef psx_render_vertex hw_vertex;
 
 typedef enum hw_op_kind {
     OP_RESET = 0,
@@ -74,6 +67,8 @@ typedef struct hw_frame {
     uint32_t op_count, op_cap;
     hw_vertex *verts;
     uint32_t vtx_count, vtx_cap;
+    psx_render_edit *edits;
+    uint32_t edit_count, edit_cap;
     uint16_t *pixels;
     uint32_t pix_count, pix_cap;
     psx_gpu_hw_display_info disp;
@@ -238,12 +233,14 @@ static int grow_array(void **ptr, uint32_t *cap, uint32_t need, size_t elem_size
 
 static void frame_clear(hw_frame *f) {
     f->op_count = 0;
+    f->edit_count = 0;
     f->vtx_count = 0;
     f->pix_count = 0;
 }
 
 static void frame_free(hw_frame *f) {
     free(f->ops);
+    free(f->edits);
     free(f->verts);
     free(f->pixels);
     memset(f, 0, sizeof *f);
@@ -894,7 +891,8 @@ static uint64_t hash_and_maybe_dump_tex(psx_gpu_hw_ctx *ctx, uint32_t tpage, uin
     return h;
 }
 
-static draw_hd_bind resolve_tri_texture(psx_gpu_hw_ctx *ctx, const hw_vertex v[3]) {
+static draw_hd_bind resolve_tri_texture(psx_gpu_hw_ctx *ctx, const hw_vertex v[3],
+                                        const psx_render_tile *tile) {
     draw_hd_bind none = {-1, 0, 0, 256, 256};
     if (!(v[0].flags & FLAG_TEXTURED) || (v[0].flags & FLAG_VRAM_BLIT)) return none;
     uint32_t tpage = v[0].tpage & (ctx->vram_h > 512u ? 0x9FFu : 0x1FFu);
@@ -902,10 +900,22 @@ static draw_hd_bind resolve_tri_texture(psx_gpu_hw_ctx *ctx, const hw_vertex v[3
     uint32_t clut = (depth < 2u) ? (v[0].clut & (ctx->vram_h > 512u ? 0xFFFFu : 0x7FFFu)) : 0u;
 
     uint16_t tx0, ty0, tw, th;
-    find_tex_subrect(ctx, tpage, v[0].texwin, v, &tx0, &ty0, &tw, &th);
+    /* A game may know the original bounds of an image sent as several strips.
+     * The actual decoded pixels must still match a full pack hash. */
+    if (tile && !v[0].texwin && tile->w && tile->h &&
+        tile->u + tile->w <= 256 && tile->v + tile->h <= 256) {
+        tx0 = tile->u; ty0 = tile->v; tw = tile->w; th = tile->h;
+    } else {
+        tile = NULL;
+        find_tex_subrect(ctx, tpage, v[0].texwin, v, &tx0, &ty0, &tw, &th);
+    }
 
+    /* Adjacent atlas tiles often differ only in X or width. Mix those bits
+     * before indexing the direct-mapped cache to avoid rehashing every draw. */
     uint32_t key = (tpage * 2654435761u) ^ (clut * 2246822519u) ^
                    (((uint32_t)tx0 << 16) | ty0) ^ (((uint32_t)tw << 8) | th);
+    key = (key ^ (key >> 16)) * 0x9e3779b1u;
+    key ^= key >> 16;
     tex_cache_entry *ce = &ctx->tex_cache[key & (TEX_CACHE_SIZE - 1u)];
     if (ce->gen != ctx->vram_gen || ce->tpage != (uint16_t)tpage || ce->clut != (uint16_t)clut ||
         ce->tx0 != tx0 || ce->ty0 != ty0 || ce->tw != tw || ce->th != th) {
@@ -940,7 +950,7 @@ static draw_hd_bind resolve_tri_texture(psx_gpu_hw_ctx *ctx, const hw_vertex v[3
             return (draw_hd_bind){ce->pack_idx, tx0, ty0, tw, th};
         }
     }
-    return none;
+    return tile ? resolve_tri_texture(ctx, v, NULL) : none;
 }
 
 static void upload_queued_hd_textures(psx_gpu_hw_ctx *ctx, SDL_GPUCopyPass *cp) {
@@ -1233,6 +1243,98 @@ void psx_gpu_hw_shutdown(psx_gpu_hw_ctx *ctx) {
     SDL_UnlockMutex(ctx->mu);
 }
 
+/* Edit only the recorded display list, before handing it to the presentation thread.
+ * Work backwards so expansion needs no second vertex buffer. */
+static void split_triangle(hw_vertex *out, const hw_vertex in[3], const float edge[3][2]) {
+    hw_vertex v[6] = {in[0], in[1], in[2]};
+    for (int i = 0; i < 3; ++i) {
+        hw_vertex a = in[(i + 1) % 3], b = in[(i + 2) % 3], mid = a;
+        mid.x = edge[i][0]; mid.y = edge[i][1];
+        mid.u = .5f * (a.u + b.u); mid.v = .5f * (a.v + b.v);
+        mid.r = (uint8_t)((a.r + b.r + 1) / 2);
+        mid.g = (uint8_t)((a.g + b.g + 1) / 2);
+        mid.b = (uint8_t)((a.b + b.b + 1) / 2);
+        v[3 + i] = mid;
+    }
+    static const int order[] = {0,5,4, 5,1,3, 4,3,2, 3,4,5};
+    for (int i = 0; i < 12; ++i) out[i] = v[order[i]];
+}
+
+static void filter_frame(hw_frame *f) {
+    uint32_t n = f->vtx_count / 3u, next = 0;
+    /* A failed command allocation can leave vertices without a draw. Never modify
+     * such a list. Cap the extra scratch storage even for a runaway guest. */
+    for (uint32_t i = 0; i < f->op_count; ++i) {
+        hw_op *op = &f->ops[i];
+        if (op->kind != OP_DRAW) continue;
+        if (op->vtx_first != next || op->vtx_count % 3u != 0 || op->vtx_count > f->vtx_count - next) {
+            psx_render_filter(NULL, NULL, 0);
+            return;
+        }
+        next += op->vtx_count;
+    }
+    if (!n || n > 65536 || next != f->vtx_count ||
+        !grow_array((void **)&f->edits, &f->edit_cap, n * 4u, sizeof *f->edits) ||
+        !grow_array((void **)&f->verts, &f->vtx_cap, n * 12u, sizeof *f->verts)) {
+        psx_render_filter(NULL, NULL, 0);
+        return;
+    }
+    memset(f->edits, 0, n * sizeof *f->edits);
+    psx_render_filter(f->verts, f->edits, n);
+    uint32_t end = n, extra = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (f->edits[i].split) end += 3;
+        if (f->edits[i].before) extra += f->edits[i].split ? 4 : 1;
+    }
+    /* Reserve space for optional neighboring faces as a group. If memory is
+     * tight, keep the already reserved edits and discard all additions. */
+    if (extra && (!grow_array((void **)&f->edits, &f->edit_cap, end + extra, sizeof *f->edits) ||
+                  !grow_array((void **)&f->verts, &f->vtx_cap, (end + extra) * 3u, sizeof *f->verts)))
+        extra = 0;
+    end += extra;
+    f->edit_count = end;
+    if (end == n) return;
+    f->vtx_count = end * 3u;
+    for (uint32_t k = f->op_count; k; --k) {
+        hw_op *op = &f->ops[k - 1];
+        if (op->kind != OP_DRAW) continue;
+        uint32_t start = op->vtx_first / 3u, limit = end;
+        for (uint32_t i = start + op->vtx_count / 3u; i > start; --i) {
+            psx_render_edit edit = f->edits[i - 1];
+            hw_vertex *src = f->verts + (i - 1) * 3u;
+            hw_vertex state = src[0];
+            if (edit.split) {
+                end -= 4;
+                split_triangle(f->verts + end * 3u, src, edit.edge);
+                for (unsigned j = 0; j < 4; ++j) f->edits[end + j].tile = edit.tile;
+            } else {
+                --end;
+                if (end != i - 1) {
+                    memcpy(f->verts + end * 3u, src, 3 * sizeof *src);
+                    f->edits[end].tile = edit.tile;
+                }
+            }
+            if (extra && edit.before) {
+                const psx_render_patch *p = edit.before;
+                hw_vertex face[3];
+                for (unsigned j = 0; j < 3; ++j) {
+                    face[j] = state;
+                    face[j].x = p->corner[j].x; face[j].y = p->corner[j].y;
+                    face[j].u = p->corner[j].u; face[j].v = p->corner[j].v;
+                    face[j].r = p->corner[j].r; face[j].g = p->corner[j].g; face[j].b = p->corner[j].b;
+                }
+                unsigned size = edit.split ? 4u : 1u;
+                end -= size;
+                if (edit.split) split_triangle(f->verts + end * 3u, face, p->edge);
+                else memcpy(f->verts + end * 3u, face, sizeof face);
+                for (unsigned j = 0; j < size; ++j) f->edits[end + j].tile = p->tile;
+            }
+        }
+        op->vtx_first = end * 3u;
+        op->vtx_count = (limit - end) * 3u;
+    }
+}
+
 void psx_gpu_hw_submit_frame(psx_gpu_hw_ctx *ctx) {
     if (!ctx) return;
     psx_gpu_flush_draws();
@@ -1241,6 +1343,7 @@ void psx_gpu_hw_submit_frame(psx_gpu_hw_ctx *ctx) {
     uint64_t rtps_now = psx_gte_rtps_count();
     int had_3d = (rtps_now != ctx->last_rtps_count);
     ctx->last_rtps_count = rtps_now;
+    if (psx_render_filter) filter_frame(&ctx->frames[ctx->rec_idx]);
 
     SDL_LockMutex(ctx->mu);
     while (ctx->has_pending && !ctx->shutting_down)
@@ -1581,7 +1684,8 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
                 uint32_t t0 = op->vtx_first / 3u;
                 uint32_t tc = op->vtx_count / 3u;
                 for (uint32_t t = 0; t < tc; t++) {
-                    draw_hd_bind b = resolve_tri_texture(ctx, &f->verts[(t0 + t) * 3u]);
+                    const psx_render_tile *tile = t0 + t < f->edit_count ? &f->edits[t0 + t].tile : NULL;
+                    draw_hd_bind b = resolve_tri_texture(ctx, &f->verts[(t0 + t) * 3u], tile);
                     if (ctx->tri_binds && (t0 + t) < ctx->tri_bind_cap)
                         ctx->tri_binds[t0 + t] = b;
                     if (use_hd_split && b.pack_idx >= 0) ctx->pack_hits++;

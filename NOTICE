@@ -34,7 +34,8 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
   and update helpers, offline controller protocol, MCP adapter and tests.
   Coda added native wrappers, board synchronization, audio pack playback
   fixes, support for packages with multiple editions and the explicit
-  System 12 target.
+  System 12 target. Coda contributed the projection and display callbacks,
+  optional texture bounds, neighboring faces and their renderer tests.
 
 These credits are attribution notices under Section 4(d) of the Apache License,
 Version 2.0, and are covered by the psyq-recomp AI Attribution Addendum

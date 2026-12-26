@@ -47,6 +47,18 @@ class HardwareRenderer(unittest.TestCase):
             if result.returncode == 77:
                 self.skipTest(result.stderr.strip())
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            baseline = (work / "1x.ppm").read_bytes()
+            self.assertEqual(baseline, (work / "restored.ppm").read_bytes())
+            original = baseline.split(b"\n", 3)[3]
+            for x in (96, 100):
+                i = 3 * (256 * 8 + x)
+                self.assertEqual(original[i:i+3].hex(), "0000ff", result.stdout + result.stderr)
+            edited = (work / "edited.ppm").read_bytes().split(b"\n", 3)[3]
+            for x, y, rgb in [(54, 20, "0000ff"), (67, 32, "0000ff"), (78, 20, "ffff00"),
+                              (64, 8, "00ff00"), (96, 8, "00ff00"), (100, 8, "0000ff")]:
+                i = 3 * (256 * y + x)
+                self.assertEqual(edited[i:i+3].hex(), rgb, (x, y))
+            self.assertNotEqual(edited, baseline.split(b"\n", 3)[3])
             for scale in (1, 2):
                 fmt, dims, depth, rgb = (work / f"{scale}x.ppm").read_bytes().split(b"\n", 3)
                 w, h = 256 * scale, 240 * scale
