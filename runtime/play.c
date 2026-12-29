@@ -786,7 +786,6 @@ int main(int argc, char **argv) {
     }
     kb_wasd = (kb_layout_opt >= 0) ? kb_layout_opt : use_mouse;
     if (use_mouse) psx_mouse_set_config(1, mouse_sens, mouse_inv_y);
-    if (aspect == PSX_ASPECT_16_9_WIDE) psx_gte_set_widescreen(3, 4);
 
     SDL_SetMainReady();
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
@@ -827,7 +826,7 @@ int main(int argc, char **argv) {
             SDL_Quit();
             return PSX_RUN_ERROR;
         }
-        if (gpu_hw) {
+        if (gpu_hw) {                                  /* which has set the projection for its aspect */
             psx_gpu_hw_attach(gpu_hw);
             update_gpu_title(window);
         } else {
@@ -836,6 +835,7 @@ int main(int argc, char **argv) {
         }
     }
     if (!gpu_hw) {
+        if (aspect != PSX_ASPECT_4_3) fprintf(stderr, "no hardware renderer: the picture stays 4:3\n");
         renderer = SDL_CreateRenderer(window, NULL);
         if (!renderer) {
             fprintf(stderr, "SDL renderer: %s\n", SDL_GetError());

@@ -11,6 +11,7 @@ On the main branch, after Preview 6. [OpenTerasKasi](https://github.com/CodaLili
 - **Ports can do more with a triangle** ([presentation.md](presentation.md)). They learn which drawing command it comes from. They can give it depth, so that its texture follows the perspective, show a kept picture of the screen in it, and lay out flat pictures for the whole width of a wide screen.
 - **Options that only change the picture** (`psx_picture_option`) are allowed online, and each player has their own. Peers with different screen shapes are refused before the first frame, now with a message that says so.
 - **The Linux launcher has a Picture page** for games that ask for one ([packaging.md](packaging.md#the-picture-page)).
+- **Widescreen needs the hardware renderer.** With the software renderer, chosen or for want of a driver, the projection now stays the console's and the player says so. It used to stay wide, and everything in 3D was squeezed.
 - **`--frame-window WxH`** next to `--frame` writes the window as it looks, bars included. In full screen the mouse pointer is hidden.
 
 **Not done.** A window with a picture has only been looked at with Vulkan; Direct3D 12 runs in the tests on GitHub. The texture cache and the older GPU's coarser colors are not modelled. The `tests/gpu/raster` folder of [nugget](https://github.com/pcsx-redux/nugget) (MIT) has many more values measured on a console, among them blended and dithered polygons and steep edges. They have not been compared with this renderer.

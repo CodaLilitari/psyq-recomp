@@ -61,6 +61,7 @@ void psx_game_init(psx_cpu *c) {
         SDL_Window **windows = SDL_GetWindows(&count);
         if (count != 1 || !SDL_GetWindowSize(windows[0], &w, &h)) abort();
         printf("window %s %dx%d\n", SDL_GetWindowTitle(windows[0]), w, h);
+        printf("projection %s\n", psx_gte_widescreen_enabled() ? "wide" : "4:3");
         SDL_free(windows);
     }
     if (getenv("TEST_GAMEPADS")) gamepad_probe(c);
@@ -219,6 +220,13 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
         for renderer, code in (("auto", 6), ("gpu", 70)):
             result, _ = self.launch(self.play, "--renderer", renderer, *options)
             self.assertEqual(result.returncode, code, result.stderr)
+
+    def test_no_wide_projection_without_the_renderer_that_shows_it(self):
+        """The software renderer shows 4:3 only. A wide projection would squeeze everything in 3D."""
+        result, _ = self.launch(self.play, "--frames", "3", "--aspect", "16:9-wide", env={"TEST_WINDOW": "1"})
+        self.assertEqual(result.returncode, 6, result.stderr)
+        self.assertIn("projection 4:3\n", result.stdout)
+        self.assertIn("no hardware renderer: the picture stays 4:3\n", result.stderr)
 
     def test_escape_releases_capture_and_ignores_repeat(self):
         result, report = self.launch(self.play, "--frames", "3", "--mouse", keys="CER")
