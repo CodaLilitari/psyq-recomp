@@ -96,6 +96,20 @@ def program() -> Asm:
     a.label("nobody")
     a.la(T0, "count"); a.jr(RA); a.sw(A0, 12, T0)
 
+    # int beyond(void): what count[3] leads to. Nothing calls it, and in the runs that is no address.
+    a.label("beyond")
+    a.la(T0, "count"); a.lw(T1, 12, T0); a.nop(); a.lw(V0, 0, T1); a.jr(RA); a.nop()
+
+    # void the_end(int frame): in the game it would not come back from frame_wait, and what it does then makes no sense
+    a.label("the_end")
+    a.addiu(SP, SP, -24); a.sw(RA, 16, SP); a.jal("frame_wait"); a.nop()
+    a.li(T1, 99); a.la(T0, "count"); a.sw(T1, 8, T0); a.lw(RA, 16, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 24)
+
+    # void last_words(int frame)
+    a.label("last_words")
+    a.addiu(SP, SP, -24); a.sw(RA, 16, SP); a.la(T0, "count"); a.sw(A0, 12, T0); a.jal("the_end"); a.nop()
+    a.lw(RA, 16, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 24)
+
     a.label("frame_wait"); a.jr(RA); a.nop()                        # native
     a.label("items"); a.data("item 2", 3, "item_by_two")
     a.label("item 2"); a.data(0, 40, "item_by_two")
@@ -128,6 +142,9 @@ struct place {{ int32_t x, y, z, pad; }};
 /* {item_by_two:08x} */ void item_by_two(struct item *item, int32_t *amount);
 /* {mix:08x} */ int32_t mix(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e);
 /* {nobody:08x} */ void nobody(int32_t x);          // x: 0 to 9
+/* {beyond:08x} */ int32_t beyond(void);
+/* {the_end:08x} */ void the_end(int32_t frame);
+/* {last_words:08x} */ void last_words(int32_t frame);
 /* {frame_wait:08x} */ void frame_wait(int32_t frame);
 DATA({count:08x}, int32_t g_count[4])
 '''
@@ -155,6 +172,20 @@ void item_grows(struct item *item) {
 int32_t mix(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e) { return a + b + (c + d) * e; }
 
 void nobody(int32_t x) { g_count[3] = x; }
+
+CHECK_WITH(beyond, "g_count[3]=&g_count")
+int32_t beyond(void) { return *AT(const int32_t, g_count[3]); }
+
+void the_end(int32_t frame) { frame_wait(frame); }
+
+void last_words(int32_t frame) {
+    g_count[3] = frame;
+    the_end(frame);
+}
+'''
+ALLOWED = '''#include "items.h"
+
+int port_never_returns(uint32_t function) {{ return function == 0x{the_end:08x}u; }}
 '''
 NATIVE = '''#include "devices.h"
 #include "runtime.h"
@@ -185,6 +216,7 @@ class Port(unittest.TestCase):
         (root / "native.c").write_text(NATIVE)
         (root / "port" / "items.h").write_text(HEADER.format(**at))
         (root / "port" / "items.c").write_text(SOURCE)
+        (root / "port" / "allowed.c").write_text(ALLOWED.format(**at))
         arguments = [str(exe), "--stack", "0x801fff00", "--frames", "60"]
         edition = port.Edition(name="one", exe_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(), config="config.json",
                                code=((BASE, a.labels["frame_wait"]),), gp=0, overlays=list, exe=lambda: exe,
@@ -218,7 +250,7 @@ class Port(unittest.TestCase):
 
     def test_right_and_wrong_c(self):
         said = self.run_tool("check")
-        self.assertIn("7 of 7 functions do the same as the original", said)
+        self.assertIn("10 of 10 functions do the same as the original", said)
         self.assertRegex(said, r"place_note .*the same.*\n    not compared, since the original only has them from leftovers")
         self.assertRegex(said, r"nobody .*the same; \d+ comparisons, 0 of them captured calls")
         source = self.game.root / "port" / "items.c"
@@ -227,8 +259,10 @@ class Port(unittest.TestCase):
                                     ("(int16_t)amount;", "(int16_t)(amount | 1);", "a0[4]")):
             source.write_text(SOURCE.replace(right, wrong))
             said = self.run_tool("check", "items.c", code=1)
-            self.assertIn("6 of 7 functions", said)
+            self.assertIn("9 of 10 functions", said)
             self.assertIn(shows, said)
+        source.write_text(SOURCE.replace("CHECK_WITH(", "//"))
+        self.assertRegex(self.run_tool("check", "beyond", code=1), r"NOT COMPARED.*\n    no call that was made up made sense")
         source.write_text(SOURCE)
 
     def test_whole_runs_and_what_they_reach(self):
@@ -246,8 +280,8 @@ int32_t mix(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e) {
         source.write_text(SOURCE)
         said = self.run_tool("seen", "--missing")
         self.assertRegex(said, r"nobody  4 instructions; no direct caller")
-        self.assertIn("8 of 9 functions are called in the 1 recorded runs", said)
-        self.assertIn("7 of 9 functions of the game's own are in C", self.run_tool("coverage"))
+        self.assertIn("8 of 12 functions are called in the 1 recorded runs", said)
+        self.assertIn("10 of 12 functions of the game's own are in C", self.run_tool("coverage"))
 
 
 if __name__ == "__main__":

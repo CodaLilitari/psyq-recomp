@@ -24,6 +24,7 @@ typedef uint32_t ref;                       /* an address in the game's memory, 
 #define DATA(address, declaration)          /* a name for data of the game: read by tools/port/glue.py */
 #define HOST(address, name)                 /* a function of a library that C has itself: read there too */
 #define GONE(address, why)                  /* a function of the game that has nothing left to do in C: read there too */
+#define CHECK_WITH(function, ...)           /* what to set for a part no recorded run goes through: "character->mode=2", ... */
 
 /* A structure of the game of which not every part is known yet. Each field says where it is, so they can come in one by
  * one and in any order; that they are there is checked as the port is compiled.
@@ -56,7 +57,7 @@ static inline ref port_address(const void *pointer) {
     if (p >= psx_scratchpad && p < psx_scratchpad + PSX_SCRATCH_SIZE) return 0x1F800000u + (uint32_t)(p - psx_scratchpad);
     return 0;
 }
-#define ADDRESS(pointer) port_address(pointer)
+#define ADDRESS(pointer) port_address(pointer)      /* ADDRESS_g_running is that of a name, as a constant */
 
 /* One of the game's functions as its data holds it, for a process to start in or a method to call */
 #define FUNCTION(name) FUNCTION_##name
@@ -116,6 +117,7 @@ enum {
 int port_may_differ(uint32_t address);      /* a word that C may leave as something else than the original does */
 int port_never_changes(uint32_t address);   /* one that is always the same in the game, so that no trial changes it */
 int port_is_stack(uint32_t address);        /* a place that is used as a stack besides the usual one */
+int port_never_returns(uint32_t function);  /* one that ends the process that calls it. In the check its native calls return. */
 /* How much of what an argument leads to a native function looks at, if its first argument decides that */
 uint32_t port_looks_at(uint32_t function, unsigned argument, uint32_t first, uint32_t bytes);
 

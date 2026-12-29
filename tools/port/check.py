@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -36,6 +37,17 @@ class Outcome:
     covered: tuple[int, ...] = ()
     leftovers: tuple[int, ...] = ()                 # words the original makes of what lay on the stack before
     text: list[str] = dataclasses.field(default_factory=list)
+
+    def add(self, other: "Outcome", state: tuple[str, ...]) -> None:
+        """what came of the same function in another state"""
+        self.compared += other.compared
+        self.differences += other.differences
+        self.covered += other.covered
+        self.leftovers = tuple({*self.leftovers, *other.leftovers})
+        if other.compared:                          # so it does not matter if there was nothing to compare without it
+            self.text = [line for line in self.text if "no call that was made up" not in line]
+        if other.text:
+            self.text += [f"    with {', '.join(state)}:", *("  " + line for line in other.text)]
 
 
 class Report:
@@ -121,6 +133,7 @@ class Report:
 
     def outcomes(self, text: str, verbose: bool) -> dict[int, Outcome]:
         found: dict[int, Outcome] = {}
+        sense = ""
         pending: list[list[str]] = []
         for line in (line.split() for line in text.splitlines()):
             if not line:
@@ -131,20 +144,94 @@ class Report:
                 key = self.watch.functions[int(line[1])]
                 o = Outcome(int(line[2]), int(line[3]), int(line[4]), int(line[7]))
                 o.text = self.explain(pending, key >> 32, verbose)
+                if sense:
+                    o.text.append(f"    no call that was made up made sense to the original; the last one ended with {sense}")
+                    sense = ""
                 found[key], pending = o, []
                 last = o
             elif line[0] == "L":
                 last.leftovers = tuple(int(x, 16) for x in line[2:])
             elif line[0] == "C":
                 last.covered = tuple(int(x, 16) for x in line[2:])
+            elif line[0] == "W":
+                sense = " ".join(line[2:])
             elif line[0] in "DXIMP":
                 pending.append(line)
         return found
 
 
-def run(checker: Path, calls: Path, numbers: list[int], trials: int, seed: int) -> str:
-    result = subprocess.run([str(checker), "-n", str(trials), "-s", str(seed), str(calls), *map(str, numbers)],
-                            capture_output=True, text=True)
+class Wishes:
+    """What --with says, in names of the headers, as addresses for check.c"""
+
+    def __init__(self, symbols: glue.Symbols, keys: list[int]):
+        self.symbols, self.arguments = symbols, {f"a{i}": (i, "") for i in range(4)}
+        for key in keys:
+            for i, p in enumerate(symbols.functions[key].parameters[:4]) if key in symbols.functions else ():
+                kind = p.pointee.removeprefix("const ") if p.pointer else p.type
+                if self.arguments.setdefault(p.name, (i, kind))[0] != i:
+                    self.arguments[p.name] = (-1, "")
+                elif not self.arguments[f"a{i}"][1]:
+                    self.arguments[f"a{i}"] = i, kind
+
+    def fail(self, text: str, why: str):
+        raise SystemExit(f"--with {text}: {why}")
+
+    def place(self, text: str, whole: str) -> tuple[str, str]:
+        """(where something is, its type) of `g_player->target`, `a0->tracks[1].speed` or `character->mind`"""
+        m = re.match(r"(\w+)", text) or self.fail(whole, f"cannot read `{text}`")
+        name, rest = m[1], text[m.end():]
+        if name in self.symbols.data_by_name:
+            d = self.symbols.data_by_name[name]
+            at, kind, counts = f"{d.key & MASK:x}", d.type, re.findall(r"\[(\w+)\]", d.dimensions)
+        elif name in self.arguments and rest.startswith("->") and self.arguments[name][0] >= 0:
+            number, kind = self.arguments[name]
+            at, counts, rest = f"a{number}", [], "." + rest[2:]
+        elif re.fullmatch(r"0x[0-9a-fA-F]+", name):
+            at, kind, counts = name[2:], "uint32_t", []
+        else:
+            self.fail(whole, f"no data and no argument is called {name}")
+        while rest:
+            step = re.match(r"->(\w+)|\.(\w+)|\[(\w+)\]", rest) or self.fail(whole, f"cannot read `{rest}`")
+            rest = rest[step.end():]
+            if step[3]:
+                size = self.symbols.bytes_of(kind)
+                for c in counts[1:]:
+                    size *= int(c, 0)
+                at, counts = f"{at}+{int(step[3], 0) * size:x}", counts[1:]
+                continue
+            if step[1]:
+                lent = re.fullmatch(r"REF\((.*)\)", kind) or self.fail(whole, f"`{kind}` leads nowhere that is known")
+                at, kind = f"[{at}]", lent[1].removeprefix("const ")
+            fields = self.symbols.structs.get(kind.removeprefix("struct "), {})
+            offset, field = next(((o, f) for o, f in sorted(fields.items()) if f[1] == (step[1] or step[2])), (0, None))
+            if not field:
+                self.fail(whole, f"`{kind}` has no {step[1] or step[2]}")
+            at, kind, counts = f"{at}+{offset:x}", field[0], re.findall(r"\[(\w+)\]", field[2])
+        return at, kind
+
+    def value(self, text: str, whole: str) -> str:
+        text = text.strip()
+        if re.fullmatch(r"-?(0x[0-9a-fA-F]+|\d+)", text):
+            return f"{int(text, 0) & MASK:x}"
+        if text in self.symbols.by_name:
+            return f"{self.symbols.by_name[text] & MASK:x}"
+        if text.startswith("&"):
+            return self.place(text[1:], whole)[0]
+        return self.arguments[text][0] >= 0 and f"a{self.arguments[text][0]}" if text in self.arguments else \
+            f"[{self.place(text, whole)[0]}]"
+
+    def read(self, text: str) -> str:
+        m = re.fullmatch(r"\s*(\S+?)\s*(\|=|&=|=)\s*(.+)", text) or self.fail(text, "say PLACE=VALUE, PLACE|=VALUE or PLACE&=VALUE")
+        if m[1] in self.arguments and self.arguments[m[1]][0] >= 0:
+            return f"@a{self.arguments[m[1]][0]}={self.value(m[3], text)}"
+        at, kind = self.place(m[1], text)
+        size = self.symbols.bytes_of(kind)
+        return f"{at}{f':{size}' if size in (1, 2) else ''}{m[2]}{self.value(m[3], text)}"
+
+
+def run(checker: Path, calls: Path, numbers: list[int], trials: int, seed: int, wishes: list[str] = ()) -> str:
+    result = subprocess.run([str(checker), "-n", str(trials), "-s", str(seed), *(x for w in wishes for x in ("-w", w)), str(calls),
+                             *map(str, numbers)], capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(f"the checker ended with {result.returncode}: {result.stderr[-1000:]}\n{result.stdout[-1000:]}")
     return result.stdout
@@ -155,6 +242,9 @@ def check(game, edition, argv) -> int:
     parser.add_argument("--edition")
     parser.add_argument("-n", "--trials", type=int, default=600, help="trials for each function (default 600)")
     parser.add_argument("-s", "--seed", type=int, default=1)
+    parser.add_argument("-w", "--with", dest="wishes", action="append", default=[], metavar="PLACE=VALUE",
+                        help="set this before each call, for a state that no recorded run was in: g_player->in_kombo=1, a0->health=0, "
+                             "character->target=g_player->object. PLACE|=VALUE and PLACE&=VALUE too; may be given several times")
     parser.add_argument("-v", "--verbose", action="store_true", help="every failure, not only the first three of a function")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("what", nargs="*", help="functions, or files of the port; all that is in C if there are none")
@@ -182,10 +272,17 @@ def check(game, edition, argv) -> int:
         return 1
     parts = [keys[i::args.jobs * 4] for i in range(args.jobs * 4)]
     report, outcomes = Report(watch, symbols, reader), {}
+    wishes = [Wishes(symbols, keys).read(text) for text in args.wishes]
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for text in pool.map(lambda part: run(checker, calls, [watch.number[k] for k in part], args.trials, args.seed) if part else "",
+        for text in pool.map(lambda part: run(checker, calls, [watch.number[k] for k in part], args.trials, args.seed, wishes) if part else "",
                              parts):
             outcomes |= report.outcomes(text, args.verbose)
+        if not wishes:                              # what the port's CHECK_WITH lines ask for besides
+            states = [(k, state) for k in keys for state in symbols.states.get(symbols.functions[k].name, ())]
+            texts = pool.map(lambda one: run(checker, calls, [watch.number[one[0]]], args.trials, args.seed,
+                                             [Wishes(symbols, [one[0]]).read(text) for text in one[1]]), states)
+            for (key, state), text in zip(states, texts):
+                outcomes[key].add(report.outcomes(text, args.verbose)[key], state)
     note = folder / "checked.json"
     known = json.loads(note.read_text(encoding="utf-8")) if note.is_file() else {}
     bad = unproven = 0
@@ -193,8 +290,9 @@ def check(game, edition, argv) -> int:
         o = outcomes[key]
         blocks = set(program.blocks(key))
         seen = {b for b in blocks if b & 0x1FFFFF in set(o.covered)}
+        before = known.get(program.show(key), {}) if wishes else {}             # one state shows this, another one that
         known[program.show(key)] = {"same": not o.differences and o.compared > 0, "compared": o.compared, "calls": o.calls,
-                                    "missing": sorted(blocks - seen)}
+                                    "missing": sorted((blocks - seen) & set(before.get("missing", blocks)))}
         said = f"{o.compared} comparisons, {o.same_calls} of them captured calls; {len(seen)} of {len(blocks)} blocks"
         if o.differences or not o.compared:
             bad += 1
