@@ -36,6 +36,7 @@ class Outcome:
     differences: int = 0
     covered: tuple[int, ...] = ()
     leftovers: tuple[int, ...] = ()                 # words the original makes of what lay on the stack before
+    joined: int = 0                                 # differences only where two addresses had been made to lead to the same thing
     text: list[str] = dataclasses.field(default_factory=list)
 
     def add(self, other: "Outcome", state: tuple[str, ...]) -> None:
@@ -44,6 +45,7 @@ class Outcome:
         self.differences += other.differences
         self.covered += other.covered
         self.leftovers = tuple({*self.leftovers, *other.leftovers})
+        self.joined += other.joined
         if other.compared:                          # so it does not matter if there was nothing to compare without it
             self.text = [line for line in self.text if "no call that was made up" not in line]
         if other.text:
@@ -153,6 +155,8 @@ class Report:
                 last.leftovers = tuple(int(x, 16) for x in line[2:])
             elif line[0] == "C":
                 last.covered = tuple(int(x, 16) for x in line[2:])
+            elif line[0] == "J":
+                last.joined = int(line[2])
             elif line[0] == "W":
                 sense = " ".join(line[2:])
             elif line[0] in "DXIMP":
@@ -294,6 +298,8 @@ def check(game, edition, argv) -> int:
         known[program.show(key)] = {"same": not o.differences and o.compared > 0, "compared": o.compared, "calls": o.calls,
                                     "missing": sorted((blocks - seen) & set(before.get("missing", blocks)))}
         said = f"{o.compared} comparisons, {o.same_calls} of them captured calls; {len(seen)} of {len(blocks)} blocks"
+        if o.joined:
+            said += f"; {o.joined} left out in which one thing stood in for two"
         if o.differences or not o.compared:
             bad += 1
             print(f"{reader.called(key)}  {program.show(key)}: {'DIFFERENT' if o.differences else 'NOT COMPARED'}; {said}")

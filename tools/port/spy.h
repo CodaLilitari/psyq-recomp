@@ -56,7 +56,7 @@ typedef struct spy_shape {
     unsigned takes, addresses;                          /* the same as for a native function; those it uses as addresses */
     unsigned stacked;                                   /* bytes of arguments above its stack pointer, those in registers included */
     unsigned gives;                                     /* 1: somebody reads v0 after it; 2: perhaps somebody who calls through a pointer */
-    uint32_t gives_gte;                                 /* and these of the GTE's data registers */
+    uint32_t gives_gte, gives_control;                  /* and these of the GTE's data registers, and of its control registers */
     uint32_t first_constant, constants;                 /* numbers that its code and what it calls compare with */
 } spy_shape;
 extern const spy_shape spy_shapes[];

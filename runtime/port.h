@@ -120,6 +120,8 @@ int port_is_stack(uint32_t address);        /* a place that is used as a stack b
 int port_never_returns(uint32_t function);  /* one that ends the process that calls it. In the check its native calls return. */
 /* How much of what an argument leads to a native function looks at, if its first argument decides that */
 uint32_t port_looks_at(uint32_t function, unsigned argument, uint32_t first, uint32_t bytes);
+/* Which of the first 64 bytes, a bit for each, it leaves alone, if something in them says so. `what` is what the argument leads to. */
+uint64_t port_ignores(uint32_t function, unsigned argument, const void *what);
 
 /* ---- for the glue (tools/port/glue.py) ---------------------------------------------------------------------------- */
 typedef struct port_entry {

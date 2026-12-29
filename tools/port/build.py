@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from recomp.mips import emit, isa
@@ -62,20 +63,53 @@ def out_of_date(target: Path) -> bool:
     return False
 
 
+def kept_objects() -> Path:
+    """Where objects are kept by what they are made of, for every checkout on this computer. What nobody has used for two
+    weeks goes; the whole folder may be deleted at any time."""
+    folder = Path(os.environ.get("PSYQ_PORT_CACHE") or Path.home() / ".cache" / "psyq-recomp-port")
+    folder.mkdir(parents=True, exist_ok=True)
+    cleaned = folder / "cleaned"
+    now = time.time()
+    if not cleaned.is_file() or now - cleaned.stat().st_mtime > 24 * 3600:
+        cleaned.touch()
+        for f in folder.glob("*/*.o"):
+            if now - f.stat().st_mtime > 14 * 24 * 3600:
+                f.unlink(missing_ok=True)
+    return folder
+
+
 def compile_all(jobs: list[tuple[Path, Path, list]]) -> None:
-    """[(source, object, flags)], those that are out of date"""
-    cc = compiler()
+    """[(source, object, flags)], those that are out of date. A source that comes out of the preprocessor as it did before, here
+    or in another checkout, is not compiled again: most changes to a header are nothing to most files."""
+    jobs = [job for job in jobs if out_of_date(job[1])]
+    if not jobs:
+        return
+    cc, kept = compiler(), kept_objects()
+    version = subprocess.run([cc, "--version"], capture_output=True, text=True).stdout
 
     def one(job):
         source, target, flags = job
+        flags = [str(f) for f in (*FLAGS, *flags)]
         target.parent.mkdir(parents=True, exist_ok=True)
         mine = f"{target.name}.{os.getpid()}"                           # another process may be at the same
         part, note = target.with_name(mine), target.with_name(mine + ".d")
-        run([cc, *FLAGS, *flags, "-MMD", "-MF", note, "-c", source, "-o", part])
+        text = subprocess.run([cc, *flags, "-E", "-P", "-MMD", "-MF", str(note), "-MT", "it", str(source)], capture_output=True)
+        counts = [f for i, f in enumerate(flags) if f != "-I" and (not i or flags[i - 1] != "-I")]
+        name = hashlib.sha256(repr((version, counts, text.returncode)).encode() + text.stdout).hexdigest()
+        same = kept / name[:2] / f"{name}.o"
+        if text.returncode or not same.is_file():
+            run([cc, *flags, "-c", source, "-o", part])
+            same.parent.mkdir(exist_ok=True)
+            copy_of = same.with_name(f"{name}.{os.getpid()}")
+            shutil.copyfile(part, copy_of)
+            os.replace(copy_of, same)
+        else:
+            shutil.copyfile(same, part)
+            os.utime(same)
         os.replace(note, target.with_suffix(".d"))
         os.replace(part, target)
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
-        list(pool.map(one, [job for job in jobs if out_of_date(job[1])]))
+        list(pool.map(one, jobs))
 
 
 class Watch:
@@ -172,9 +206,10 @@ class Watch:
             body, results, mine = p.functions[k].body, self.flow.results(k), self.constants(k)
             stacked = max((at + 4 for at in self.flow.given_on_stack(k)), default=16)
             gte = sum(1 << (r - DATA) for r in results if DATA <= r < CTRL)
+            control = sum(1 << (r - CTRL) for r in results if CTRL <= r < CTRL + 31)
             out.append(f"    {{0x{min(body):08X}u, 0x{max(body) + 4:08X}u, 0x{self.takes(k):x}, 0x{addresses[k]:x}, {stacked}, "
                        f"{(1 + self.flow.only_pointed_at(k)) * (V0 in results)}, "
-                       f"0x{gte:x}u, {len(constants)}, {len(mine)}}},\n")
+                       f"0x{gte:x}u, 0x{control:x}u, {len(constants)}, {len(mine)}}},\n")
             constants += mine
         out.append("    {0}\n};\nconst uint32_t spy_constants[] = {\n")
         out += ["    " + " ".join(f"{c}u," for c in constants[i:i + 12]) + "\n" for i in range(0, len(constants), 12)]
