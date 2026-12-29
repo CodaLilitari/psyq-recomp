@@ -78,6 +78,9 @@ static void sample(psx_cpu *c, uint64_t frame) {
         /* Physical directions override the opposite stick direction on each axis. */
         check(SDL_SetJoystickVirtualAxis(first, SDL_GAMEPAD_AXIS_LEFTX, -32768));
         check(SDL_SetJoystickVirtualAxis(first, SDL_GAMEPAD_AXIS_LEFTY, 32767));
+        /* Far enough from the middle, though neither axis is by itself. */
+        check(SDL_SetJoystickVirtualAxis(first, SDL_GAMEPAD_AXIS_RIGHTX, 6000));
+        check(SDL_SetJoystickVirtualAxis(first, SDL_GAMEPAD_AXIS_RIGHTY, -6000));
         break;
     case 24:
         detach(first);

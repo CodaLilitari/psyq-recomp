@@ -31,6 +31,7 @@ static int pad_started;
 static int pad_polled;
 static int pad_vblank_flag;
 static uint64_t pad_refreshes;
+static int pad_begins_analog;
 
 static int port_to_slot(uint32_t port) {
     if (port == 0x00u) return 0;
@@ -49,10 +50,16 @@ void psx_libpad_reset(void) {
     for (int i = 0; i < 2; i++) memset(ports[i].act_align, 0xFF, sizeof ports[i].act_align);
     ports[0].connected = psx_pad_connected[0];
     ports[1].connected = psx_pad_connected[1];
+    ports[0].analog = ports[1].analog = pad_begins_analog;
     pad_started = 0;
     pad_polled = 0;
     pad_vblank_flag = 0;
     pad_refreshes = 0;
+}
+
+void psx_libpad_begin_analog(int analog) {
+    pad_begins_analog = analog;
+    ports[0].analog = ports[1].analog = analog;
 }
 
 void psx_libpad_vblank(void) {

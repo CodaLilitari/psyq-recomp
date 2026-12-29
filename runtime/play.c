@@ -55,20 +55,6 @@ static uint32_t number(const char *text) { return (uint32_t)strtoul(text, NULL, 
 /* ---- --input / --input2: what the run is given, by frame (runner.h) ------------------------------- */
 static input_script script, script2;
 
-static void apply_script(uint64_t frame) {
-    uint16_t buttons = script_buttons(&script, frame);
-    if (buttons != psx_pad_buttons[0])
-        psx_trace_event(0, "pad: buttons %04x from frame %llu", buttons, (unsigned long long)frame);
-    psx_pad_buttons[0] = buttons;
-}
-
-static void apply_script2(uint64_t frame) {
-    uint16_t buttons = script_buttons(&script2, frame);
-    if (buttons != psx_pad_buttons[1])
-        psx_trace_event(0, "pad2: buttons %04x from frame %llu", buttons, (unsigned long long)frame);
-    psx_pad_buttons[1] = buttons;
-}
-
 /* ---- --mouse-script: scripted mouse deltas by frame (for deterministic aiming tests) ----------- */
 typedef struct mouse_step { uint64_t first, frames; float dx, dy, wheel; } mouse_step;
 static mouse_step mscript[256];
@@ -232,7 +218,7 @@ static void on_frame(uint64_t frame) {
         }
         psx_net_pad local = {0, {0x80, 0x80, 0x80, 0x80}};
         if (scripted) {
-            local.buttons = script_buttons(&script, frame + psx_net_delay(net_session));
+            local = script_pad(&script, frame + psx_net_delay(net_session), NULL);
         } else {
             local = input[0];
         }
@@ -252,12 +238,12 @@ static void on_frame(uint64_t frame) {
         psx_pad_buttons[1] = pads[1].buttons;
         memcpy(psx_pad_sticks_p2, pads[1].sticks, 4);
     } else {
-        if (scripted) apply_script(frame);
+        if (scripted) script_port(&script, frame, 0);
         else {
             psx_pad_buttons[0] = input[0].buttons;
             memcpy(psx_pad_sticks, input[0].sticks, 4);
         }
-        if (scripted2) apply_script2(frame);
+        if (scripted2) script_port(&script2, frame, 1);
         else if (local_p2) {
             psx_pad_buttons[1] = input[1].buttons;
             memcpy(psx_pad_sticks_p2, input[1].sticks, 4);
@@ -442,9 +428,13 @@ static void refresh_gamepads(void) {
     SDL_free(ids);
 }
 
-static uint8_t axis_byte(int16_t v) {
-    if (v > -8000 && v < 8000) return 0x80;                 /* deadzone */
-    return (uint8_t)((v + 32768) >> 8);
+/* A worn stick does not come to rest in the middle, so near it, it counts as let go. That goes by the distance and not by
+ * each axis, which would pull every direction close to one of the four onto it. */
+static void read_stick(SDL_Gamepad *gamepad, SDL_GamepadAxis across, SDL_GamepadAxis down, uint8_t stick[2]) {
+    int64_t x = SDL_GetGamepadAxis(gamepad, across), y = SDL_GetGamepadAxis(gamepad, down);
+    if (x * x + y * y < 8000 * 8000) return;
+    stick[0] = (uint8_t)((x + 32768) >> 8);
+    stick[1] = (uint8_t)((y + 32768) >> 8);
 }
 
 /* In PSX_PAD_* bit order. Bind physical positions independently of the OS text layout. */
@@ -514,10 +504,8 @@ static psx_net_pad read_pad(int port) {
         if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_START)) b |= PSX_PAD_START;
         int16_t x = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX);
         int16_t y = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY);
-        pad.sticks[0] = axis_byte(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTX));
-        pad.sticks[1] = axis_byte(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTY));
-        pad.sticks[2] = axis_byte(x);
-        pad.sticks[3] = axis_byte(y);
+        read_stick(gamepad, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, pad.sticks);
+        read_stick(gamepad, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, pad.sticks + 2);
         /* Digital games ignore the analog bytes. Physical directions win on each axis. */
         if (stick_dpad && !(b & (PSX_PAD_LEFT | PSX_PAD_RIGHT))) {
             if (x <= -16000) b |= PSX_PAD_LEFT;

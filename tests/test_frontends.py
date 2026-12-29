@@ -79,6 +79,7 @@ void psx_game_init(psx_cpu *c) {
         printf("projection %s\n", psx_gte_widescreen_enabled() ? "wide" : "4:3");
         SDL_free(windows);
     }
+    if (getenv("TEST_ANALOG")) psx_libpad_begin_analog(1);
     if (getenv("TEST_GAMEPADS")) gamepad_probe(c);
     if (getenv("TEST_KEYBOARD")) keyboard_probe(c);
     const char *keys = getenv("TEST_MOUSE_KEYS");
@@ -158,8 +159,8 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
                                 timeout=12, capture_output=True, text=True)
         return result, report
 
-    def pad_packets(self, *args, pads=2, frames=30):
-        result, _ = self.launch(self.play, "--frames", str(frames), *args, pads=pads)
+    def pad_packets(self, *args, pads=2, frames=30, env=None):
+        result, _ = self.launch(self.play, "--frames", str(frames), *args, pads=pads, env=env)
         self.assertEqual(result.returncode, 6, result.stderr)
         return [line[5:] for line in result.stdout.splitlines() if line.startswith("pads ")]
 
@@ -167,9 +168,9 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
         # Digital mode omits L3/R3. Analog adds them and reports RX, RY, LX, LY.
         self.assertEqual(self.pad_packets("--p2", "--stick-dpad"), [
             "41:4531 41:2ac8",
-            "73:4533:40c0ff00 73:2acc:ff0080a0",
-            "73:0000:80808080 73:28cc:ff0080a0",  # P2 releases R2, stays on port 2 when P1 leaves
-            "73:9030:808000ff 73:28cc:ff0080a0",  # new pad on P1, D-pad overrides opposite stick
+            "73:4533:40c0ff00 73:2acc:ff0070a0",
+            "73:0000:80808080 73:28cc:ff0070a0",  # P2 releases R2, stays on port 2 when P1 leaves
+            "73:9030:976800ff 73:28cc:ff0070a0",  # new pad on P1, D-pad overrides opposite stick
             "73:0000:80808080 73:0000:80808080",
         ])
 
@@ -177,7 +178,7 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
         self.assertEqual(self.pad_packets(frames=18), [
             "41:4501 disconnected",               # left stick stays analog by default
             "73:4503:40c0ff00 disconnected",
-            "73:28cc:ff0080a0 disconnected",
+            "73:28cc:ff0070a0 disconnected",
         ])
 
     def test_keyboard_player_one_gamepad_player_two(self):
@@ -188,11 +189,33 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
     def test_scripts_override_only_the_selected_port(self):
         (self.work / "pad.txt").write_text("0 triangle 50\n")
         self.assertEqual(self.pad_packets("--p2", "--input", "pad.txt", frames=12), [
-            "41:1000 41:2ac8", "73:1000:80808080 73:2acc:ff0080a0",
+            "41:1000 41:2ac8", "73:1000:80808080 73:2acc:ff0070a0",
         ])
         self.assertEqual(self.pad_packets("--input2", "pad.txt", frames=12), [
             "41:4501 41:1000", "73:4503:40c0ff00 73:1000:80808080",
         ])
+
+    def test_scripts_push_sticks_and_pull_the_plug(self):
+        (self.work / "pad.txt").write_text("0 left-stick=-128,127+cross 8\n8 left-stick=5,-100 40\n10 right-stick=127,0+r3 5\n"
+                                           "14 unplugged 6\n20 up+left-stick=64,64 8   # the last line about a stick counts\n")
+        self.assertEqual(self.pad_packets("--input", "pad.txt"), [
+            "41:4000 disconnected",
+            "73:0004:ff80851c disconnected",
+            "disconnected disconnected",
+            "73:0010:8080c0c0 disconnected",
+            "73:0000:8080851c disconnected",
+        ])
+
+    def test_a_game_can_begin_with_the_analog_pad_on(self):
+        (self.work / "pad.txt").write_text("0 left-stick=-128,127+l3 50\n")
+        self.assertEqual(self.pad_packets("--input", "pad.txt", frames=8, env={"TEST_ANALOG": "1"}),
+                         ["73:0002:808000ff disconnected"])
+
+    def test_scripts_refuse_what_is_no_button_and_no_stick(self):
+        for part in ("left-stick=128,0", "right-stick=0,-129", "left-stick=1", "left-stick=1,2,3", "stick=1,2", "unplug", "crosss"):
+            (self.work / "bad.txt").write_text(f"0 up+{part} 5\n")
+            result, _ = self.launch(self.headless, "--input", "bad.txt", "--frames", "2")
+            self.assertEqual((result.returncode, f"unknown button '{part}'" in result.stderr), (70, True), part + result.stderr)
 
     def test_host_errors_do_not_alias_wait_or_spin(self):
         for binary in [self.headless, self.play]:

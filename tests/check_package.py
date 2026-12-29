@@ -83,12 +83,12 @@ def check_players(app: Path, setup, host, work: Path, gpu: bool):
         if colours(work / "frame.ppm") != {SHOWN}:
             raise SystemExit(f"{player.name} drew something else: {sorted(colours(work / 'frame.ppm'))[:4]}")
         print(f"{player.name}: built and run", flush=True)
-    for target in getattr(setup, "FINISHED", ()):            # a game that is all C: nothing is built for it here
-        player = app / "engine" / host.program(target)
-        done = start([player], work)
+    for target in getattr(setup, "FINISHED", ()):            # a game that is all C: nothing is built for it, and it plays only itself
+        finished = app / "engine" / host.program(target)
+        done = start([finished], work)
         if done.returncode != 64 or not done.stderr.startswith("usage: play"):
-            raise SystemExit(f"{player.name} does not start: exit {done.returncode} {done.stderr[-300:]}")
-        print(f"{player.name}: starts", flush=True)
+            raise SystemExit(f"{finished.name} does not start: exit {done.returncode} {done.stderr[-300:]}")
+        print(f"{finished.name}: starts", flush=True)
     if getattr(setup, "BOARD_TARGETS", ()):
         # Exercise the packaged target reader without including any commercial ROM data.
         image = (work / "TEST.EXE").read_bytes()

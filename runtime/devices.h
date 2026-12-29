@@ -268,6 +268,9 @@ void psx_sio0_report(FILE *out);
 /* ---- native libpad lifecycle hooks (libpad.c; replaces SIO0 pad traffic) ---------------------- */
 void psx_libpad_reset(void);
 void psx_libpad_vblank(void);
+/* For a game that knows the analog pad and leaves it to the player to switch it on: a host's gamepad has no ANALOG
+ * button to do that with. To be called by psx_game_init. A game that sets the mode itself still does. */
+void psx_libpad_begin_analog(int analog);
 void psx_libpad_report(FILE *out);
 
 /* ---- memory cards (card.c; the BIOS file layer in bios.c works through here) -------------------- */
