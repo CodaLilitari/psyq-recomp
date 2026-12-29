@@ -39,7 +39,7 @@ Extract the whole package, open **OpenMKSF** and drop your own disc image on it,
 
 The toolkit includes disc and control-flow analysis, a MIPS recompiler with overlay support, a C11 runtime and two front ends. Use the headless runner for scripted comparisons or the SDL3 player for interactive runs. The [architecture guide](docs/architecture.md) covers the native PSY-Q replacements and reference device models.
 
-Once a game runs on them, its project can go on to a **port**: each of the game's own functions written in C, and compared with the original on calls that were captured while the game played. [docs/port.md](docs/port.md) has the tools for it. OpenMKSF is the first to use them.
+Once a game runs on them, its project can go on to a **port**: each of the game's own functions written in C, and compared with the original on calls that were captured while the game played. [docs/port.md](docs/port.md) has the tools for it. OpenMKSF is the first to use them, and its retail edition is the first game that is [all C](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/port.md): nothing of it is recompiled, and it builds without a disc.
 
 The PlayStation editions of OpenEhrgeiz, OpenTerasKasi and OpenMKSF run through movies, title and gameplay with `--disable-device sio0,cdrom,gpu,mdec,spu,dma,irq,timers`: every model of a PlayStation device is off, and the game's library calls land in native code. Preview 4 is the first release in this state. Each replacement is [checked against the original](#check-a-replacement-against-the-original). The SDL3 GPU renderer supports Vulkan and Direct3D 12, internal scaling from 1× to 8×, expanded widescreen, texture replacement and mouse aiming.
 
