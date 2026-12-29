@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "devices.h"
+#include "kernel.h"
 #include "port.h"
 #include "spy.h"
 
@@ -70,6 +71,10 @@ __attribute__((weak)) uint32_t port_looks_at(uint32_t function, unsigned argumen
     (void)function; (void)argument; (void)first;
     return bytes;
 }
+__attribute__((weak)) uint64_t port_ignores(uint32_t function, unsigned argument, const void *what) {
+    (void)function; (void)argument; (void)what;
+    return 0;
+}
 
 /* What a native function is given: numbers as they are, and what pointers lead to as far as its size is known. A pointer
  * itself does not count then, since C has its variables somewhere else. */
@@ -90,7 +95,10 @@ static uint32_t given(const psx_cpu *c, unsigned which) {
         if (s && i < s->count && s->bytes[i] & PORT_CONSTANT) bytes = port_looks_at(spy_natives[which].address, i, c->r[4], bytes);
         if (s && i < s->count && s->bytes[i] & PORT_STRING) bytes = a ? (uint32_t)strnlen((const char *)psx_ram + (a & 0x1FFFFFu), 80) : 0;
         if (!bytes || !a) h = mix(h, a);
-        else if (s->bytes[i] & PORT_CONSTANT && (a & 0x1FFFFFu) + bytes <= 0x200000u) h = hash_bytes(h, psx_ram + (a & 0x1FFFFFu), bytes, s->pads[i]);
+        else if (s->bytes[i] & PORT_CONSTANT && (a & 0x1FFFFFu) + bytes <= 0x200000u) {
+            const uint8_t *what = psx_ram + (a & 0x1FFFFFu);
+            h = hash_bytes(h, what, bytes, s->pads[i] | port_ignores(spy_natives[which].address, i, what));
+        }
     }
     return h;
 }
@@ -133,6 +141,7 @@ void __wrap_psx_call(psx_cpu *c, uint32_t target, uint32_t pc);
 void __wrap_psx_call(psx_cpu *c, uint32_t target, uint32_t pc) {
     unsigned outer = in_native;
     uint32_t physical = target & 0x1FFFFFFFu;
+    if (physical == 0xA0 && kernel_memory(c, c->r[9])) return;              /* C has memcpy and the like itself */
     if (physical < PSX_KERNEL_END) {
         let_time_pass(c);
         put(in_callback != 0, physical << 8 | (c->r[9] & 0xFF), 0);

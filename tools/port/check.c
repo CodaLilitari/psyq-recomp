@@ -125,6 +125,10 @@ __attribute__((weak)) uint32_t port_looks_at(uint32_t function, unsigned argumen
     (void)function; (void)argument; (void)first;
     return bytes;
 }
+__attribute__((weak)) uint64_t port_ignores(uint32_t function, unsigned argument, const void *what) {
+    (void)function; (void)argument; (void)what;
+    return 0;
+}
 
 static int is_stack(uint32_t w) { return (w >= stack_low && w < stack_top) || port_is_stack(address_of(w)); }
 static int counts(uint32_t w) { return !is_stack(w) && 4 * w >= PSX_KERNEL_END && !port_may_differ(address_of(w)); }
@@ -695,8 +699,11 @@ static void boundary(psx_cpu *c, uint32_t kind, uint32_t which, int switches, un
             differs("call", bound_next, bound_next < bound_count ? b->kind << 24 | b->which : 0, kind << 24 | which);
             leave(DIFFERENT, "another call", which);
         }
-        for (unsigned i = 0; i < 4 + SPY_STACKED; i++)
-            compare_argument(i, b->arguments[i], arguments[i], bytes[i], b->before[i], shape && i < shape->count ? shape->pads[i] : 0);
+        for (unsigned i = 0; i < 4 + SPY_STACKED; i++) {
+            uint64_t pads = shape && i < shape->count ? shape->pads[i] : 0;
+            if (b->before[i]) pads |= port_ignores(spy_natives[which].address, i, pointed + b->before[i]);
+            compare_argument(i, b->arguments[i], arguments[i], bytes[i], b->before[i], pads);
+        }
         compare_memory();
         if (switches) compare_control(c);
         if (++bound_next == cut_at) leave(DONE, "cut", 0);
@@ -928,8 +935,23 @@ static int not_there_yet(uint32_t address) {
            (top >= SPY_RAM_WORDS) == (w >= SPY_RAM_WORDS);
 }
 
+/* Two arguments that lead to structures which begin at different places and lie over each other */
+static int half_over(unsigned which) {
+    const port_shape *s = shape_at(spy_functions[which].address, spy_functions[which].module);
+    uint32_t at[4], bytes[4];
+    for (unsigned i = 0; s && i < s->count && i < 4; i++) {
+        at[i] = changed(ARGUMENT + 4 + i, registers[4 + i]);
+        bytes[i] = is_pointer(at[i]) ? s->bytes[i] & 0xFFFFu : 0;
+        for (unsigned k = 0; k < i; k++)
+            if (at[i] != at[k] && at[i] < at[k] + bytes[k] && at[k] < at[i] + bytes[i] &&
+                (registers == made_up_registers || at[i] != registers[4 + i] || at[k] != registers[4 + k])) return 1;
+    }
+    return 0;
+}
+
 static int makes_no_sense(unsigned which) {
     if (plain_trial) return 0;
+    if (half_over(which)) return 1;
     for (unsigned i = 0; i < now->count; i++) if (now->at[i].size == 4 && not_there_yet(now->at[i].value)) return 1;
     for (unsigned i = 0, takes = takes_of(which); i < 4; i++) if (takes >> i & 1 && not_there_yet(changed(ARGUMENT + 4 + i, registers[4 + i]))) return 1;
     return 0;
@@ -1315,6 +1337,41 @@ static void without_leftovers(psx_func original, unsigned which, const sample *f
     memcpy(why, ours_stopped, sizeof why);
 }
 
+/* Is there a difference with these changes? What is found stays noted. */
+static int differs_with(psx_func original, unsigned which, const sample *from, const plan *p) {
+    now = p;
+    found_count = 0;
+    plain_trial = !p->count && !wish_count && registers != made_up_registers;
+    if (makes_no_sense(which)) return 0;
+    if (run_theirs(original, which) != DONE) { put_back_all(); return 0; }
+    if (run_ours(which, NULL)) load_sample(from);
+    if (found_count) without_leftovers(original, which, from);
+    return found_count != 0;
+}
+
+/* Leaves out every change that the difference does not need. */
+static void only_needed(psx_func original, unsigned which, const sample *from, plan *p) {
+    for (unsigned i = 0; i < p->count;) {
+        plan fewer = *p;
+        memmove(&fewer.at[i], &fewer.at[i + 1], (fewer.count - i - 1) * sizeof fewer.at[0]);
+        fewer.count--;
+        if (differs_with(original, which, from, &fewer)) *p = fewer; else i++;
+    }
+    now = p;
+    plain_trial = !p->count && !wish_count && registers != made_up_registers;
+}
+
+/* An address that a change has set to one that the call has met somewhere else: two characters with the same body, say. What
+ * then comes out depends on the order in which things are written, and the game never gets there. */
+static int joins_two(const plan *p) {
+    for (unsigned i = 0; i < p->count; i++) {
+        const spot *c = &p->at[i];
+        if (c->size != 4 || !is_pointer(c->value)) continue;
+        for (unsigned k = 0; k < spot_count; k++) if (spots[k].size == 4 && spots[k].value == c->value && spots[k].word != c->word) return 1;
+    }
+    return 0;
+}
+
 static void show_found(void) {
     for (unsigned i = 0; i < found_count; i++, differences++) {
         const difference *d = &found[i];
@@ -1328,7 +1385,7 @@ static void check_function(unsigned which, unsigned long trials) {
     const spy_shape *s = &spy_shapes[which];
     psx_func original = original_of(which);
     unsigned count = sample_count[which], borrowed = count >= 12 ? 6 : 30, strange = 0;
-    unsigned long compared = 0, senseless = 0, from_runs = 0;
+    unsigned long compared = 0, senseless = 0, from_runs = 0, joined = 0;
     static plan seeds[SEEDS];
     const port_shape *types = shape_at(spy_functions[which].address, spy_functions[which].module);
     memset(covered, 0, sizeof covered);
@@ -1384,6 +1441,11 @@ static void check_function(unsigned which, unsigned long trials) {
             compared++;
             if (!t && n < count) from_runs++;
             if (found_count) without_leftovers(original, which, &from);
+            if (found_count && p.count) {
+                only_needed(original, which, &from, &p);
+                if (joins_two(&p)) { joined++; continue; }
+                differs_with(original, which, &from, &p);
+            }
             if (found_count) {
                 show_found();
                 show_failure(original, which, &from, &p);
@@ -1391,6 +1453,7 @@ static void check_function(unsigned which, unsigned long trials) {
         }
     }
     printf("F %u %u %lu %lu %lu %u %u\n", which, count, from_runs, compared, senseless, strange, differences);
+    if (joined) printf("J %u %lu\n", which, joined);
     if (leftover_count) {
         printf("L %u", which);
         for (unsigned i = 0; i < leftover_count; i++) printf(" %08x", leftovers[i]);

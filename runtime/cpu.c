@@ -66,11 +66,31 @@ static uint32_t line_hash(const char *s) {
 
 int psx_trace_reads;
 
+static uint32_t mix_word(uint32_t h, uint32_t v) { h = (h ^ v) * 2654435761u; return h ^ h >> 15; }
+
+/* The same for the same line, without writing it: that took half of the time of a run that nobody traces. */
+static uint32_t values_hash(uint32_t pc, const char *fmt, va_list ap) {
+    uint32_t h = mix_word(mix_word(2166136261u, pc), (uint32_t)(uintptr_t)fmt);
+    for (const char *f = fmt; (f = strchr(f, '%')) != NULL; f++) {
+        int longs = 0;
+        for (f++; *f && strchr("-+ #0123456789.lz", *f); f++) longs += *f == 'z' ? (sizeof(size_t) > 4 ? 2 : 1) : *f == 'l';
+        if (*f == '%') continue;
+        if (*f == 's') { h = mix_word(h, line_hash(va_arg(ap, const char *))); continue; }
+        uint64_t v = longs > 1 ? va_arg(ap, unsigned long long) : longs ? va_arg(ap, unsigned long) : va_arg(ap, unsigned);
+        h = mix_word(mix_word(h, (uint32_t)v), (uint32_t)(v >> 32));
+        if (!*f) break;
+    }
+    return h;
+}
+
 static void trace_line(int write, uint32_t pc, const char *fmt, va_list ap) {
     char line[LINE];
-    int n = snprintf(line, sizeof line, "%08x ", pc);
-    vsnprintf(line + n, sizeof line - (size_t)n, fmt, ap);
-    uint32_t h = line_hash(line);
+    int written = psx_trace && write;
+    if (written) {
+        int n = snprintf(line, sizeof line, "%08x ", pc);
+        vsnprintf(line + n, sizeof line - (size_t)n, fmt, ap);
+    }
+    uint32_t h = written ? line_hash(line) : values_hash(pc, fmt, ap);
     unsigned i;
     for (i = 0; i < sizeof recent / sizeof recent[0]; i++)
         if (recent[i] == h) break;
@@ -78,7 +98,7 @@ static void trace_line(int write, uint32_t pc, const char *fmt, va_list ap) {
         recent[recent_next++ % (sizeof recent / sizeof recent[0])] = h;
         progress_generation++;
     }
-    if (!psx_trace || !write) return;
+    if (!written) return;
     if (cycle_length) {
         if (strcmp(line, back(cycle_length)) == 0) { push(line); cycle_suppressed++; return; }
         end_cycle();
