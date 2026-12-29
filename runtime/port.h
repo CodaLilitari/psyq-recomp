@@ -82,6 +82,10 @@ struct port_room port_room_begin(void);
 void *port_room_for(struct port_room *room, uint32_t bytes);
 void port_room_end(const struct port_room *room);
 
+/* The game gives out a piece of memory. Whoever gets it finds 0 in it. On the console he found what somebody else had left there,
+ * often a stack, which C does not have there. So what a game forgets to set is at least the same every time. */
+void port_fresh(void *memory, uint32_t bytes);
+
 /* The game has just put the overlay of that name in its place. Where nothing is recompiled there is no other way to tell which of
  * those that share a place is there. */
 void port_overlay_loaded(const char *name);

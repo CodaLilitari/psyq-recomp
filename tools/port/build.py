@@ -22,7 +22,7 @@ from recomp.mips import emit, isa
 
 from . import KIT
 from .flow import Flow
-from .glue import names_header, shapes, write_if_changed
+from .glue import Place, names_header, not_there_yet, shapes, whole, write_if_changed
 from .program import CTRL, DATA, MASK, V0, Program
 
 HERE = Path(__file__).resolve().parent
@@ -205,6 +205,7 @@ class Watch:
             out.append(f"    {{0x{k & MASK:08X}u, {k >> 32}, \"{p.show(k)}\", {hook}, {wrapper}, 0, 0, 0}},\n")
         out.append(f"    {{0}}\n}};\nconst unsigned spy_function_count = {len(self.functions)};\nconst spy_shape spy_shapes[] = {{\n")
         constants, forgotten, (_, addresses, loads) = [], [], self.flow.addresses
+        memory = {address: 1 + argument for address, argument in p.edition.gives_memory}
         for k in self.functions:
             body, results, mine = p.functions[k].body, self.flow.results(k), self.constants(k)
             stacked = max((at + 4 for at in self.flow.given_on_stack(k)), default=16)
@@ -213,7 +214,7 @@ class Watch:
             control = sum(1 << (r - CTRL) for r in results if CTRL <= r < CTRL + 31)
             out.append(f"    {{0x{min(body):08X}u, 0x{max(body) + 4:08X}u, 0x{self.takes(k):x}, 0x{addresses[k]:x}, {stacked}, "
                        f"{(1 + self.flow.only_pointed_at(k)) * (V0 in results)}, "
-                       f"0x{gte:x}u, 0x{control:x}u, {len(constants)}, {len(mine)}, {len(forgotten)}, {len(unset)}}},\n")
+                       f"0x{gte:x}u, 0x{control:x}u, {len(constants)}, {len(mine)}, {len(forgotten)}, {len(unset)}, {memory.get(k, 0)}}},\n")
             constants += mine
             forgotten += unset
         out.append("    {0}\n};\nconst uint32_t spy_constants[] = {\n")
@@ -259,7 +260,7 @@ class Watch:
         """spy_table.c, which only changes with the game, its settings and the tools"""
         p, edition = self.program, self.program.edition
         parts = [digest([*HERE.glob("*.py"), *(KIT / "recomp").rglob("*.py")]), json.dumps(p.config, sort_keys=True),
-                 edition.exe_sha256, repr(edition.code), repr(edition.switches), repr(edition.shows)]
+                 edition.exe_sha256, repr(edition.code), repr(edition.switches), repr(edition.shows), repr(edition.gives_memory)]
         path = self.programs / f"spy_table-{hashlib.sha256(''.join(parts).encode()).hexdigest()[:10]}.c"
         if not path.is_file():
             write_if_changed(path, self.table())
@@ -327,10 +328,16 @@ class Watch:
 
     def follower(self, symbols, port: Path | None, folder: Path) -> Path:
         """The headless runner that writes down all that the game does to the outside: all recompiled, or with the C of `port`.
-        Code takes no virtual time in it."""
+        Once that has all that the game calls, nothing is recompiled for it. Code takes no virtual time in either."""
         runtime, p = KIT / "runtime", self.program
-        options = ["--free", *(["--port", port] if port else [])]
-        generated = self._recompiled(folder, self.config(functions=port is None), options)
+        natives = {key: f"spy_n{i}" for i, key in enumerate(self.natives)}
+        if port and not not_there_yet(symbols, natives)[1]:
+            generated = folder / "whole"
+            places = [Place(name, base, Path(path).stat().st_size) for name, path, base in p.overlay_files]
+            for name, text in whole(symbols, natives, places).items():
+                write_if_changed(generated / name, text)
+        else:
+            generated = self._recompiled(folder, self.config(functions=port is None), ["--free", *(["--port", port] if port else [])])
         # What the headers say of the native functions has to be the same for both, or the notes cannot be compared.
         write_if_changed(folder / "native_shapes.c", shapes(symbols, set(self.natives)))
         write_if_changed(folder / "names" / "port_names.h", names_header(symbols))

@@ -59,6 +59,7 @@ typedef struct spy_shape {
     uint32_t gives_gte, gives_control;                  /* and these of the GTE's data registers, and of its control registers */
     uint32_t first_constant, constants;                 /* numbers that its code and what it calls compare with */
     uint32_t first_forgotten, forgotten;                /* variables on the stack that it may read before it sets them */
+    unsigned gives_memory;                              /* 1 + the number of the argument that says how many bytes, else 0 */
 } spy_shape;
 extern const spy_shape spy_shapes[];
 extern const uint16_t spy_forgotten[];                  /* how far below the stack pointer that it begins with */
