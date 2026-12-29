@@ -200,6 +200,19 @@ void harness_gpu_direct_draw_otag(psx_cpu *c) { psx_libgpu_direct_draw_otag(c, 0
 void harness_gpu_direct_put_draw_env(psx_cpu *c) { psx_libgpu_direct_put_draw_env(c, 0); }
 void harness_gpu_direct_put_disp_env(psx_cpu *c) { psx_libgpu_direct_put_disp_env(c, 0); }
 
+/* ---- sounds of the port's own: samples in guest memory, a0 address, a1 frames, a2 channels, a3 rate -- */
+static int own_handles[4], own_made;
+void harness_own_sound(psx_cpu *c) {
+    static int16_t kept[4][4096];
+    int16_t *to = kept[own_made & 3];
+    psx_guest_read(c->r[4], to, c->r[5] * c->r[6] * 2u);
+    own_handles[own_made & 3] = psx_sound_play(to, c->r[5], c->r[6], c->r[7], 0x3FFF, 0x2000, psx_lw(c, c->r[29] + 16, 0) != 0);
+    c->r[2] = (uint32_t)(own_handles[own_made & 3] != 0);
+    own_made++;
+}
+void harness_own_sound_playing(psx_cpu *c) { c->r[2] = (uint32_t)psx_sound_playing(own_handles[c->r[4] & 3]); }
+void harness_own_sound_stop(psx_cpu *c) { psx_sound_stop(own_handles[c->r[4] & 3]); c->r[2] = 0; }
+
 /* ---- direct libpress test wrappers -------------------------------------------------------------- */
 void harness_press_reset(psx_cpu *c) { psx_libpress_dec_dct_reset(c, 0); }
 void harness_press_set_iq(psx_cpu *c) { psx_libpress_dec_dct_set_iq(c, 0); }

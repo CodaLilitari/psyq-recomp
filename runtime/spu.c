@@ -508,6 +508,79 @@ static void reverb_tick(int32_t in_l, int32_t in_r, int32_t *out_l, int32_t *out
     if (rev_at < esa) rev_at = esa;
 }
 
+/* ---- sounds of the port's own ------------------------------------------------------------------- */
+enum { OWN_SOUNDS = 16, OWN_FADE = 256 };
+
+typedef struct own_sound {
+    const int16_t *samples;      /* NULL: free */
+    uint32_t frames;
+    unsigned channels;
+    uint64_t at, step;           /* 32.32 frames */
+    int32_t left, right;         /* 0x7FFF for full, as a voice has it */
+    int loop, fade;              /* samples left of the fade that ends it */
+    uint32_t number;             /* how many there were before it */
+} own_sound;
+static own_sound own_sounds[OWN_SOUNDS];
+static uint32_t own_count;
+
+static int32_t own_volume(int v) { return (v < 0 ? 0 : v > 0x3FFF ? 0x3FFF : v) * 2; }
+
+static own_sound *own_by_handle(int sound) {
+    own_sound *s = sound > 0 ? &own_sounds[(uint32_t)(sound - 1) % OWN_SOUNDS] : NULL;
+    return s && s->samples && s->number == (uint32_t)(sound - 1) / OWN_SOUNDS ? s : NULL;
+}
+
+int psx_sound_play(const int16_t *samples, uint32_t frames, unsigned channels, uint32_t rate, int left, int right, int loop) {
+    if (!samples || !frames || !rate || channels < 1u || channels > 2u) return 0;
+    own_sound *s = &own_sounds[0];
+    for (int i = 0; i < OWN_SOUNDS; i++) {                            /* a free place, or the oldest one's */
+        if (!own_sounds[i].samples) { s = &own_sounds[i]; break; }
+        if (own_sounds[i].number < s->number) s = &own_sounds[i];
+    }
+    uint32_t number = own_count = own_count % (0x7FFFFFF0u / OWN_SOUNDS) + 1u;
+    *s = (own_sound){samples, frames, channels, 0, ((uint64_t)rate << 32) / 44100u, own_volume(left), own_volume(right), loop, 0, number};
+    return (int)(number * OWN_SOUNDS + (uint32_t)(s - own_sounds)) + 1;
+}
+
+void psx_sound_volume(int sound, int left, int right) {
+    own_sound *s = own_by_handle(sound);
+    if (!s) return;
+    s->left = own_volume(left);
+    s->right = own_volume(right);
+}
+
+void psx_sound_stop(int sound) {
+    own_sound *s = own_by_handle(sound);
+    if (s && !s->fade) s->fade = OWN_FADE;
+}
+
+int psx_sound_playing(int sound) { return own_by_handle(sound) != NULL; }
+
+void psx_sound_silence(void) { memset(own_sounds, 0, sizeof own_sounds); }
+
+static void own_tick(int32_t *l, int32_t *r) {
+    for (own_sound *s = own_sounds; s < own_sounds + OWN_SOUNDS; s++) {
+        if (!s->samples) continue;
+        uint32_t i = (uint32_t)(s->at >> 32), next = i + 1u < s->frames ? i + 1u : s->loop ? 0u : i;
+        int32_t part = (int32_t)(s->at >> 17 & 0x7FFF);
+        const int16_t *a = s->samples + (size_t)i * s->channels, *b = s->samples + (size_t)next * s->channels;
+        int32_t vl = a[0] + ((b[0] - a[0]) * part >> 15);
+        int32_t vr = s->channels == 2u ? a[1] + ((b[1] - a[1]) * part >> 15) : vl;
+        if (s->fade) {
+            vl = vl * s->fade / OWN_FADE;
+            vr = vr * s->fade / OWN_FADE;
+            if (!--s->fade) { s->samples = NULL; continue; }
+        }
+        *l += vl * s->left >> 15;
+        *r += vr * s->right >> 15;
+        s->at += s->step;
+        if (s->at >> 32 >= s->frames) {
+            if (s->loop) s->at %= (uint64_t)s->frames << 32;
+            else s->samples = NULL;
+        }
+    }
+}
+
 static void mix_block(int16_t *out) {
     uint16_t cnt = spucnt();
     for (int s = 0; s < BLOCK_SAMPLES; s++) {
@@ -548,6 +621,7 @@ static void mix_block(int16_t *out) {
         main_vol_r = volume_tick(reg_at(0x1F801D82u), main_vol_r, &main_sweep_wait_r);
         regs[0xDC] = (uint16_t)main_vol_l;
         regs[0xDD] = (uint16_t)main_vol_r;
+        own_tick(&sum_l, &sum_r);
         if (!(cnt & 0x4000)) { sum_l = 0; sum_r = 0; }                /* muted: voices only */
         int32_t l = sum_l * main_vol_l >> 15;
         int32_t r = sum_r * main_vol_r >> 15;
@@ -710,6 +784,8 @@ void psx_spu_note_write_done(uint32_t addr, uint32_t bytes) {
 
 void psx_spu_reset(void) {
     psx_audio_pack_spu_reset();
+    psx_sound_silence();
+    own_count = 0;
     memset(regs, 0, sizeof regs);
     memset(sound_ram, 0, sizeof sound_ram);
     memset(voices, 0, sizeof voices);

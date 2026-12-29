@@ -105,6 +105,17 @@ void psx_overflow_report(FILE *out);
 void psx_game_init(psx_cpu *c);
 int psx_try_init(psx_cpu *c, void (*init)(psx_cpu *));
 
+/* Sounds of the port's own, mixed beside the SPU's 24 voices, under the game's main volume and mute. The samples are
+ * the caller's and stay in place while they play: 16 bits, one or two channels, at any rate. A volume goes to
+ * 0x3FFF, as a voice's does. Sixteen play at once, and one more takes the oldest one's place. The game cannot
+ * tell that they are there. psx_sound_play answers with a number for the next three, 0 if it cannot play;
+ * psx_sound_stop fades out, and psx_sound_silence ends all of them at once, before their samples go. */
+int psx_sound_play(const int16_t *samples, uint32_t frames, unsigned channels, uint32_t rate, int left, int right, int loop);
+void psx_sound_volume(int sound, int left, int right);
+void psx_sound_stop(int sound);
+int psx_sound_playing(int sound);
+void psx_sound_silence(void);
+
 /* Settings of the game's own, given to a front end as --option NAME=VALUE. psx_game_init asks for the ones it
  * knows by name and gets NULL for those not given; a front end then refuses any that nobody asked for, or
  * whose value the game rejected (after saying on stderr what it takes).

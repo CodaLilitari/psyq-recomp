@@ -470,6 +470,40 @@ class Runtime(unittest.TestCase):
         self.assertNotEqual(out[35], 0x1FFF)
         self.assertEqual(out[39], (100 * 129 << 8) // 127 & 0xFFFF)
 
+    def test_sounds_of_the_ports_own(self):
+        """They play at their own rate and volumes under the main volume, loop or end by themselves, stop when told,
+        and are silent while the game has muted the SPU."""
+        samples = DATA + 0x800
+        extra = {"own_sound": "harness_own_sound", "own_playing": "harness_own_sound_playing", "own_stop": "harness_own_sound_stop"}
+        calls = [("ResetCallback",), ("poke", 0x1F801D80, 0x3FFF3FFF), ("poke", 0x1F801DA8, 0xC0000000),   # volume, sound on
+                 ("poke", samples, *[0x20002000] * 64), ("VSync", 0),
+                 ("own_sound", samples, 128, 1, 5512, 0), ("own_playing", 0), ("VSync", 3), ("own_playing", 0),   # 23 ms
+                 ("own_sound", samples, 64, 2, 44100, 1), ("VSync", 6), ("own_playing", 1),
+                 ("poke", 0x1F801DA8, 0x80000000), ("VSync", 4), ("poke", 0x1F801DA8, 0xC0000000), ("VSync", 3),
+                 ("own_stop", 1), ("VSync", 3), ("own_playing", 1), ("own_sound", samples, 0, 1, 44100, 0)]
+        sound = self.tmp / "own-sounds" / "sound.raw"
+        old = dict(Runtime.NATIVES)
+        Runtime.NATIVES.update(extra)
+        try:
+            out, _, _ = self.native_calls("own-sounds", calls, "irq,dma,timers", env={"HARNESS_SOUND": str(sound)})
+        finally:
+            Runtime.NATIVES.clear()
+            Runtime.NATIVES.update(old)
+        self.assertEqual((out[5], out[6], out[8]), (1, 1, 0))
+        self.assertEqual((out[9], out[11], out[18], out[19]), (1, 1, 0, 0))
+        runs: list[list[int]] = []                                     # [left, right, samples] of each stretch
+        for left, right in self.sound_pairs("own-sounds"):
+            if runs and runs[-1][:2] == [left, right]:
+                runs[-1][2] += 1
+            else:
+                runs.append([left, right, 1])
+        loud = [r for r in runs if r[0] and r[2] > 200]
+        self.assertEqual(len(loud), 3, runs)                           # the short one, the loop, the loop after the mute
+        for left, right, _ in loud:
+            self.assertTrue(0x1FF0 <= left <= 0x2000 and 0x0FF0 <= right <= 0x1000)
+        self.assertTrue(1000 <= loud[0][2] <= 1030)                    # 128 samples at 5512 Hz are 1024 at 44100
+        self.assertTrue(4 * 735 - 100 <= max(r[2] for r in runs if not r[0] and runs.index(r) > runs.index(loud[1])) )
+
     def test_native_libraries_deliver_callbacks_as_interrupts(self):
         """A draw-sync or CD callback waits while interrupts are off, runs once they are on, on the kernel's stack,
         and one that sets off another is followed by it, not interrupted."""
