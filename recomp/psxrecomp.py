@@ -166,9 +166,9 @@ class Ported:
         self.symbols = glue.Symbols(SimpleNamespace(root=folder.parent, port=folder.name, editions=[edition]), edition, overlays)
         self.modules = ["", *map(emit.overlay_id, overlays)]
 
-    def take(self, module: int, overrides: dict[int, str]) -> None:
-        """Send calls of what is in C to it. A hook or a wrapper of the config stays around it for them, but the port's own C
-        does not come by there."""
+    def take(self, module: int, overrides: dict[int, str], *around: dict[int, str]) -> None:
+        """Send calls of what is in C to it. A hook or a wrapper that the config has for it is gone then: calls from C would
+        not come by there, and C can call what is added to the game by itself."""
         for key in sorted(self.symbols.ported):
             if key >> 32 != module:
                 continue
@@ -176,6 +176,8 @@ class Ported:
             if address in overrides:
                 raise SystemExit(f"{name} ({address:#010x}) is in the port, and the config has {overrides[address]} for it")
             overrides[address] = f"port_{name}"
+            for table in around:
+                table.pop(address, None)
 
     def files(self, programs: dict[int, analysis.Program]) -> dict[str, str]:
         """what the port is built with"""
@@ -188,6 +190,24 @@ class Ported:
                  for module, program in programs.items() for address, (table, number) in analysis.find_bios_stubs(program.image).items()}
         return {"port_names.h": self.glue.names_header(self.symbols),
                 "port_glue.c": self.glue.glue(self.symbols, symbol, stubs.get)}
+
+
+def written_before(out: Path) -> list[Path]:
+    """What an earlier run has left in a folder. A neighbouring ovl_*.bin may be an input to this or another build."""
+    generated = re.compile(r"(?:recomp|ovl_\w+)_(?:[0-9]{3,}\.c|table\.c|funcs\.h|notes\.txt)|recomp_overlays\.c|port_(?:names\.h|glue\.c)")
+    return [p for p in out.glob("*") if generated.fullmatch(p.name) and p.is_file()]
+
+
+def write_files(out: Path, files: dict[str, str]) -> None:
+    """Writes those that are not there like that yet, and takes away what belongs to an earlier run."""
+    out.mkdir(parents=True, exist_ok=True)
+    for old in written_before(out):
+        if old.name not in files:
+            old.unlink()
+    for name, content in files.items():
+        path = out / name
+        if not path.exists() or path.read_text(encoding="utf-8") != content:
+            path.write_text(content, encoding="utf-8", newline="\n")
 
 
 def ported(args) -> Ported:
@@ -233,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     wrappers = natives(config, "wrappers", {**overrides, **hooks})
     port = ported(args) if args.port else None
     if port:
-        port.take(0, overrides)
+        port.take(0, overrides, hooks, wrappers)
     how = dict(comments=not args.no_comments, blocks=args.blocks, free=args.free)
     options = emit.Options(overrides=overrides, hooks=hooks, wrappers=wrappers, **how)
     switches = {parse_address(k): [parse_address(t) for t in v]
@@ -257,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
         ov_hooks = natives(config.get("overlay_hooks", {}), name, ov_overrides)
         ov_wrappers = natives(config.get("overlay_wrappers", {}), name, {**ov_overrides, **ov_hooks})
         if port:
-            port.take(port.modules.index(emit.overlay_id(name)), ov_overrides)
+            port.take(port.modules.index(emit.overlay_id(name)), ov_overrides, ov_hooks, ov_wrappers)
         overlays.append(Overlay(
             name, blob, analysis.Image(base, blob, tables=image), {parse_address(r) for r in ov_roots_cfg.get(name, [])},
             emit.Options(overrides=ov_overrides, hooks=ov_hooks, wrappers=ov_wrappers, **how),
@@ -294,9 +314,7 @@ def main(argv: list[str] | None = None) -> int:
         text += "overlays:\n" + "\n".join("  " + line for line in overlay_text) + "\n"
 
     out = Path(args.out)
-    # A neighbouring ovl_*.bin may be an input to this or another build.
-    generated = re.compile(r"(?:recomp|ovl_\w+)_(?:[0-9]{3,}\.c|table\.c|funcs\.h|notes\.txt)|port_(?:names\.h|glue\.c)")
-    old_files = [p for p in out.glob("*") if generated.fullmatch(p.name) and p.is_file()]
+    old_files = written_before(out)
     if args.target == "system12":
         image_path = out / system12.LOAD_FILE
         try:
@@ -310,13 +328,7 @@ def main(argv: list[str] | None = None) -> int:
             image_path.write_bytes(data)
         text += target_report
         print(f"System 12 load image: {image_path}")
-    for old in old_files:
-        if old.name not in files:
-            old.unlink()
-    for name, content in files.items():
-        path = out / name
-        if not path.exists() or path.read_text(encoding="utf-8") != content:
-            path.write_text(content, encoding="utf-8", newline="\n")
+    write_files(out, files)
     (out / "recomp-report.txt").write_text(text, encoding="utf-8", newline="\n")
     print(text.splitlines()[0])
     print(text.splitlines()[2] if image.entry is not None else text.splitlines()[1])

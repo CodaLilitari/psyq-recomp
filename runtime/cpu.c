@@ -1,4 +1,5 @@
 /* psyq-recomp runtime: calls between recompiled functions, COP0, exceptions, stopping, the trace. */
+#include <ctype.h>
 #include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
@@ -312,10 +313,17 @@ static const psx_overlay *overlay_in_use[16];    /* the last one seen in each re
 static uint32_t overlay_region[16];
 static unsigned overlay_regions;
 
+/* A program with nothing recompiled in it has no samples. There the game's own C says what it has loaded, and what was loaded
+ * last is what is there: up to its end, for a larger one that was there before goes on behind it. */
+enum { MOST_OVERLAYS = 64 };
+static unsigned overlay_loads, overlay_loaded_as[MOST_OVERLAYS];        /* 0: not yet */
+
 void psx_register_overlays(const psx_overlay *const *overlays, unsigned count) {
     overlay_list = overlays;
     overlay_list_count = count;
     overlay_regions = 0;
+    overlay_loads = 0;
+    memset(overlay_loaded_as, 0, sizeof overlay_loaded_as);
 }
 
 static uint32_t ram_word(uint32_t address) {
@@ -350,15 +358,46 @@ static int overlay_end_present(const psx_overlay *o, uint32_t address) {
     return samples_match(o, first);
 }
 
+/* Names on a disc are the same in capitals. */
+static int same_name(const char *a, const char *b) {
+    while (*a && toupper((unsigned char)*a) == toupper((unsigned char)*b)) a++, b++;
+    return !*a && !*b;
+}
+
+void psx_overlay_is_loaded(const char *name) {
+    for (unsigned i = 0; i < overlay_list_count && i < MOST_OVERLAYS; i++)
+        if (same_name(overlay_list[i]->name, name)) overlay_loaded_as[i] = ++overlay_loads;
+    psx_trace_event(0, "overlay %s loaded", name);
+}
+
+static const psx_overlay *overlay_told(uint32_t address) {
+    unsigned last = 0;
+    const psx_overlay *found = NULL;
+    for (unsigned i = 0; i < overlay_list_count && i < MOST_OVERLAYS; i++) {
+        const psx_overlay *o = overlay_list[i];
+        if (o->sample_count || overlay_loaded_as[i] <= last || address - o->base >= o->size) continue;
+        last = overlay_loaded_as[i];
+        found = o;
+    }
+    return found;
+}
+
 const psx_overlay *psx_overlay_loaded(uint32_t address) {
+    const psx_overlay *told = overlay_told(address);
+    if (told) return told;
     for (unsigned i = 0; i < overlay_list_count; i++) {
         const psx_overlay *o = overlay_list[i];
-        if (address - o->base < o->size && overlay_present(o)) return o;
+        if (address - o->base < o->size && o->sample_count && overlay_present(o)) return o;
     }
     return NULL;
 }
 
 static psx_func overlay_lookup(uint32_t address, uint32_t pc) {
+    const psx_overlay *told = overlay_told(address);
+    if (told) {
+        const psx_overlay_function *f = overlay_function(told, address);
+        return f ? f->func : NULL;
+    }
     for (unsigned i = 0; i < overlay_list_count; i++) {
         const psx_overlay *o = overlay_list[i];
         if (address - o->base >= o->size) continue;

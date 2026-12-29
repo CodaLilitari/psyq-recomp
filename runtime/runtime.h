@@ -59,6 +59,7 @@ typedef void (*psx_native)(psx_cpu *c, uint32_t address, uint32_t pc);
 void psx_register_native(uint32_t address, psx_native native);
 void psx_register_overlays(const psx_overlay *const *overlays, unsigned count);
 const psx_overlay *psx_overlay_loaded(uint32_t address);   /* the overlay whose code is at `address` now */
+void psx_overlay_is_loaded(const char *name);              /* for a program without recompiled code: that one is there now */
 
 /* ---- memory and devices ------------------------------------------------------------------------- */
 void psx_memory_reset(void);

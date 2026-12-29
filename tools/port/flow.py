@@ -134,6 +134,36 @@ class Flow:
                     p.step(insn, regs)
         return tuple(sorted(found))
 
+    @functools.lru_cache(None)
+    def forgotten(self, key: int) -> tuple:
+        """the words of its own part of the stack that it may read before it has written anything there: how far each lies below
+        the stack pointer at the start. What a function that it calls may have put there is not known, so those count as well."""
+        p, blocks, entry, found = self.program, self.program.blocks(key), self.program.functions[key].entry, set()
+        saves, known = self._saves(key), p.constants(key)
+        before, todo = {entry: frozenset()}, [entry]
+        while todo:
+            start = todo.pop()
+            regs, written = dict(known.get(start, {})), set(before[start])
+            for insn in blocks[start][0]:
+                if insn.kind in (isa.STORE, isa.LOAD, isa.GTE_MEM) and isinstance(regs.get(insn.rs), int):
+                    below = STACK - regs[insn.rs] - insn.imm
+                    size = {"b": 1, "h": 2}.get(insn.op.rstrip("u")[-1], 4)
+                    if 0 < below < 0x8000:
+                        mine = range(below, below - size, -1)
+                        if insn.kind == isa.STORE or insn.op == "swc2":
+                            written.update(mine)
+                        elif insn.address not in saves and not written.issuperset(mine):
+                            found.add(below + 3 & ~3)
+                if insn.links:
+                    p.after_call(regs, p.call_names(key)[insn.address])
+                else:
+                    p.step(insn, regs)
+            for n in blocks[start][2]:
+                if not isinstance(n, tuple) and (n not in before or not before[n] <= written):
+                    before[n] = frozenset(written) & before.get(n, frozenset(written))
+                    todo.append(n)
+        return tuple(sorted(found))
+
     def wanted(self, key: int, at_the_end: frozenset, by_pointers: frozenset = frozenset()):
         """({block: what is read from its start on before it is written}, [(where a call goes, what is read of what it
         leaves)]), if the caller reads the registers at_the_end afterwards, and those who are called through a pointer take

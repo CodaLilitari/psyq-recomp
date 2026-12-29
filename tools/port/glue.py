@@ -19,6 +19,11 @@ and one of a library for which the C calls its own function of that name:
 
     HOST(8008d5dc, sprintf)
 
+A function that only calls one of the BIOS says which: its table, A0, B0 or C0, and its number there. A build with nothing
+recompiled in it has to know that (`whole`):
+
+    /* 8008d59c A0:2F */ int32_t bios_rand(void);
+
 What a comment behind a prototype says about the numbers an argument can be counts for `check`, which tries no others:
 
     /* 80016894 */ void process_sleep(int32_t frames);     // frames: 0 to 1000
@@ -40,6 +45,7 @@ from .program import MASK, Program
 PROTOTYPE = re.compile(r"^/\* ((?:\w+:)?[0-9a-fA-F]{8})\b[^*]*\*/ (.+?)\b(\w+)\((.*)\);[ \t]*(//.*|/\*.*)?$", re.M)
 NUMBER = r"-?(?:0x[0-9a-fA-F]+|\d+)"
 LIMIT = re.compile(rf"\b(\w+): ({NUMBER}) to ({NUMBER})\b")
+BIOS_NOTE = re.compile(r"^/\* \S+ ([ABC]0):([0-9A-Fa-f]{2}) ")
 DATA_LINE = re.compile(r"^DATA\(((?:\w+:)?[0-9a-fA-F]{8}), (.+)\)[ \t]*(?://.*|/\*.*\*/)?$", re.M)
 GONE_LINE = re.compile(r"^GONE\(((?:\w+:)?[0-9a-fA-F]{8}), \"(.+)\"\)", re.M)
 HOST_LINE = re.compile(r"^HOST\(((?:\w+:)?[0-9a-fA-F]{8}), (\w+)\)", re.M)
@@ -84,6 +90,7 @@ class Function:
     parameters: list[Parameter]
     header: str
     limits: dict[str, tuple[int, int]] = dataclasses.field(default_factory=dict)       # {parameter: what it can be}
+    bios: tuple[int, int] | None = None             # the table and the number of the BIOS's function that it is
 
     @property
     def prototype(self) -> str:
@@ -174,6 +181,8 @@ class Symbols:
                 key = self._key(m[1])
                 f = Function(m[3], key, re.sub(r"\s*\*$", " *", m[2].strip()), parse_parameters(m[4], where(m)), path.name)
                 f.limits = {name: (int(low, 0), int(high, 0)) for name, low, high in LIMIT.findall(m[5] or "")}
+                bios = BIOS_NOTE.match(m[0])
+                f.bios = (int(bios[1], 16), int(bios[2], 16)) if bios else None
                 strays = set(f.limits) - {p.name for p in f.parameters}
                 if strays:
                     raise HeaderError(f"{where(m)}: {f.name} has no parameter {', '.join(strays)}")
@@ -455,9 +464,11 @@ def entry(f: Function) -> str:
     return f"void port_{f.name}(psx_cpu *c) {{ (void)c; {body} }}\n"
 
 
-def glue(symbols: Symbols, symbol: Callable[[int], str | None], stub: Callable[[int], tuple[int, int] | None]) -> str:
+def glue(symbols: Symbols, symbol: Callable[[int], str | None], stub: Callable[[int], tuple[int, int] | None],
+         without: set[int] = frozenset()) -> str:
     """port_glue.c: the entries of what is in C, the bridges to what is not, and a table of both. `symbol` gives the name of a
-    recompiled function, or None if there is none, and `stub` which function of the BIOS it calls, if it does nothing else."""
+    recompiled function, or None if there is none, and `stub` which function of the BIOS it calls, if it does nothing else.
+    Nobody calls those in `without`."""
     headers = sorted(p.name for p in symbols.folder.glob("*.h"))
     out = [HEAD + "#include \"port.h\"\n" + "".join(f'#include "{h}"\n' for h in headers) + "\n"]
     for name, fields in symbols.structs.items():
@@ -467,9 +478,13 @@ def glue(symbols: Symbols, symbol: Callable[[int], str | None], stub: Callable[[
             out.append(f'_Static_assert(sizeof(struct {name}) == {symbols.sizes[name]}, "the size of struct {name}");\n')
     rows = []
     for key, f in sorted(symbols.functions.items()):
+        if key in without:
+            continue
         name = symbol(key)
         if not name:
             raise HeaderError(f"{f.header}: nothing begins at {key & MASK:08x}, where {f.name} should be")
+        if f.bios and key not in symbols.ported and f.bios != stub(key):
+            raise HeaderError(f"{f.header}: {f.name} is not the BIOS's {f.bios[0]:02X}:{f.bios[1]:02X}")
         if key in symbols.ported:
             out.append(entry(f))
             rows.append(f'    {{0x{key & MASK:08X}u, {key >> 32}u, "{f.name}", port_{f.name}}},\n')
@@ -480,6 +495,47 @@ def glue(symbols: Symbols, symbol: Callable[[int], str | None], stub: Callable[[
     out.append("const port_entry port_entries[] = {\n" + "".join(rows) + "    {0, 0, 0, 0}\n};\n"
                f"const unsigned port_entry_count = {len(rows)};\n")
     return "".join(out)
+
+
+@dataclasses.dataclass
+class Place:
+    """An overlay, as far as a program without recompiled code has to know it"""
+    name: str
+    base: int
+    size: int
+
+
+def whole(symbols: Symbols, natives: dict[int, str], overlays: list[Place]) -> dict[str, str]:
+    """The files for a program that has nothing recompiled in it, since everything it calls is in C, native or in the BIOS.
+    `natives` has the functions of ours that stand for some of the game's, and `overlays` those the headers know, in the order of
+    their numbers. Nothing of the game itself is needed for that."""
+    if both := sorted(symbols.functions[key].name for key in symbols.ported & set(natives)):
+        raise HeaderError(f"in C, and in the config as well: {', '.join(both)}")
+    stubs = {key: f.bios for key, f in symbols.functions.items() if f.bios and key not in symbols.ported and key not in natives}
+    nowhere = set(symbols.functions) - symbols.ported - set(natives) - set(stubs)
+    said = {word for path in symbols.sources() for word in re.findall(r"\w+", without_comments(path.read_text(encoding="utf-8")))}
+    if lost := sorted(f"{f.name} ({f.header})" for key, f in symbols.functions.items() if key in nowhere and f.name in said):
+        raise HeaderError(f"neither in C nor native, so the game still has to be recompiled for {len(lost)}: {', '.join(lost)}")
+    rows: dict[int, list[tuple[int, str]]] = {module: [] for module in range(len(overlays) + 1)}
+    out = [HEAD + '#include "psx.h"\n\n']
+    for key, name in sorted([*((key, f"port_{symbols.functions[key].name}") for key in symbols.ported), *natives.items()]):
+        rows[key >> 32].append((key & MASK, name))
+    out += [f"void {name}(psx_cpu *c);\n" for name in sorted({name for found in rows.values() for _, name in found})]
+    for key, (table, number) in sorted(stubs.items()):
+        name = f"bios_{table:x}_{number:02x}_at_{key & MASK:08x}"
+        out.append(f"static void {name}(psx_cpu *c) {{ c->r[9] = {number:#x}; psx_call(c, {table:#x}, 0); }}\n")
+        rows[key >> 32].append((key & MASK, name))
+    out.append("\nconst psx_function recomp_functions[] = {\n" + "".join(f"    {{0x{a:08X}u, {name}}},\n" for a, name in sorted(rows[0]))
+               + f"}};\nconst unsigned recomp_function_count = {len(rows[0])};\n")
+    for module, place in enumerate(overlays, 1):
+        out.append(f"static const psx_overlay_function functions_{module}[] = {{\n"
+                   + "".join(f"    {{0x{a:08X}u, {name}, 0}},\n" for a, name in sorted(rows[module])) + "    {0}\n};\n"
+                   f'static const psx_overlay overlay_{module} = {{"{place.name}", 0x{place.base:08X}u, {place.size}u, '
+                   f"functions_{module}, {len(rows[module])}, 0, 0}};\n")
+    out.append("const psx_overlay *const recomp_overlays[] = {" + "".join(f"&overlay_{i}, " for i in range(1, len(overlays) + 1)) + "0};\n"
+               f"const unsigned recomp_overlay_count = {len(overlays)};\n")
+    return {"port_names.h": names_header(symbols), "recomp_table.c": "".join(out),
+            "port_glue.c": glue(symbols, lambda key: natives.get(key) or (symbols.functions[key].name), stubs.get, nowhere)}
 
 
 def shapes(symbols: Symbols, only: set[int] | None = None) -> str:

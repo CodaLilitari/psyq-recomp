@@ -50,13 +50,16 @@ def run(command: list) -> None:
         print(result.stderr, file=sys.stderr)
 
 
-def out_of_date(target: Path) -> bool:
-    """is an object older than anything it was made from?"""
+def out_of_date(source: Path, target: Path) -> bool:
+    """is an object older than anything it was made from, or made from something else?"""
     note = target.with_suffix(".d")
     if not target.is_file() or not note.is_file():
         return True
     made, parts = target.stat().st_mtime, note.read_text(encoding="utf-8").replace("\\\n", " ").partition(":")[2]
-    for name in re.split(r"(?<!\\)\s+", parts.strip()):
+    names = re.split(r"(?<!\\)\s+", parts.strip())
+    if names[0].replace("\\ ", " ") != str(source):
+        return True
+    for name in names:
         source = Path(name.replace("\\ ", " "))
         if not source.is_file() or source.stat().st_mtime > made:
             return True
@@ -81,7 +84,7 @@ def kept_objects() -> Path:
 def compile_all(jobs: list[tuple[Path, Path, list]]) -> None:
     """[(source, object, flags)], those that are out of date. A source that comes out of the preprocessor as it did before, here
     or in another checkout, is not compiled again: most changes to a header are nothing to most files."""
-    jobs = [job for job in jobs if out_of_date(job[1])]
+    jobs = [job for job in jobs if out_of_date(job[0], job[1])]
     if not jobs:
         return
     cc, kept = compiler(), kept_objects()
@@ -201,18 +204,22 @@ class Watch:
             hook, wrapper = (f"REAL({table[k]})" if k in table else "0" for table in (hooks, wrappers))
             out.append(f"    {{0x{k & MASK:08X}u, {k >> 32}, \"{p.show(k)}\", {hook}, {wrapper}, 0, 0, 0}},\n")
         out.append(f"    {{0}}\n}};\nconst unsigned spy_function_count = {len(self.functions)};\nconst spy_shape spy_shapes[] = {{\n")
-        constants, (_, addresses, loads) = [], self.flow.addresses
+        constants, forgotten, (_, addresses, loads) = [], [], self.flow.addresses
         for k in self.functions:
             body, results, mine = p.functions[k].body, self.flow.results(k), self.constants(k)
             stacked = max((at + 4 for at in self.flow.given_on_stack(k)), default=16)
+            unset = self.flow.forgotten(k)
             gte = sum(1 << (r - DATA) for r in results if DATA <= r < CTRL)
             control = sum(1 << (r - CTRL) for r in results if CTRL <= r < CTRL + 31)
             out.append(f"    {{0x{min(body):08X}u, 0x{max(body) + 4:08X}u, 0x{self.takes(k):x}, 0x{addresses[k]:x}, {stacked}, "
                        f"{(1 + self.flow.only_pointed_at(k)) * (V0 in results)}, "
-                       f"0x{gte:x}u, 0x{control:x}u, {len(constants)}, {len(mine)}}},\n")
+                       f"0x{gte:x}u, 0x{control:x}u, {len(constants)}, {len(mine)}, {len(forgotten)}, {len(unset)}}},\n")
             constants += mine
+            forgotten += unset
         out.append("    {0}\n};\nconst uint32_t spy_constants[] = {\n")
         out += ["    " + " ".join(f"{c}u," for c in constants[i:i + 12]) + "\n" for i in range(0, len(constants), 12)]
+        out.append("    0u};\nconst uint16_t spy_forgotten[] = {\n")
+        out += ["    " + " ".join(f"{b}u," for b in forgotten[i:i + 20]) + "\n" for i in range(0, len(forgotten), 20)]
         loads = sorted({a for _, a in loads})
         out.append("    0u};\nconst uint32_t spy_address_loads[] = {\n")
         out += ["    " + " ".join(f"0x{a:08X}u," for a in loads[i:i + 10]) + "\n" for i in range(0, len(loads), 10)]
@@ -323,7 +330,7 @@ class Watch:
         Code takes no virtual time in it."""
         runtime, p = KIT / "runtime", self.program
         options = ["--free", *(["--port", port] if port else [])]
-        generated = self._recompiled(folder, self.config(functions=False), options)
+        generated = self._recompiled(folder, self.config(functions=port is None), options)
         # What the headers say of the native functions has to be the same for both, or the notes cannot be compared.
         write_if_changed(folder / "native_shapes.c", shapes(symbols, set(self.natives)))
         write_if_changed(folder / "names" / "port_names.h", names_header(symbols))
@@ -332,6 +339,8 @@ class Watch:
         jobs = [(s, folder / "obj" / f"{s.stem}.o", ["-O1", "-w", *flags[1:]])
                 for s in sorted(generated.glob("*.c")) if s.name != "port_glue.c"]
         jobs += [(s, folder / "obj" / f"{s.parent.name}_{s.stem}.o", flags) for s in p.game.sources()]
+        if port:                                                        # what the project adds to the game's own C
+            jobs += [(s, folder / "obj" / f"{s.parent.name}_{s.stem}.o", [*flags, "-I", port]) for s in p.game.added()]
         jobs += [(HERE / "follow.c", folder / "obj" / "follow.o", [*flags, "-Wall", "-D_GNU_SOURCE"]),
                  (self.written_table(), folder / "obj" / "spy_table.o", flags),
                  (folder / "native_shapes.c", folder / "obj" / "native_shapes.o", [*flags, *named])]

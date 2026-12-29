@@ -58,8 +58,10 @@ typedef struct spy_shape {
     unsigned gives;                                     /* 1: somebody reads v0 after it; 2: perhaps somebody who calls through a pointer */
     uint32_t gives_gte, gives_control;                  /* and these of the GTE's data registers, and of its control registers */
     uint32_t first_constant, constants;                 /* numbers that its code and what it calls compare with */
+    uint32_t first_forgotten, forgotten;                /* variables on the stack that it may read before it sets them */
 } spy_shape;
 extern const spy_shape spy_shapes[];
+extern const uint16_t spy_forgotten[];                  /* how far below the stack pointer that it begins with */
 extern const uint32_t spy_constants[];
 extern const uint32_t spy_address_loads[];              /* the loads whose value is used as an address, by their own */
 extern const unsigned spy_address_load_count;
