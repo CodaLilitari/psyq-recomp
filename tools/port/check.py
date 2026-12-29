@@ -327,7 +327,8 @@ def coverage(game, edition, argv) -> int:
     print(f"{edition.name}: {len(ported)} of {len(own)} functions of the game's own are in C "
           f"({len(ported) / len(own):.1%}), {done / size:.1%} of its {size} instructions"
           + (f"; {len(gone)} more have nothing left to do" if gone else ""))
-    libraries = program.replaced
+    calls = {to for k in program.own if k not in symbols.gone for to in program.calls(k)}
+    libraries = [k for k in program.replaced if k in calls]
     if libraries:
         print(f"{edition.name}: {sum(k in symbols.ported or k in symbols.host for k in libraries)} of {len(libraries)} library "
               "functions that the game calls are in C; all others are native")
