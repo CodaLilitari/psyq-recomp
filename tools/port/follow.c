@@ -157,8 +157,11 @@ void spy_enter(psx_cpu *c, psx_func original, unsigned which) {
         const uint32_t at = c->r[29] - spy_forgotten[s->first_forgotten + i];
         memset((at & 0x1FFFFC00u) == 0x1F800000u ? psx_scratchpad + (at & 0x3FCu) : psx_ram + (at & 0x1FFFFCu), 0, 4);
     }
+    const uint32_t bytes = s->gives_memory ? (c->r[3 + s->gives_memory] + 3) & ~3u : 0;
     if (f->hook) f->hook(c);
     if (f->wrapper) f->wrapper(c, original, f->address); else original(c);
+    const uint32_t memory = c->r[2] & 0x1FFFFFu;
+    if (bytes && c->r[2] && memory + bytes <= PSX_RAM_SIZE) memset(psx_ram + memory, 0, bytes);
 }
 
 void __real_psx_events(psx_cpu *c, uint32_t pc);

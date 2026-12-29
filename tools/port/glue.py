@@ -508,6 +508,13 @@ class Place:
     size: int
 
 
+def not_there_yet(symbols: Symbols, natives: dict[int, str]) -> tuple[set[int], list[Function]]:
+    """The functions that are neither in C nor native nor the BIOS's, and those among them that the C calls."""
+    nowhere = {key for key, f in symbols.functions.items() if key not in symbols.ported and key not in natives and not f.bios}
+    said = {word for path in symbols.sources() for word in re.findall(r"\w+", without_comments(path.read_text(encoding="utf-8")))}
+    return nowhere, [symbols.functions[key] for key in sorted(nowhere) if symbols.functions[key].name in said]
+
+
 def whole(symbols: Symbols, natives: dict[int, str], overlays: list[Place]) -> dict[str, str]:
     """The files for a program that has nothing recompiled in it, since everything it calls is in C, native or in the BIOS.
     `natives` has the functions of ours that stand for some of the game's, and `overlays` those the headers know, in the order of
@@ -515,10 +522,10 @@ def whole(symbols: Symbols, natives: dict[int, str], overlays: list[Place]) -> d
     if both := sorted(symbols.functions[key].name for key in symbols.ported & set(natives)):
         raise HeaderError(f"in C, and in the config as well: {', '.join(both)}")
     stubs = {key: f.bios for key, f in symbols.functions.items() if f.bios and key not in symbols.ported and key not in natives}
-    nowhere = set(symbols.functions) - symbols.ported - set(natives) - set(stubs)
-    said = {word for path in symbols.sources() for word in re.findall(r"\w+", without_comments(path.read_text(encoding="utf-8")))}
-    if lost := sorted(f"{f.name} ({f.header})" for key, f in symbols.functions.items() if key in nowhere and f.name in said):
-        raise HeaderError(f"neither in C nor native, so the game still has to be recompiled for {len(lost)}: {', '.join(lost)}")
+    nowhere, called = not_there_yet(symbols, natives)
+    if called:
+        raise HeaderError(f"neither in C nor native, so the game still has to be recompiled for {len(called)}: "
+                          + ", ".join(f"{f.name} ({f.header})" for f in called))
     rows: dict[int, list[tuple[int, str]]] = {module: [] for module in range(len(overlays) + 1)}
     out = [HEAD + '#include "psx.h"\n\n']
     for key, name in sorted([*((key, f"port_{symbols.functions[key].name}") for key in symbols.ported), *natives.items()]):

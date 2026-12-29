@@ -183,6 +183,27 @@ void last_words(int32_t frame) {
     the_end(frame);
 }
 '''
+MAIN_HEADER = '''
+/* {main:08x} */ void game_main(void);
+DATA({items:08x}, struct item g_items[2])
+DATA({name:08x}, char g_name[12])
+DATA({copy:08x}, char g_copy[8])
+DATA({place:08x}, struct place g_place)
+'''
+MAIN = '''
+void item_by_two(struct item *item, int32_t *amount) { (void)item; *amount = (*amount + 2) & 63; }
+
+void game_main(void) {
+    for (int32_t frame = 0;; frame++) {
+        g_count[1] = clamp(items_total(g_items), 5, 90);
+        name_copy(g_name + 1, g_copy);
+        place_note(&g_place, frame);
+        item_grows(g_items);
+        g_count[2] = mix(frame, 2, 3, 4, 7);
+        frame_wait(frame);
+    }
+}
+'''
 ALLOWED = '''#include "items.h"
 
 int port_never_returns(uint32_t function) {{ return function == 0x{the_end:08x}u; }}
@@ -286,6 +307,26 @@ int32_t mix(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e) {
         self.assertRegex(said, r"nobody  4 instructions; no direct caller")
         self.assertIn("8 of 12 functions are called in the 1 recorded runs", said)
         self.assertIn("10 of 12 functions of the game's own are in C", self.run_tool("coverage"))
+
+    def test_a_whole_run_with_nothing_recompiled(self):
+        header, source = self.game.root / "port" / "items.h", self.game.root / "port" / "items.c"
+        at = {name.replace(" ", "_"): address for name, address in self.asm.labels.items()}
+        header.write_text(HEADER.format(**at) + MAIN_HEADER.format(**at))
+        source.write_text(SOURCE + MAIN)
+        try:
+            self.assertRegex(self.run_tool("runs"), r"minute: the same; \d+ native calls")
+            folder = self.game.work / "one" / "built"
+            self.assertTrue(list(folder.glob("*/follow/whole/recomp_table.c")))
+            self.assertFalse(list(folder.glob("*/follow/whole/recomp_000.c")))
+            source.write_text(SOURCE + MAIN.replace("clamp(items_total(g_items), 5, 90)", "clamp(items_total(g_items), 5, 91)")
+                              .replace("frame_wait(frame)", "frame_wait(frame + g_count[1] / 91)"))
+            said = self.run_tool("runs", code=1)
+            self.assertRegex(said, r"native call \d+ is frame_wait .*; it is given something else")
+            self.assertRegex(said, r"the original: main < .*|the original: .*with [0-9a-f]{8} ")
+            self.assertRegex(said, r"ours: .*game_main, with [0-9a-f]{8} ")
+        finally:
+            header.write_text(HEADER.format(**at))
+            source.write_text(SOURCE)
 
 
 if __name__ == "__main__":

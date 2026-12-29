@@ -74,6 +74,15 @@ void *port_room_for(struct port_room *room, uint32_t bytes) {
 
 void port_overlay_loaded(const char *name) { psx_overlay_is_loaded(name); }
 
+/* Not where single calls are compared: the original does nothing there. */
+void port_fresh(void *memory, uint32_t bytes) {
+#ifdef SPY_REPLAY
+    (void)memory, (void)bytes;
+#else
+    memset(memory, 0, bytes);
+#endif
+}
+
 uint32_t port_call(ref function, unsigned count, const uint32_t *arguments) {
     struct port_frame frame;
     port_begin(&frame);
