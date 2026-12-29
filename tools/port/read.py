@@ -169,6 +169,15 @@ class Reader:
         self.types: dict[str, str | None] = {}                  # {name in the function at hand: the structure it points to}
         self.parameters: dict[str, str] = {}                    # {argument: its name in the prototype}
 
+    def everywhere(self) -> dict:
+        """`uses` of all functions. They are the same whatever the headers call things, so they are kept."""
+        def make():
+            for key in self.program.entries:
+                self.lift(key)
+            return self.uses
+        self.uses = self.program.keep("uses", ("flow.py", "read.py"), make)
+        return self.uses
+
     # ---- as text --------------------------------------------------------------------------------------
 
     def called(self, key):
@@ -1039,10 +1048,9 @@ def main(game, command, argv):
             a = reader.symbols.address_of(low)
             a = int(low, 16) if a is None else a
             spans.append((a, int(high, 16) if high else a + 1))
-        for key in program.entries:
-            reader.lift(key) if key not in reader.uses else None
+        for key, uses in sorted(reader.everywhere().items()):
             seen = collections.Counter()
-            for at, size, writes in reader.uses[key]:
+            for at, size, writes in uses:
                 base, offset = base_and_offset(at)
                 for e in (at, base):
                     if e[0] == "c" and any(low <= e[1] < high for low, high in spans):
@@ -1055,9 +1063,9 @@ def main(game, command, argv):
             name, _, register = text.partition(":a")
             address = reader.symbols.address_of(name)
             chosen = program.entries if address is not None else keys(name)
+            every = reader.everywhere()
             for key in chosen:
-                reader.lift(key)
-                for at, size, writes in reader.uses[key]:
+                for at, size, writes in every[key]:
                     base, offset = base_and_offset(at)
                     if address is not None:
                         if base == ("m", "w", const(address)):

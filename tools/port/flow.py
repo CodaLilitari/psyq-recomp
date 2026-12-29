@@ -9,15 +9,9 @@ SPDX-License-Identifier: Apache-2.0 (with the project's AI Attribution Addendum)
 from __future__ import annotations
 
 import functools
-import hashlib
-import os
-import pickle
-import tempfile
-from pathlib import Path
 
 from recomp.mips import isa
 
-from . import KIT
 from .program import (BIOS, CTRL, DATA, GP, KEPT, LOST, RA, SP, STACK, V0, V1, Program, signed, uses_and_sets)
 
 RESULTS = frozenset([V0, V1]) | frozenset(range(DATA, CTRL + 31))
@@ -28,7 +22,7 @@ class Flow:
     def __init__(self, program: Program):
         self.program = program
         self._asking: set[int] = set()
-        self.read, self.by_pointer = self._solve()
+        self.read, self.by_pointer = program.keep("flow", ("flow.py",), self._solve)
 
     @functools.lru_cache(None)
     def _saves(self, key: int) -> frozenset:
@@ -177,12 +171,6 @@ class Flow:
     def _solve(self):
         """({function: which of its results something reads}, what is read after calls through a pointer)"""
         program = self.program
-        parts = [Path(__file__).with_name(n).read_bytes() for n in ("flow.py", "program.py")]
-        parts += [p.read_bytes() for p in sorted((KIT / "recomp").rglob("*.py"))]
-        key = hashlib.sha256(b"".join(parts) + repr((program.edition.exe_sha256, program.edition.code)).encode()).hexdigest()
-        kept = program.game.work / "cache" / f"flow-{program.edition.name}-{key[:16]}.pickle"
-        if kept.is_file():
-            return pickle.loads(kept.read_bytes())
         read, by_pointer, todo = {k: frozenset() for k in program.entries}, frozenset(), set(program.entries)
         while todo:
             changed = set()
@@ -194,15 +182,14 @@ class Flow:
                         read[to] |= what
                         changed.add(to)
             todo = changed
-        solved = read, by_pointer
-        with tempfile.NamedTemporaryFile(dir=kept.parent, delete=False) as f:
-            f.write(pickle.dumps(solved))
-        os.replace(f.name, kept)
-        return solved
+        return read, by_pointer
 
     @functools.cached_property
     def _written(self) -> dict[int, frozenset]:
         """{function: which of the GTE's registers it or what it calls may change}"""
+        return self.program.keep("written", ("flow.py",), self._write)
+
+    def _write(self) -> dict[int, frozenset]:
         p, found = self.program, {}
         gte = frozenset(range(DATA, CTRL + 32))
         for key in p.entries:
@@ -221,6 +208,9 @@ class Flow:
 
     @functools.cached_property
     def addresses(self):
+        return self.program.keep("addresses", ("flow.py",), self._addresses)
+
+    def _addresses(self):
         """({functions whose result is used as an address}, {function: a bit for each argument it uses as one},
         {(module, address) of the loads whose value is used as one}). Something is an address if memory is read or written
         there, or if it goes to a function that does that."""

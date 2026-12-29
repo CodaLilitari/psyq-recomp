@@ -228,19 +228,26 @@ class Watch:
         compile_all(jobs)
         return [o for _, o, _ in jobs]
 
-    # ---- the two programs -----------------------------------------------------------------------------------------
+    # ---- the programs ----------------------------------------------------------------------------------------------
 
     def capturer(self) -> Path:
         """the headless runner that captures calls"""
-        runtime, build = KIT / "runtime", self.programs / "capture"
+        return self._runner("capture", WRAPPED)
+
+    def seer(self) -> Path:
+        """the one that only notes which parts of the game's code a run goes through"""
+        return self._runner("seen", ())
+
+    def _runner(self, name: str, wrapped: tuple) -> Path:
+        runtime, build = KIT / "runtime", self.programs / name
         objects = self.objects()
         flags = ["-O2", "-I", runtime, "-I", self.folder / "generated", "-I", HERE]
         jobs = [(s, build / f"{s.parent.name}_{s.stem}.o", flags) for s in self.program.game.sources()]
-        jobs += [(s, build / f"{s.stem}.o", [*flags, "-Wall"]) for s in (HERE / "capture.c", self.written_table())]
+        jobs += [(s, build / f"{s.stem}.o", [*flags, "-Wall"]) for s in (HERE / f"{name}.c", self.written_table())]
         compile_all(jobs)
-        program = build / "capture"
+        program = build / name
         link(program, [*objects, *(o for _, o, _ in jobs)],
-             ["-rdynamic", *(f"-Wl,--wrap={name}" for name in WRAPPED)])
+             ["-rdynamic", *(f"-Wl,--wrap={n}" for n in wrapped)])
         return program
 
     def checker(self, folder: Path | None = None, port: Path | None = None) -> Path:

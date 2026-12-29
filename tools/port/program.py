@@ -161,9 +161,25 @@ class Program:
         parts += [Path(path).read_bytes() for _, path, _ in self.overlay_files]
         parts += [p.read_bytes() for p in sorted((KIT / "recomp").rglob("*.py"))]
         key = hashlib.sha256(b"\0".join(hashlib.sha256(p).digest() for p in parts)).hexdigest()[:16]
-        kept = self.game.work / "cache" / f"program-{self.edition.name}-{key}.pickle"
+        self.made_from = key
+        return self.keep("program", (), lambda: self._analyse())
+
+    def keep(self, what: str, tools: tuple[str, ...], make):
+        """what `make` gives, kept in the work folder for as long as the game, the recompiler and these files of the tools
+        stay as they are"""
+        sources = b"".join(Path(__file__).with_name(name).read_bytes() for name in ("program.py", *tools))
+        key = hashlib.sha256(self.made_from.encode() + repr(self.edition.code).encode() + sources).hexdigest()[:16]
+        kept = self.game.work / "cache" / f"{what}-{self.edition.name}-{key}.pickle"
         if kept.is_file():
             return pickle.loads(kept.read_bytes())
+        made = make()
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=kept.parent, delete=False) as f:
+            f.write(pickle.dumps(made))
+        os.replace(f.name, kept)
+        return made
+
+    def _analyse(self):
         image = analysis.Image.from_file(str(self.exe))
         address = psxrecomp.parse_address
         named = [table for table in ("overrides", "hooks", "wrappers")]
@@ -181,10 +197,8 @@ class Program:
                 name in self.config.get("overlay_roots", {})))
         main, others = psxrecomp.analyse_together(image, starts, switches, overlays)
         programs = [main, *others]
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=kept.parent, delete=False) as f:
-            f.write(pickle.dumps(programs))
-        os.replace(f.name, kept)
+        for p in programs:                              # decoded again when they are asked for, which is quicker than to load them
+            p.image._insns.clear()
         return programs
 
     # ---- names --------------------------------------------------------------------------------------
@@ -383,9 +397,23 @@ class Program:
         address = insn.target if insn.target is not None else regs.get(insn.rs)
         return self.find(key >> 32, address) if isinstance(address, int) else None
 
-    @functools.lru_cache(None)
     def calls(self, key: int) -> tuple:
         """where each call of a function goes: a key, or None"""
+        return self._links[0][key]
+
+    @functools.cached_property
+    def _links(self) -> tuple[dict, dict, set]:
+        """(where the calls of each function go, who calls it, which functions a pointer may lead to)"""
+        def make():
+            calls, callers = {key: self._calls(key) for key in self.entries}, collections.defaultdict(list)
+            for key in self.entries:
+                for to in set(calls[key]):
+                    if to is not None:
+                        callers[to].append(key)
+            return calls, dict(callers), self._pointed_at()
+        return self.keep("links", (), make)
+
+    def _calls(self, key: int) -> tuple:
         found = []
         known = self.constants(key)
         for start, (insns, end, nexts) in self.blocks(key).items():
@@ -402,17 +430,15 @@ class Program:
             found += [self.find(key >> 32, to[1]) for to in nexts if isinstance(to, tuple)]
         return tuple(found)
 
-    @functools.cached_property
+    @property
     def callers(self) -> dict[int, list[int]]:
-        found = collections.defaultdict(list)
-        for key in self.entries:
-            for to in set(self.calls(key)):
-                if to is not None:
-                    found[to].append(key)
-        return found
+        return self._links[1]
 
-    @functools.cached_property
+    @property
     def pointed_at(self) -> set[int]:
+        return self._links[2]
+
+    def _pointed_at(self) -> set[int]:
         """the functions whose address is kept in data or put into a register, so that a pointer may lead there"""
         found = set()
         for m, p in enumerate(self.programs):
