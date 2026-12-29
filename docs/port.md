@@ -2,6 +2,8 @@
 
 A recompiled game runs, but nobody can read it. This page is about the step after: writing each of the game's own functions in C, one at a time, until nothing recompiled is left. The game stays playable all the way, and every function is compared with the one it replaces.
 
+*Mortal Kombat: Special Forces* was the first to go all the way, on 29 December 2026: 1,855 functions of its own, 121,000 instructions, and 54 of the libraries. It is built [without a disc](#all-of-it-in-c) now.
+
 The idea is that of [katana-recomp's port](https://github.com/CodaLilitari/katana-recomp/blob/main/docs/port.md), which OpenDemolition and OpenMKGold went through. The tools here are other ones, since PlayStation games gave the chance to do two things differently: the C looks like a program of its own, without registers or addresses in it, and a function is compared outside of the running game, thousands of times in a second. [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/port.md) uses them.
 
 ```c
@@ -39,6 +41,8 @@ A prototype with an address belongs to the game's function there. As soon as a `
 
 **The builds** take the C with `psxrecomp.py --port FOLDER`. What a game's own functions cost in virtual time falls away with them: code in C takes no time, but for a little at each call of something that is not in C, so that a loop that asks a native function again and again gets somewhere. Interrupts come at those calls and in `port_wait`, nowhere else.
 
+**What a project adds to its game**, such as bodies that stay, is called from the game's C. As long as the function in question was recompiled, a hook on its address did that. Once it is in C the hook is gone, since C that calls it does not come by there. [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/blob/main/port/extras.h) keeps such calls together in one header, with empty functions behind them for the comparison with the original, where nothing may be added.
+
 ## The libraries
 
 Whatever of Sony's libraries reaches a device is native before a port begins ([architecture](architecture.md#2-psy-q-libraries-replaced)). What is left only calculates, or writes into memory: sines and roots, matrices, the GTE's settings, the heads of polygons, and a movie's frames, unpacked for the MDEC. [psyq.h](../runtime/psyq.h) has these in C, for every port to call. A port's own file gives them the names that its headers have, one line each, and the recompiled code calls them too from then on:
@@ -63,6 +67,7 @@ int32_t rsin(int32_t angle) { return psyq_rsin(angle); }
 | `capture` | Plays all recorded runs and keeps calls of every function |
 | `check` | Compares the C with the original on those calls, and on many that are made from them |
 | `runs` | Plays whole recorded runs with the C and without it, and compares all the game does to the outside |
+| `check --run RUN --frames FIRST-LAST` | Compares every call in some frames of such a run: finds the function that makes it differ |
 | `seen` | Which functions the recorded runs call, and what another run would add |
 | `coverage` | How much is done |
 
@@ -99,9 +104,38 @@ heap_give  8001a31c: DIFFERENT; 110 comparisons, 8 of them captured calls; 12 of
 
 ## Whole runs
 
-`runs` plays a recorded run twice, with the C and without it, and notes every call of a native function with what it is given, and all of video memory whenever a new picture is shown ([follow.c](../tools/port/follow.c)). Both have to be the same to the last one.
+`runs` plays a recorded run twice, with the C and without it, and notes every call of a native function with what it is given, how often it is repeated, and how many random numbers were drawn; and all of video memory whenever a new picture is shown ([follow.c](../tools/port/follow.c)). Both have to be the same to the last one. That shows what single calls cannot: that things come in the right order, that nothing is left out between them, and that what looked like chance was not.
 
-The two take different time, since C costs none, and then a game does other things. So in these builds only native functions take time, always the same for a call. Interrupts come at the same moments then, whatever the code in between is made of.
+The two would take different time, since C costs none, and then a game does other things. So in these builds only native functions take time, always the same for a call. Interrupts come at the same moments then, whatever the code in between is made of.
+
+**What nobody has set** is the other thing that differs. The original finds in it what others have left on the stack, and C has no such stack. So in whole runs the original finds 0 there: in all of its own part of the stack as a function begins, and in memory that the game gives out (`gives_memory` in the script, `port_fresh` in the C). Where C has a better answer than 0, it says so, `UNSET(here->y)`, and has 0 only in whole runs.
+
+**When a run differs**, `runs` shows the first call that does, who makes it in each of the two, and with what:
+
+```
+play-sewers: DIFFERENT from frame 1169 on; 34057 native calls, 11611 in callbacks
+  the game: native call 12472 is BIOS function A0:2F in frame 1169 in the original, BIOS function A0:2F in frame 1169 in ours; the one before it comes 1 times more often there
+    the original: random_below < move_reaction_41 < character_choose_move < player_process, with 00000004 8014dda0 00000021 00000013
+    ours: bios_rand < random_below < move_reaction_41 < character_choose_move < player_process, with 8013e85c 8014de28 00000001 00000001
+```
+
+Often the mistake is some frames older than that. `runs RUN --frame 1169` puts all calls of a frame side by side. And `check --run RUN --frames 1163-1167` captures each call of these frames, tens of thousands, and compares them all. What it finds is the function, or one that makes something of leftovers. The one above was found that way: an enemy who looks for a way round a corner, and a height that the original forgets.
+
+## All of it in C
+
+When all that the game calls is in C or native, nothing has to be recompiled any more, and nothing of the game is needed to build it:
+
+```
+python -B recomp/psxport.py PORT --out generated/ --config config/game.json --overlay level1.ovr=20596@0x80122600
+```
+
+[psxport.py](../recomp/psxport.py) writes what lies between the port and the runtime, from the headers alone. As long as something is missing it says what. `runs` takes the finished program as soon as there is one. For it the headers and the C have to say three things that the game's executable has said until then:
+
+- **Which functions are the BIOS's**, by table and number: `/* 8008d59c A0:2F */ int32_t bios_rand(void);`
+- **Which overlay has been loaded:** `port_overlay_loaded(name)`, called by the function that loads it. Recompiled code is recognised by its instructions, but here there are none.
+- **How the program begins:** the few lines that the compiler puts before `main`, which clear the variables and set the stack. In C they are a function like the others, at the address where the console begins.
+
+The game's data still comes from the player's disc, at run time: the executable is loaded for its tables and texts, and the overlays for theirs. A package can have the finished program in it then ([packaging](packaging.md)), and setup takes seconds.
 
 ## Getting a game started
 
@@ -109,5 +143,6 @@ The two take different time, since C costs none, and then a game does other thin
 2. A script like OpenMKSF's: where the game's own code is, the overlays, the recorded runs as arguments of the headless runner, native functions during which the rest of the game goes on (a switch to another process), and the one that shows a picture.
 3. `port/library.h` with prototypes of the library functions the game calls. The names of parameters and the sizes of what they lead to are what the comparison goes by. And `port/library.c`, which calls [psyq.h](../runtime/psyq.h) for those that need no device.
 4. In `psx_game_init`: `port_cpu = c;`
+5. `gives_memory` in the script and `port_fresh` in the C, for the function that gives out memory.
 
 [The tests](../tests/test_port.py) do all of that with a small game that they assemble themselves.
