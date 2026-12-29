@@ -239,10 +239,10 @@ class Watch:
         return self._runner("seen", ())
 
     def _runner(self, name: str, wrapped: tuple) -> Path:
-        runtime, build = KIT / "runtime", self.programs / name
+        runtime, build, shared = KIT / "runtime", self.programs / name, self.programs / "runner"
         objects = self.objects()
         flags = ["-O2", "-I", runtime, "-I", self.folder / "generated", "-I", HERE]
-        jobs = [(s, build / f"{s.parent.name}_{s.stem}.o", flags) for s in self.program.game.sources()]
+        jobs = [(s, shared / f"{s.parent.name}_{s.stem}.o", flags) for s in self.program.game.sources()]
         jobs += [(s, build / f"{s.stem}.o", [*flags, "-Wall"]) for s in (HERE / f"{name}.c", self.written_table())]
         compile_all(jobs)
         program = build / name

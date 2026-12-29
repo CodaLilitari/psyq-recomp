@@ -70,6 +70,17 @@ uint32_t port_call(ref function, unsigned count, const uint32_t *arguments);
  * variable of the C as well, which an address never does: CALL_AS(move_fits, row->fits, character, &copy) */
 #define CALL_AS(name, ...) port_as_##name(__VA_ARGS__)
 
+/* Room for something that the game has to reach by its address, such as a text that is drawn while its writer sleeps: on the
+ * game's stack, until port_room_end.
+ *
+ *     struct port_room room = port_room_begin();
+ *     char *text = port_room_for(&room, 64);
+ */
+struct port_room { uint32_t stack; };
+struct port_room port_room_begin(void);
+void *port_room_for(struct port_room *room, uint32_t bytes);
+void port_room_end(const struct port_room *room);
+
 /* In a loop that only waits for something that an interrupt or a callback changes: lets time go on until there is one. */
 void port_wait(void);
 

@@ -38,7 +38,8 @@ from pathlib import Path
 from .program import MASK, Program
 
 PROTOTYPE = re.compile(r"^/\* ((?:\w+:)?[0-9a-fA-F]{8})\b[^*]*\*/ (.+?)\b(\w+)\((.*)\);[ \t]*(//.*|/\*.*)?$", re.M)
-LIMIT = re.compile(r"\b(\w+): (-?\w+) to (-?\w+)")
+NUMBER = r"-?(?:0x[0-9a-fA-F]+|\d+)"
+LIMIT = re.compile(rf"\b(\w+): ({NUMBER}) to ({NUMBER})\b")
 DATA_LINE = re.compile(r"^DATA\(((?:\w+:)?[0-9a-fA-F]{8}), (.+)\)[ \t]*(?://.*|/\*.*\*/)?$", re.M)
 GONE_LINE = re.compile(r"^GONE\(((?:\w+:)?[0-9a-fA-F]{8}), \"(.+)\"\)", re.M)
 HOST_LINE = re.compile(r"^HOST\(((?:\w+:)?[0-9a-fA-F]{8}), (\w+)\)", re.M)

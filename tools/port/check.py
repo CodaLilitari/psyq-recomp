@@ -54,6 +54,9 @@ class Report:
 
     def place(self, address: int, arguments: list[int], module: int) -> str:
         """an address by a name of the port's, or by what an argument points to"""
+        named = self.reader.data_at(address, module)
+        if named:
+            return f"{named[0]} ({address:08x})"
         for i, a in enumerate(arguments):
             if a >> 21 == 0x400 and 0 <= address - a < 0x400:
                 return f"a{i}[{address - a:X}] ({address:08x})"

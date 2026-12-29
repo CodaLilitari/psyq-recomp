@@ -63,6 +63,14 @@ void port_give_back(const struct port_frame *frame, unsigned number, void *point
 
 void port_end(const struct port_frame *frame) { port_cpu->r[29] = frame->stack; }
 
+struct port_room port_room_begin(void) { return (struct port_room){port_cpu->r[29]}; }
+void port_room_end(const struct port_room *room) { port_cpu->r[29] = room->stack; }
+void *port_room_for(struct port_room *room, uint32_t bytes) {
+    (void)room;
+    port_cpu->r[29] = (port_cpu->r[29] - bytes) & ~7u;
+    return port_at(port_cpu->r[29]);
+}
+
 uint32_t port_call(ref function, unsigned count, const uint32_t *arguments) {
     struct port_frame frame;
     port_begin(&frame);

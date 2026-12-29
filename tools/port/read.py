@@ -260,12 +260,14 @@ class Reader:
         return self.inside(kind, name, dimensions, offset - max(below))
 
     def data_at(self, address, module):
-        """(name, type) of a place in the game's data, or None"""
+        """(name, type) of a place in the game's data, or None. A word can have a name of its own inside of something that has
+        one, so if the nearest name before the address does not reach as far, another one may."""
         near = [d for d in self.symbols.data.values() if d.key >> 32 in (0, module) and 0 <= address - (d.key & MASK) < 0x4000]
-        if not near:
-            return None
-        d = max(near, key=lambda d: (d.key & MASK, d.key))
-        return self.inside(d.type, d.name, d.dimensions, address - (d.key & MASK))
+        for d in sorted(near, key=lambda d: (d.key & MASK, d.key), reverse=True):
+            found = self.inside(d.type, d.name, d.dimensions, address - (d.key & MASK))
+            if found:
+                return found
+        return None
 
     def points_to(self, e, m):
         """the structure that an expression points to, if the headers say so"""
