@@ -257,7 +257,8 @@ class Watch:
         table = self.written_table()
         flags = ["-O2", "-DSPY_REPLAY", "-I", runtime, "-I", HERE]
         jobs = [(HERE / "check.c", build / "check.o", [*flags, "-Wall"]), (runtime / "gte.c", build / "gte.o", flags),
-                (runtime / "port.c", build / "port.o", [*flags, "-Wall"]), (table, build / f"{table.stem}.o", flags)]
+                (table, build / f"{table.stem}.o", flags),
+                *((s, build / f"{s.stem}.o", [*flags, "-Wall"]) for s in (runtime / "port.c", *sorted(runtime.glob("psyq*.c"))))]
         compile_all(jobs)
         objects += [o for _, o, _ in jobs]
         if port is None:

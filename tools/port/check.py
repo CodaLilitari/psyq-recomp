@@ -231,8 +231,8 @@ def coverage(game, edition, argv) -> int:
           + (f"; {len(gone)} more have nothing left to do" if gone else ""))
     libraries = program.replaced
     if libraries:
-        print(f"{edition.name}: {sum(k in symbols.ported for k in libraries)} of {len(libraries)} library functions that the game "
-              "calls are in C; all others are native")
+        print(f"{edition.name}: {sum(k in symbols.ported or k in symbols.host for k in libraries)} of {len(libraries)} library "
+              "functions that the game calls are in C; all others are native")
     if args.files:
         by = collections.Counter(symbols.defined[symbols.functions[k].name][0].name for k in ported)
         for name, n in sorted(by.items()):

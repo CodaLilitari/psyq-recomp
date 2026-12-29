@@ -35,7 +35,7 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
-from .program import MASK, Program
+from .program import MASK, Program, signed
 
 PROTOTYPE = re.compile(r"^/\* ((?:\w+:)?[0-9a-fA-F]{8})\b[^*]*\*/ (.+?)\b(\w+)\((.*)\);[ \t]*(//.*|/\*.*)?$", re.M)
 NUMBER = r"-?(?:0x[0-9a-fA-F]+|\d+)"
@@ -468,8 +468,8 @@ def shapes(symbols: Symbols, only: set[int] | None = None) -> str:
         limits = [f.limits.get(p.name, (0, 0)) for p in f.parameters] or [(0, 0)]
         rows.append(f"    {{0x{key & MASK:08X}u, {key >> 32}, {len(types)}, {int(f.returns != 'void')}, {number(f.returns)}, "
                     f"{{{', '.join(types) or '0'}}}, "
-                    f"{{{', '.join(sizes) or '0'}}}, {{{', '.join(pads) or '0'}}}, {{{', '.join(str(low) for low, _ in limits)}}}, "
-                    f"{{{', '.join(str(high) for _, high in limits)}}}}},\n")
+                    f"{{{', '.join(sizes) or '0'}}}, {{{', '.join(pads) or '0'}}}, {{{', '.join(str(signed(low)) for low, _ in limits)}}}, "
+                    f"{{{', '.join(str(signed(high)) for _, high in limits)}}}}},\n")
     return HEAD + '#include "spy.h"\n#include "port.h"\n' + "".join(f'#include "{h}"\n' for h in headers) + \
         "\nconst port_shape port_shapes[] = {\n" + "".join(rows) + "    {0}\n};\n" \
         f"const unsigned port_shape_count = {len(rows)}, port_type_count = {len(numbers) + 1};\n"

@@ -39,6 +39,19 @@ A prototype with an address belongs to the game's function there. As soon as a `
 
 **The builds** take the C with `psxrecomp.py --port FOLDER`. What a game's own functions cost in virtual time falls away with them: code in C takes no time, but for a little at each call of something that is not in C, so that a loop that asks a native function again and again gets somewhere. Interrupts come at those calls and in `port_wait`, nowhere else.
 
+## The libraries
+
+Whatever of Sony's libraries reaches a device is native before a port begins ([architecture](architecture.md#2-psy-q-libraries-replaced)). What is left only calculates, or writes packets into memory: sines and roots, matrices, the GTE's settings, the heads of polygons. [psyq.h](../runtime/psyq.h) has these in C, for every port to call. A port's own file gives them the names that its headers have, one line each, and the recompiled code calls them too from then on:
+
+```c
+int32_t rsin(int32_t angle) { return psyq_rsin(angle); }
+```
+
+- **They are the library's to the last bit**, the numbers and what is left in the GTE, for every input that does not stop the library. A game's positions and decisions hang on them. Where the library stops the program, as with a division by 0, the comment in psyq.h says what these do.
+- **They were written from outside.** The recompiled functions were called with chosen arguments until a rule gave the same: every one of the 2³² numbers for sines, cosines and roots, and hundreds of thousands to millions of vectors, matrices and surfaces for the others. The tables that the library has are calculated.
+- **[test_psyq.py](../tests/test_psyq.py)** keeps it that way without a game. Its checksums are the library's own, those of *Special Forces* (SLUS_008.24). Another game may have another version. [psyq_probe.c](../tests/psyq_probe.c) says how to print that one's.
+- **Not all functions are there**, only those that a port has needed so far. The next ones are written the same way ([AGENTS.md](../AGENTS.md#how-a-replacement-is-written)).
+
 ## The tools
 
 `python3 -B tools/GAME_port.py COMMAND`. What they make from the game stays in a work folder outside of the checkout.
@@ -66,7 +79,7 @@ They need Linux with GCC or Clang and GNU ld. WSL is fine.
 - the result, if the prototype has one or a caller of the original reads it,
 - the GTE's control registers, and those of its data registers that somebody reads later.
 
-**Changing.** Then it changes something that the function gets, a word that it reads, an argument, an answer of a native function, and compares again. If the original goes through a new part of its code then, the change is kept to build on. That gets into corners that no recorded run has been in. Values are taken from what the function compares with, addresses only become other addresses of the same type, and a comment behind a prototype (`frames: 0 to 1000`) keeps numbers within what the callers can give. A function that no run calls is given arguments that others were called with, in the memory of that moment.
+**Changing.** Then it changes something that the function gets, a word that it reads, an argument, an answer of a native function, and compares again. If the original goes through a new part of its code then, the change is kept to build on. That gets into corners that no recorded run has been in. Values are taken from what the function compares with, addresses only become other addresses of the same type, and a comment behind a prototype (`frames: 0 to 1000`) keeps numbers within what the callers can give, or an address at the only one there is (`room: 0x801136c8 to 0x801136c8`). A function that no run calls is given arguments that others were called with, in the memory of that moment.
 
 **What does not count.** The stack, and time. Parts of a structure whose name begins with `pad`. What the project's `port/allowed.c` names, with the reason. And what the original itself only has by chance: if the two differ, the original runs once more, with other values in the unused part of the stack and in registers that nobody has set. What differs then as well is left out, and `check` says which words those are. C sets such a word to 0.
 
@@ -92,7 +105,7 @@ The two take different time, since C costs none, and then a game does other thin
 
 1. The game has to run natively up to its library boundary, with recorded runs that show much of it.
 2. A script like OpenMKSF's: where the game's own code is, the overlays, the recorded runs as arguments of the headless runner, native functions during which the rest of the game goes on (a switch to another process), and the one that shows a picture.
-3. `port/library.h` with prototypes of the library functions the game calls. The names of parameters and the sizes of what they lead to are what the comparison goes by.
+3. `port/library.h` with prototypes of the library functions the game calls. The names of parameters and the sizes of what they lead to are what the comparison goes by. And `port/library.c`, which calls [psyq.h](../runtime/psyq.h) for those that need no device.
 4. In `psx_game_init`: `port_cpu = c;`
 
 [The tests](../tests/test_port.py) do all of that with a small game that they assemble themselves.
