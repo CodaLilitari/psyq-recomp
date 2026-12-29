@@ -2,7 +2,7 @@
 
 A clean-room toolkit for native PC ports of **PlayStation** and [**Namco System 12**](docs/system12.md) games. It translates MIPS code into C11 ahead of time and lets each project replace library calls and game systems with portable code. The toolkit supplies native PSY-Q implementations and reference device models for comparison. It is the PlayStation counterpart of [katana-recomp](https://github.com/CodaLilitari/katana-recomp).
 
-**Developer Preview 6 · v0.1.0-preview.6 · 26 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.6) · [Windows launchers for OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.3)
+**Developer Preview 6 · v0.1.0-preview.6 · 26 December 2026** · [Download the toolkit source](https://github.com/CodaLilitari/psyq-recomp/releases/tag/v0.1.0-preview.6) · [OpenMKSF for Windows and Linux](https://github.com/CodaLilitari/OpenMKSF/releases/latest)
 
 Preview 6 adds [optional display callbacks](docs/presentation.md). A port can observe projected 3D points, identify textures and refine the shape or lighting of selected surfaces. The original GPU commands still determine what the game reads back.
 
@@ -25,14 +25,15 @@ From OpenEhrgeiz v0.4.0, **PlayStation** takes the US disc alone. **Enhanced PSX
 
 ### OpenMKSF
 
-[OpenMKSF Preview 3](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.1.0-preview.3) includes a one-time graphical setup for each disc, and a level select. Players can use these Windows x64 ZIPs without installing the toolkit, Python or a compiler separately.
+[OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/releases/latest) has one launcher for both editions of *Mortal Kombat: Special Forces*, on Windows 10 and 11 and on Linux, both x64. Nothing else has to be installed.
 
 | US retail · June 2000 | Prototype · May 11, 1999 |
 | --- | --- |
-| ![Retail one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.3/docs/launcher-us.png) | ![Prototype one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.1.0-preview.3/docs/launcher-p1999.png) |
-| [Download retail](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.3/OpenMKSF-US-win64.zip) · `OpenMKSF-US.exe` | [Download prototype](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.3/OpenMKSF-Prototype-win64.zip) · `OpenMKSF-Prototype.exe` |
+| ![The launcher with the US retail edition chosen](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.2.0/docs/launcher-us.png) | ![The launcher with the May 1999 prototype chosen](https://raw.githubusercontent.com/CodaLilitari/OpenMKSF/v0.2.0/docs/launcher-p1999.png) |
 
-Extract the whole ZIP and double-click the EXE beside `app`. Browse for your own matching BIN or single-track CUE with its BIN, then click **Set up and play**. The launcher verifies and builds locally. Open the same EXE to play next time. Both editions keep their own disc copy and save. [Illustrated setup and controls](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/windows-launcher.md) · [ZIP checksums](https://github.com/CodaLilitari/OpenMKSF/releases/download/v0.1.0-preview.3/SHA256SUMS.txt)
+[Windows ZIP](https://github.com/CodaLilitari/OpenMKSF/releases/latest/download/OpenMKSF-win64.zip) · [Linux tar.gz](https://github.com/CodaLilitari/OpenMKSF/releases/latest/download/OpenMKSF-linux-x64.tar.gz) · [Guide](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/launcher.md)
+
+Extract the whole package, open **OpenMKSF** and drop your own disc image on it, a BIN or a CUE with its BIN. The launcher sees which edition it is. **Set up and play** builds the game, once. [Settings](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/launcher.md#settings) has the resolution, a 16:9 picture, the controls and, for retail, bodies and blood that stay. Every level can be started from a list.
 
 ## Toolkit overview
 
@@ -46,7 +47,7 @@ The PlayStation editions of OpenEhrgeiz, OpenTerasKasi and OpenMKSF run through 
 
 ## Screenshots
 
-These 17 December [renderer examples](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/screenshots/README.md) include optional widescreen and local texture packs. The Windows launcher starts at 4:3.
+These 17 December [renderer examples](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/screenshots/README.md) include optional widescreen and local texture packs. The launcher starts at 4:3.
 
 [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF) (both US retail and the May 11, 1999 prototype) running on `psyq-recomp`'s SDL3 GPU renderer (`direct3d12`, `4x` internal HD scale), captured with six of the eight device models switched off (since 21 December it is all eight):
 
@@ -178,7 +179,7 @@ Netplay peers must use the same widescreen projection. The handshake checks it b
 
 For those two games, the [MCP adapter](tools/psxmcp.py) uses `--agent` after setup. The [protocol and tests](docs/agent.md) describe how to start a separate player, advance either controller and inspect a rendered frame from a local stdio client.
 
-OpenMKSF's next release uses them too, with [one launcher of its own](docs/packaging.md#one-launcher-of-the-ports-own) for both systems and a [single-player MCP adapter](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/agent.md). That one uses the [`--agent-stdio` interface](docs/agent.md#single-player-json-protocol). Update checks are opt-in, and each download needs the player's approval.
+OpenMKSF uses them too since v0.2.0, with [one launcher of its own](docs/packaging.md#one-launcher-of-the-ports-own) for both systems and a [single-player MCP adapter](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/agent.md). That one uses the [`--agent-stdio` interface](docs/agent.md#single-player-json-protocol). Update checks are opt-in, and each download needs the player's approval.
 
 ## No game data, no SDK code
 

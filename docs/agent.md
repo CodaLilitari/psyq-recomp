@@ -4,7 +4,7 @@ The [SDL player](../runtime/play.c) has two protocols for deterministic offline 
 
 | Project | Native mode | MCP setup |
 | --- | --- | --- |
-| OpenMKSF retail or prototype | `--agent-stdio`, one controller | [OpenMKSF setup and recorded routes](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/agent.md) |
+| OpenMKSF retail or prototype | `--agent-stdio`, one controller | [OpenMKSF setup and recorded routes](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/agent.md) |
 | OpenEhrgeiz and OpenTerasKasi | `--agent`, two controllers | [Shared adapter](#use-from-an-mcp-client) |
 
 ## Use from an MCP client

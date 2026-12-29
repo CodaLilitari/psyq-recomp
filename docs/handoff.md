@@ -22,7 +22,7 @@ On the main branch, after Preview 6. [OpenTerasKasi v0.4.0](https://github.com/C
 
 ### OpenMKSF's launcher
 
-Made for OpenMKSF's launcher, which plays two editions of the game on Windows and Linux. The other ports' packages stay as they were.
+Made for OpenMKSF's launcher, which plays two editions of the game on Windows and Linux. [OpenMKSF v0.2.0](https://github.com/CodaLilitari/OpenMKSF/releases/tag/v0.2.0) is the first release with it, tried with both discs on a Windows PC and on Linux ([its handoff](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/handoff.md#the-check-of-v020)). The other ports' packages stay as they were.
 
 - **[A launcher of the port's own](packaging.md#one-launcher-of-the-ports-own).** If a port has `launcher/launcher.c`, both packagers build it. The drawing, the widgets and the window came out of [launcher.c](../tools/linux/launcher.c) into [ui.h](../tools/linux/ui.h) for that. OpenEhrgeiz's eleven launcher pages are the same to the byte before and after.
 - **Clicks in the Linux launchers.** Under a window manager that looks at clicks first, such as Openbox, SDL reported each one twice, and a button could undo itself. `ui.h` counts them once now, which helps the other ports' launchers from their next release on. A first click on a window in the background counts too.
@@ -147,7 +147,7 @@ Until now a release was a Windows ZIP, and Linux players had to build from sourc
 
 ## Earlier handoff (19 December 2026)
 
-Preview 3 went with OpenMKSF Preview 2. Both editions include [one-time GUI setup](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/windows-launcher.md) and a single-player [JSON protocol](agent.md#single-player-json-protocol). Keep the two-controller `--agent` protocol for the existing shared adapter. Test both protocols after changing the frame hook or input timing.
+Preview 3 went with OpenMKSF Preview 2. Both editions include [one-time GUI setup](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/windows-launcher.md) and a single-player [JSON protocol](agent.md#single-player-json-protocol). Keep the two-controller `--agent` protocol for the existing shared adapter. Test both protocols after changing the frame hook or input timing.
 
 Preview 2 shipped in both v0.3.0 game launchers. It added [offline player control](agent.md), [Windows packaging](../tools/psxpackage.py) and an [opt-in update helper](../tools/psxupdate.py). The two client projects own the GUI, disc verification and player build. When changing the app digest, test both extraction and packaging on Windows. The manifest sorts hashes by POSIX relative path. The [updater tests](../tests/test_psxupdate.py) use local fixtures without a network connection.
 
