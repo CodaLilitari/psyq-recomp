@@ -24,6 +24,7 @@ from .program import MASK, Program
 GAME, CALLBACK = 0, 1
 WHERE = {GAME: "the game", CALLBACK: "a callback or an interrupt"}
 WORDS = 4                                                                   # of a note without `where`
+MOTORS = 0xFFFF0000                                                         # what a note is of that is no call (follow.c)
 
 
 def notes(path: Path) -> dict[int, array.array]:
@@ -138,6 +139,8 @@ def main(game, command, argv):
     stamp = hashlib.sha256(original.read_bytes()).hexdigest()[:10]
 
     def show(address: int) -> str:
+        if address == MOTORS:
+            return "a change of the controllers' motors"
         if address < 0x1000000:
             return f"BIOS function {address >> 8:X}:{address & 0xFF:02X}"
         key = next((k for k in watch.natives if k & MASK == address), address)

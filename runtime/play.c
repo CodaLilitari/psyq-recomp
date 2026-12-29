@@ -115,6 +115,7 @@ static int kb_wasd;
 static psx_net_pad live_pads[2];
 static uint16_t pending_keys[2];
 static int stick_dpad, first_pad_slot, local_p2;
+static uint8_t live_motors[2][2];                       /* of each port, as psx_libpad_motors has them */
 static SDL_AtomicInt guest_done;
 static SDL_AtomicInt want_quit;
 static SDL_AudioStream *audio;
@@ -270,6 +271,12 @@ static void on_frame(uint64_t frame) {
             psx_pad_sticks[1] = (uint8_t)ry;
         }
     }
+    uint8_t motors[2][2];
+    psx_libpad_motors(net_session ? (int)psx_net_port(net_session) : 0, motors[0]);
+    psx_libpad_motors(1, motors[1]);
+    SDL_LockMutex(lock);
+    memcpy(live_motors, motors, sizeof motors);
+    SDL_UnlockMutex(lock);
     if (gpu_hw) {
         psx_gpu_hw_submit_frame(gpu_hw);
     } else {
@@ -530,6 +537,25 @@ static void poll_pad(void) {
     if (local_p2) pending_keys[1] |= keyboard_buttons(taps, 1);
     SDL_UnlockMutex(lock);
     memset(taps, 0, sizeof taps);
+}
+
+/* A gamepad vibrates for a time. That is a little longer than until it is told again, so it stops when the game does. */
+static void turn_motors(void) {
+    static uint8_t turning[2][2];
+    static uint64_t told[2];
+    uint8_t wanted[2][2];
+    uint64_t now = SDL_GetTicksNS();
+    SDL_LockMutex(lock);
+    memcpy(wanted, live_motors, sizeof wanted);
+    SDL_UnlockMutex(lock);
+    for (int port = first_pad_slot; port < (local_p2 ? 2 : 1); port++) {
+        int large = wanted[port][1], small = wanted[port][0];
+        if (!gamepads[port]) continue;
+        if (!memcmp(wanted[port], turning[port], 2) && (!(large || small) || now - told[port] < 100000000u)) continue;
+        SDL_RumbleGamepad(gamepads[port], (Uint16)(large * 257), small ? 65535 : 0, 250);
+        memcpy(turning[port], wanted[port], 2);
+        told[port] = now;
+    }
 }
 
 static void update_gpu_title(SDL_Window *window) {
@@ -1000,7 +1026,10 @@ int main(int argc, char **argv) {
             else if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED ||
                      event.type == SDL_EVENT_GAMEPAD_REMAPPED) refresh_gamepads();
         }
-        if (!scripted || (local_p2 && !scripted2)) poll_pad();
+        if (!scripted || (local_p2 && !scripted2)) {
+            poll_pad();
+            turn_motors();
+        }
 
         int active = 0;
         if (gpu_hw) {

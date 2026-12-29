@@ -271,6 +271,7 @@ void psx_libpad_vblank(void);
 /* For a game that knows the analog pad and leaves it to the player to switch it on: a host's gamepad has no ANALOG
  * button to do that with. To be called by psx_game_init. A game that sets the mode itself still does. */
 void psx_libpad_begin_analog(int analog);
+void psx_libpad_motors(int slot, uint8_t motors[2]);   /* what the game wants now: the small one, on or off, and the large one */
 void psx_libpad_report(FILE *out);
 
 /* ---- memory cards (card.c; the BIOS file layer in bios.c works through here) -------------------- */

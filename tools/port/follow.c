@@ -1,5 +1,5 @@
-/* Writes down all that a game does to the outside in a run: every call of a native function with what it is given, and the
- * GPU's memory whenever a new picture is shown. Two builds of a game that write the same do the same (docs/port.md, "Whole
+/* Writes down all that a game does to the outside in a run: every call of a native function with what it is given, the GPU's
+ * memory whenever a new picture is shown, and how the controllers' motors turn. Two builds of a game that write the same do the same (docs/port.md, "Whole
  * runs"). Built with the headless runner. Only native functions take time here, always the same for a call, so interrupts
  * come at the same moments whatever the code between them is made of.
  *
@@ -181,11 +181,24 @@ void spy_enter(psx_cpu *c, psx_func original, unsigned which) {
     make_fresh(c, s, asked);
 }
 
+/* Those the library reads by itself with every vblank. */
+static void motors_turn(void) {
+    static const uint32_t MOTORS = 0xFFFF0000u;             /* runs.py knows it too */
+    static uint8_t before[4];
+    uint8_t now[4];
+    psx_libpad_motors(0, now);
+    psx_libpad_motors(1, now + 2);
+    if (!memcmp(now, before, sizeof now)) return;
+    memcpy(before, now, sizeof now);
+    put(1, MOTORS, hash_bytes(0, now, sizeof now, 0));
+}
+
 void __real_psx_events(psx_cpu *c, uint32_t pc);
 void __wrap_psx_events(psx_cpu *c, uint32_t pc);
 void __wrap_psx_events(psx_cpu *c, uint32_t pc) {
     in_callback++;
     __real_psx_events(c, pc);
+    motors_turn();
     in_callback--;
 }
 

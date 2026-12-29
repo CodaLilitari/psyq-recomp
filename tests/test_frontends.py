@@ -211,6 +211,12 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
         self.assertEqual(self.pad_packets("--input", "pad.txt", frames=8, env={"TEST_ANALOG": "1"}),
                          ["73:0002:808000ff disconnected"])
 
+    def test_a_gamepad_vibrates_as_the_game_has_its_motors_turn(self):
+        result, _ = self.launch(self.play, "--frames", "40", pads=1, env={"TEST_MOTORS": "1"})
+        self.assertEqual(result.returncode, 6, result.stderr)
+        self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("motors")],
+                         ["motors 8080 ffff", "motors 0000 0000"])
+
     def test_scripts_refuse_what_is_no_button_and_no_stick(self):
         for part in ("left-stick=128,0", "right-stick=0,-129", "left-stick=1", "left-stick=1,2,3", "stick=1,2", "unplug", "crosss"):
             (self.work / "bad.txt").write_text(f"0 up+{part} 5\n")

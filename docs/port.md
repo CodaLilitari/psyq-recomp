@@ -108,7 +108,7 @@ If every captured call comes out the same, `check` says that the function is `DI
 
 ## Whole runs
 
-`runs` plays a recorded run twice, with the C and without it, and notes every call of a native function with what it is given, how often it is repeated, and how many random numbers were drawn; and all of video memory whenever a new picture is shown ([follow.c](../tools/port/follow.c)). Both have to be the same to the last one. That shows what single calls cannot: that things come in the right order, that nothing is left out between them, and that what looked like chance was not.
+`runs` plays a recorded run twice, with the C and without it, and notes every call of a native function with what it is given, how often it is repeated, and how many random numbers were drawn; how the controllers' motors turn, and all of video memory whenever a new picture is shown ([follow.c](../tools/port/follow.c)). Both have to be the same to the last one. That shows what single calls cannot: that things come in the right order, that nothing is left out between them, and that what looked like chance was not.
 
 The two would take different time, since C costs none, and then a game does other things. So in these builds only native functions take time, always the same for a call. Interrupts come at the same moments then, whatever the code in between is made of.
 

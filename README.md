@@ -157,7 +157,7 @@ The keyboard map uses physical key positions on a US keyboard. With `--kb-layout
 
 Use `--stick-dpad` to translate left-stick motion into digital directions as well as analog readings. Without that flag, use the physical D-pad for digital movement. A keyboard direction or D-pad press takes precedence over the stick on the same axis.
 
-Some games read the sticks only once the player has pressed the controller's ANALOG button, which no gamepad of today has. For such a game a port calls `psx_libpad_begin_analog(1)` in its `psx_game_init`.
+Some games read the sticks only once the player has pressed the controller's ANALOG button, which no gamepad of today has. For such a game a port calls `psx_libpad_begin_analog(1)` in its `psx_game_init`. A gamepad vibrates as the game has its motors turn, if the port uses the native `libpad`.
 
 `--input` and `--input2` replace live input independently on each offline port. An online peer uses the primary controls or `--input`, including when joining as player two. The runner rejects conflicting sources for the remote player. [Frontend tests](tests/test_frontends.py) exercise the guest's BIOS and native library packets using SDL keyboard events and virtual gamepads.
 

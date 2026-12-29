@@ -152,6 +152,16 @@ void psx_libpad_set_act(psx_cpu *c, uint32_t pc) {
     c->r[2] = 0u;
 }
 
+/* The library sends the game's bytes to the pad with every vblank, each to the motor that the table of
+ * PadSetActAlign says: 0 for the small one, which only knows on and off, and 1 for the large one. */
+void psx_libpad_motors(int slot, uint8_t motors[2]) {
+    const pad_port *p = &ports[slot];
+    motors[0] = motors[1] = 0;
+    if (!pad_started || !p->connected || !p->act_buf) return;
+    for (uint32_t i = 0; i < p->act_len && i < sizeof p->act_align; i++)
+        if (p->act_align[i] < 2) psx_guest_read(p->act_buf + i, &motors[p->act_align[i]], 1);
+}
+
 /* PadSetActAlign(int port, const uint8_t *align) -> 1 if accepted, else 0. */
 void psx_libpad_set_act_align(psx_cpu *c, uint32_t pc) {
     (void)pc;
