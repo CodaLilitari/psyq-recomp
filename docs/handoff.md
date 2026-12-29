@@ -8,6 +8,8 @@
 
 [Native wrappers](architecture.md#native-wrappers) let ports compare a C implementation with the translated function and then choose the native path. The same section covers guarded startup, board compatibility and the audio fix for players using different local sound packs. [Multi-edition packages](packaging.md#additional-editions) build setup utilities on the build host. Run the [test suite](../tests) and exercise both packaged launchers before shipping. These changes are included in Preview 5.
 
+**Coming from Preview 4**, a port adds `audio_pack.c` to its list of runtime sources, or it does not link: the sound mixer and both runners call it. OpenMKSF needed nothing else. Its 40 recorded runs, 21 retail and 19 of the prototype, gave the same pictures, sound and cycle counts on Preview 6 as before (28 December).
+
 ## 22 December 2026
 
 **The cancelled *Urban Assault* prototypes run** on the baseline: eleven of thirteen builds get into the game, and the others stop for reasons of their own. They needed four things here, all with tests: switch tables an overlay keeps in the main program, a function that follows a call which never returns, calls into what a smaller overlay left of a larger one, and a BIOS `WaitEvent` that waits ([architecture](architecture.md#4-what-exists)). The builds, their addresses and the findings are in [OpenUrbanAssaultPSX](https://github.com/CodaLilitari/OpenUrbanAssaultPSX). Its [build script](https://github.com/CodaLilitari/OpenUrbanAssaultPSX/blob/main/tools/build.py) takes a disc image, tells which build it is and does the rest. Only one of the thirteen needs a config.
