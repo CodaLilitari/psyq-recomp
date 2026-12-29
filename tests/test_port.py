@@ -263,6 +263,10 @@ class Port(unittest.TestCase):
             self.assertIn(shows, said)
         source.write_text(SOURCE.replace("CHECK_WITH(", "//"))
         self.assertRegex(self.run_tool("check", "beyond", code=1), r"NOT COMPARED.*\n    no call that was made up made sense")
+        for kind, says in (("CHECK_WITH", "nobody .*DIFFERENT"), ("CHECK_ONLY_WITH", "nobody .*the same")):
+            source.write_text(SOURCE.replace("void nobody(int32_t x) {", f'{kind}(nobody, "g_count[2]=77")\n'
+                                             "void nobody(int32_t x) { if (g_count[2] == 77)"))
+            self.assertRegex(self.run_tool("check", "nobody", code=kind == "CHECK_WITH"), says)
         source.write_text(SOURCE)
 
     def test_whole_runs_and_what_they_reach(self):

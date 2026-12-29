@@ -43,7 +43,7 @@ LIMIT = re.compile(rf"\b(\w+): ({NUMBER}) to ({NUMBER})\b")
 DATA_LINE = re.compile(r"^DATA\(((?:\w+:)?[0-9a-fA-F]{8}), (.+)\)[ \t]*(?://.*|/\*.*\*/)?$", re.M)
 GONE_LINE = re.compile(r"^GONE\(((?:\w+:)?[0-9a-fA-F]{8}), \"(.+)\"\)", re.M)
 HOST_LINE = re.compile(r"^HOST\(((?:\w+:)?[0-9a-fA-F]{8}), (\w+)\)", re.M)
-STATE_LINE = re.compile(r"^CHECK_WITH\((\w+),((?:\s*\"[^\"\n]+\",?)+)\s*\)", re.M)
+STATE_LINE = re.compile(r"^CHECK_(ONLY_)?WITH\((\w+),((?:\s*\"[^\"\n]+\",?)+)\s*\)", re.M)
 STRUCTURE = re.compile(r"^struct (\w+) \{(?:([^\n]*)\};|(.*?)^\};)", re.M | re.S)
 FIELD_LINE = re.compile(r"^\s*FIELD\((0x[0-9a-fA-F]+), (.+)\)[ \t]*(?://.*|/\*.*)?$", re.M)
 SIZE_LINE = re.compile(r"^\s*SIZE\((\w+)\)", re.M)
@@ -242,11 +242,14 @@ class Symbols:
         self.called_as = {self.by_name[name] for path in self.sources()
                           for name in CALLED_AS.findall(without_comments(path.read_text(encoding="utf-8"))) if name in self.by_name}
         self.states: dict[str, list[tuple[str, ...]]] = {}                  # function: what else the check shall set
+        self.only_in_states: set[str] = set()                               # and those that are not checked without
         for path in self.sources():
-            for m in STATE_LINE.finditer(path.read_text(encoding="utf-8")):
-                if m[1] not in self.by_name:
-                    raise HeaderError(f"{path.name}: CHECK_WITH({m[1]}, ...): no prototype has that name")
-                self.states.setdefault(m[1], []).append(tuple(re.findall(r"\"([^\"]+)\"", m[2])))
+            for only, name, what in STATE_LINE.findall(path.read_text(encoding="utf-8")):
+                if name not in self.by_name:
+                    raise HeaderError(f"{path.name}: CHECK_{only}WITH({name}, ...): no prototype has that name")
+                self.states.setdefault(name, []).append(tuple(re.findall(r"\"([^\"]+)\"", what)))
+                if only:
+                    self.only_in_states.add(name)
         for key in self.gone:
             if key in self.functions:
                 raise HeaderError(f"{self.functions[key].header}: {self.functions[key].name} is gone and has a prototype")

@@ -274,14 +274,15 @@ def check(game, edition, argv) -> int:
     if not keys:
         print("nothing to compare: no such function of the game's own is in C")
         return 1
-    parts = [keys[i::args.jobs * 4] for i in range(args.jobs * 4)]
-    report, outcomes = Report(watch, symbols, reader), {}
+    report, outcomes = Report(watch, symbols, reader), {k: Outcome() for k in keys}
     wishes = [Wishes(symbols, keys).read(text) for text in args.wishes]
+    plain = [k for k in keys if wishes or symbols.functions[k].name not in symbols.only_in_states]
+    parts = [plain[i::args.jobs * 4] for i in range(args.jobs * 4)]
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for text in pool.map(lambda part: run(checker, calls, [watch.number[k] for k in part], args.trials, args.seed, wishes) if part else "",
                              parts):
             outcomes |= report.outcomes(text, args.verbose)
-        if not wishes:                              # what the port's CHECK_WITH lines ask for besides
+        if not wishes:                              # what the port's CHECK_WITH and CHECK_ONLY_WITH lines ask for
             states = [(k, state) for k in keys for state in symbols.states.get(symbols.functions[k].name, ())]
             texts = pool.map(lambda one: run(checker, calls, [watch.number[one[0]]], args.trials, args.seed,
                                              [Wishes(symbols, [one[0]]).read(text) for text in one[1]]), states)
