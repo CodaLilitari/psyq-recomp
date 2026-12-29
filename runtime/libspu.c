@@ -1,6 +1,6 @@
 /* psyq-recomp runtime: clean-room direct libspu replacement (Phase 4).
  *
- * Replaces the PSY-Q libspu boundary (SpuInit, SpuSetTransferMode, SpuSetTransferStartAddr,
+ * Replaces the PSY-Q libspu boundary (_SpuInit, SpuSetTransferMode, SpuSetTransferStartAddr,
  * SpuWrite, SpuRead, SpuIsTransferCompleted, SpuSetTransferCallback, SpuSetReverb,
  * SpuSetReverbModeParam, SpuSetReverbDepth, SpuClearReverbWorkArea, SpuSetReverbVoice,
  * SpuSetNoiseVoice, SpuSetPitchModVoice, SpuSetKey, SpuSetKeyOnWithAttr,
@@ -173,6 +173,7 @@ static uint32_t align8_up(uint32_t addr) {
     return (addr + 7u) & ~7u;
 }
 
+/* _SpuInit, which SpuInit calls with 0 */
 void psx_libspu_init(psx_cpu *c, uint32_t pc, uint32_t reset_cb_addr) {
     uint32_t mode = c->r[4];   /* 0 = cold init, nonzero = hot init */
     if (reset_cb_addr) {

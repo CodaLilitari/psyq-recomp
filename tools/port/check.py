@@ -292,14 +292,15 @@ def check(game, edition, argv) -> int:
     if not keys:
         print("nothing to compare: no such function of the game's own is in C")
         return 1
-    parts = [keys[i::args.jobs * 4] for i in range(args.jobs * 4)]
-    report, outcomes = Report(watch, symbols, reader), {}
+    report, outcomes = Report(watch, symbols, reader), {k: Outcome() for k in keys}
     wishes = [Wishes(symbols, keys).read(text) for text in args.wishes]
+    plain = [k for k in keys if wishes or symbols.functions[k].name not in symbols.only_in_states]
+    parts = [plain[i::args.jobs * 4] for i in range(args.jobs * 4)]
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for text in pool.map(lambda part: run(checker, calls, [watch.number[k] for k in part], args.trials, args.seed, wishes) if part else "",
                              parts):
             outcomes |= report.outcomes(text, args.verbose)
-        if not wishes and not args.run:             # what the port's CHECK_WITH lines ask for besides
+        if not wishes and not args.run:             # what the port's CHECK_WITH and CHECK_ONLY_WITH lines ask for
             states = [(k, state) for k in keys for state in symbols.states.get(symbols.functions[k].name, ())]
             texts = pool.map(lambda one: run(checker, calls, [watch.number[one[0]]], args.trials, args.seed,
                                              [Wishes(symbols, [one[0]]).read(text) for text in one[1]]), states)
@@ -371,10 +372,11 @@ def coverage(game, edition, argv) -> int:
     print(f"{edition.name}: {len(ported)} of {len(own)} functions of the game's own are in C "
           f"({len(ported) / len(own):.1%}), {done / size:.1%} of its {size} instructions"
           + (f"; {len(gone)} more have nothing left to do" if gone else ""))
-    libraries = program.replaced
+    calls = {to for k in program.own if k not in symbols.gone for to in program.calls(k)}
+    libraries = [k for k in program.replaced if k in calls]
     if libraries:
-        print(f"{edition.name}: {sum(k in symbols.ported for k in libraries)} of {len(libraries)} library functions that the game "
-              "calls are in C; all others are native")
+        print(f"{edition.name}: {sum(k in symbols.ported or k in symbols.host for k in libraries)} of {len(libraries)} library "
+              "functions that the game calls are in C; all others are native")
     if args.files:
         by = collections.Counter(symbols.defined[symbols.functions[k].name][0].name for k in ported)
         for name, n in sorted(by.items()):

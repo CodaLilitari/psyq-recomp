@@ -797,7 +797,7 @@ void psx_call(psx_cpu *c, uint32_t target, uint32_t pc) {
     uint32_t physical = target & 0x1FFFFFFFu;
     (void)pc;
     if (physical == 0xA0 && kernel_memory(c, c->r[9])) return;
-    if (physical == 0xA0 || physical == 0xB0 || physical == 0xC0) {
+    if (physical == 0xA0 || physical == 0xB0 || physical == 0xC0) {         /* the BIOS's functions have no other way in */
         boundary(c, SPY_KERNEL, physical << 8 | (c->r[9] & 0xFF), 0, (1u << kernel_arguments(physical, c->r[9])) - 1u);
         return;
     }
@@ -1067,6 +1067,11 @@ static uint32_t another_of(unsigned type, uint32_t but) {
     return 0;
 }
 
+/* Does the header say what this argument can be? */
+static int is_limited(const port_shape *s, unsigned argument) {
+    return s && argument < s->count && (s->least[argument] || s->most[argument]);
+}
+
 static int change_something(plan *p, const spy_shape *s, const port_shape *types) {
     if (!spot_count) return 0;
     uint32_t n = random_below(20), at = n < 10 ? random_below(spot_count) : n < 16 && spot_count > 48 ? spot_count - 1 - random_below(48)
@@ -1081,7 +1086,7 @@ static int change_something(plan *p, const spy_shape *s, const port_shape *types
     if (same < p->count) c.value = p->at[same].value;
     unsigned argument = c.word >= ARGUMENT + 4 && c.word < ARGUMENT + 8 ? c.word - ARGUMENT - 4 : 99;
     unsigned type = types && argument < types->count ? types->types[argument] : 0;
-    int limited = types && argument < types->count && types->most[argument] != types->least[argument];
+    int limited = is_limited(types, argument);
     if (c.size == 4 && !limited && (type || c.address || is_pointer(c.value))) {    /* none, or another one it knows */
         uint32_t other = 0;
         if (type || c.leads) other = another_of(type ? type : c.leads, c.value);
@@ -1241,7 +1246,7 @@ static sample borrow(unsigned which) {
         } else {
             value = other_value(&spy_shapes[which], random_below(16), 32);
         }
-        if (s && i < s->count && s->most[i] != s->least[i] && ((int32_t)value < s->least[i] || (int32_t)value > s->most[i]))
+        if (is_limited(s, i) && ((int32_t)value < s->least[i] || (int32_t)value > s->most[i]))
             value = (uint32_t)s->least[i] + random_below((uint32_t)(s->most[i] - s->least[i]) + 1u);
         if (i < 4) r[4 + i] = value;
         else { *p++ = word_at(r[29] + 4 * i) | 4u << 26; *p++ = value; ++*count; }

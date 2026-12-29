@@ -23,7 +23,8 @@ from cc import CC  # noqa: E402
 BASE = 0x80010000
 RUNTIME = ["cpu.c", "memory.c", "bios.c", "gte.c", "time.c", "irq.c", "timers.c", "gpu.c", "dma.c", "cdrom.c", "spu.c",
            "audio_pack.c", "sio0.c", "mdec.c", "fiber.c", "card.c", "net.c", "libetc.c", "libapi.c", "libcd_direct.c",
-           "libgpu_direct.c", "libpad.c", "libmcrd.c", "libpress.c", "libspu.c", "port.c", "headless.c"]
+           "libgpu_direct.c", "libpad.c", "libmcrd.c", "libpress.c", "libspu.c", "psyq_api.c", "psyq_gpu.c", "psyq_gte.c",
+           "psyq_press.c", "psyq_spu.c", "port.c", "headless.c"]
 
 
 def program() -> Asm:
@@ -283,6 +284,10 @@ class Port(unittest.TestCase):
             self.assertIn(shows, said)
         source.write_text(SOURCE.replace("CHECK_WITH(", "//"))
         self.assertRegex(self.run_tool("check", "beyond", code=1), r"NOT COMPARED.*\n    no call that was made up made sense")
+        for kind, says in (("CHECK_WITH", "nobody .*DIFFERENT"), ("CHECK_ONLY_WITH", "nobody .*the same")):
+            source.write_text(SOURCE.replace("void nobody(int32_t x) {", f'{kind}(nobody, "g_count[2]=77")\n'
+                                             "void nobody(int32_t x) { if (g_count[2] == 77)"))
+            self.assertRegex(self.run_tool("check", "nobody", code=kind == "CHECK_WITH"), says)
         source.write_text(SOURCE)
 
     def test_whole_runs_and_what_they_reach(self):

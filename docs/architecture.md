@@ -32,9 +32,9 @@ Calls from game code to a library function land in a native replacement once tha
 | Library family | Native replacement | Feature hooks it enables |
 | --- | --- | --- |
 | libgpu (ordering tables, primitives, drawing and display environments, VRAM transfers) | a renderer on a modern GPU API that walks the game's ordering tables in guest memory | resolution, widescreen, texture dump and replacement, filtering |
-| libgte functions (`RotTransPers` and friends) | native, sharing the GTE implementation | vertex precision |
+| libgte functions (`RotTransPers` and friends) | native, sharing the GTE implementation: in C for ports ([psyq.h](../runtime/psyq.h)), otherwise recompiled | vertex precision |
 | libcd (`CdInit`, `CdControl`, `CdRead`, `CdSearchFile` and their callbacks) | reads from the user's disc image | load times, instant reads |
-| libpress and CD streaming (MDEC, STR movies) | native MDEC decoding with the XA soundtrack | movies at higher quality |
+| libpress and CD streaming (MDEC, STR movies) | native MDEC decoding with the XA soundtrack. What unpacks a frame for it is in C for ports ([psyq.h](../runtime/psyq.h)), otherwise recompiled | movies at higher quality |
 | libspu, libsnd (voices, transfers to sound RAM, reverb, SEQ and VAB) | a native mixer with ADPCM decoding | resampling, reverb quality |
 | libpad and the BIOS pad routines | host input through SDL | keyboard and mouse, rebinding, analog sticks |
 | libcard, libmcrd and BIOS file I/O on `bu00:` and `bu10:` | memory cards as files | saves on disk |
