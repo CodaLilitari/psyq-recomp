@@ -69,6 +69,11 @@ static uint32_t chance = 88172645u;
 static uint32_t random_word(void) { chance ^= chance << 13; chance ^= chance >> 17; chance ^= chance << 5; return chance; }
 static uint32_t random_below(uint32_t n) { return n ? random_word() % n : 0; }
 
+/* A leftover for the original. Every other time all are 0: what asks whether one is small seldom gets that from chance. */
+enum { LITTER_TIMES = 8 };
+static unsigned litter_time;                        /* how often the original has got others for the trial at hand */
+static uint32_t litter_word(void) { return litter_time & 1 ? 0 : random_word(); }
+
 /* ---- memory ------------------------------------------------------------------------------------------------------------ */
 static uint8_t mirror[4 * SPY_WORDS];               /* the memory as it should be but for what ours has just changed */
 static uint8_t image_now[4 * SPY_WORDS];            /* the image the calls start from */
@@ -589,7 +594,7 @@ static void litter_registers(psx_cpu *c, unsigned takes) {
     for (int i = 1; i <= 30; i++) {
         if (i >= 26 && i <= 29) continue;
         int is_argument = i >= 4 && i < 8 && takes >> (i - 4) & 1, stays = i == 2 || i == 3 || (i >= 16 && i < 24) || i == 30;
-        if (takes ? !is_argument : !stays) c->r[i] = random_word();
+        if (takes ? !is_argument : !stays) c->r[i] = litter_word();
     }
 }
 
@@ -677,7 +682,7 @@ static psx_func *port_of;                           /* by number in spy_function
 void spy_enter(psx_cpu *c, psx_func original, unsigned which) {
     see_stack(c);
     if (littered)                                   /* what a function finds there may be from one before it in the same call */
-        for (uint32_t w = stack_low, top = word_at(c->r[29]); w < top; w++) put(w, random_word(), 1);
+        for (uint32_t w = stack_low, top = word_at(c->r[29]); w < top; w++) put(w, litter_word(), 1);
     if (who == OURS && !littered && port_of[which]) port_of[which](c);
     else original(c);
     if (who == THEIRS && bound_count && port_never_returns(spy_functions[which].address)) {
@@ -849,7 +854,7 @@ static int run_theirs(psx_func original, unsigned which) {
 
 /* An address in the part of the stack that the call is going to use for itself, which nobody could have given it */
 static int not_there_yet(uint32_t address) {
-    uint32_t w = word_at(address), top = word_at(registers[29]);
+    uint32_t w = word_at(address), top = word_at(registers[29]) + 4;            /* it may keep its first four arguments there */
     return (is_pointer(address) || (address & 0x1FFFFC00u) == 0x1F800000u) && w < top && w + DEEP > top &&
            (top >= SPY_RAM_WORDS) == (w >= SPY_RAM_WORDS);
 }
@@ -869,7 +874,7 @@ static int run_ours(unsigned which, psx_func original) {
     littered = original != NULL;
     if (littered) {
         litter_registers(&cpu, takes_of(which) | TAKES_NOTHING);
-        for (uint32_t w = stack_low; w < word_at(registers[29]); w++) put(w, random_word(), 1);
+        for (uint32_t w = stack_low; w < word_at(registers[29]); w++) put(w, litter_word(), 1);
     }
     psx_next_event = 40000000;
     bound_next = 0;
@@ -1179,14 +1184,14 @@ static unsigned leftover_count;
 static int is_memory(const difference *d) { return !strcmp(d->what, "memory") || !strcmp(d->what, "untouched"); }
 
 /* Of what was found, only that stays which the original does not make of leftovers. What it makes of them may be the same by
- * chance, if it only asks whether they are larger than something: so it gets a few others. */
+ * chance, if it only asks whether they are larger than something: so it gets others several times. */
 static void without_leftovers(psx_func original, unsigned which, const sample *from) {
     static difference ours[MOST_FOUND];
     static char ours_stopped[sizeof why];
     unsigned count = found_count;
     memcpy(ours, found, count * sizeof *ours);
     memcpy(ours_stopped, why, sizeof why);
-    for (int tries = 0; tries < 4 && count; tries++) {
+    for (litter_time = 0; litter_time < LITTER_TIMES && count; litter_time++) {
         prepare(&stretches[0], 0, 1);
         if (run_ours(which, original)) load_sample(from);
         unsigned k = 0;
