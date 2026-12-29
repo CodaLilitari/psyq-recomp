@@ -34,6 +34,27 @@ Review the paths before configuring your client. Generate a new entry if you mov
 
 A step accepts 1 to 128 holds totaling up to 7,200 frames. The adapter allows 120 seconds for player responses per call. A transition into a different executable ends the session. Restart at a named preset for the next executable. This mode provides no memory cards, hardware input, game window, audio output or network connection.
 
+### Check a graphics card
+
+Sessions draw with the processor, so they say nothing about a graphics card. For that there is a sixth tool, **graphics**. It plays a preset's recorded run in a game window, drawn by the card, and sends the last picture and what the player noticed. Presets without a recorded run are not offered.
+
+~~~json
+{"preset":"fight","driver":"vulkan","scale":8,"widescreen":true}
+~~~
+
+Only `preset` is needed. `scale` is 1, 2, 4 (the default) or 8 times the console's resolution. `driver` is `direct3d12` or `vulkan` on Windows and `vulkan` on Linux. Without it SDL chooses, as in the launcher.
+
+| In the reply | What it says |
+| --- | --- |
+| `renderer`, `graphics_card` | Driver, scale and shape, then the card and its driver's version. `llvmpipe` and `Microsoft Basic Render Driver` are not cards: the processor drew. |
+| `real_time` | Frames a second, the slowest frame, and how many took longer than the console has for one. The game needs 59.8 a second. |
+| `sound` | The sound device that opened, or why none did. |
+| `unlike_software_renderer` | At 1x in 4:3 only: the share of pixels that visibly differ from the software renderer's picture of the same frame. |
+
+The run goes as fast as the computer allows and is silent. Its window never takes the keyboard and closes after the last frame. A call has 120 seconds; at 8x the processor alone can need more. What it cannot tell is how the sound sounds, how the motion looks at normal speed and whether a gamepad works.
+
+A game's setup module can define `picture_options(scale, widescreen)`, which returns what its launcher adds to the player's command for that picture. At 1x that should be nothing but the console's own picture. Without the function the adapter asks for the scale and the shape alone. On Linux the server needs `DISPLAY` or `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`. Some clients do not hand them on; put them in the entry's `env` then.
+
 A game whose programs hand state to each other can define `start_options(game, manifest, target, folder)` in its setup module. The adapter appends the options it returns to the player's command. OpenEhrgeiz uses it to start its fighter with the settings its title program writes.
 
 For either protocol, a game-specific launcher may pass `--target system12` with its local load image and adapter options. A standalone [Python agent](../tools/psxagent.py) accepts `Agent(runner, image, target="system12")`. Supply any port-specific media paths through the port's options because the Python agent runs in a temporary directory.
