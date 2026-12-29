@@ -38,6 +38,7 @@ class Outcome:
     leftovers: tuple[int, ...] = ()                 # words the original makes of what lay on the stack before
     joined: int = 0                                 # differences only where two addresses had been made to lead to the same thing,
     by_chance: int = 0                              # and only where the original itself goes another way with other leftovers
+    captured: bool = False                          # does a captured call differ, as it was, and not only one that is made up?
     text: list[str] = dataclasses.field(default_factory=list)
 
     def add(self, other: "Outcome", state: tuple[str, ...]) -> None:
@@ -147,6 +148,7 @@ class Report:
             elif line[0] == "F":
                 key = self.watch.functions[int(line[1])]
                 o = Outcome(int(line[2]), int(line[3]), int(line[4]), int(line[7]))
+                o.captured = any(d[0] in "DX" and d[2] == "0" and int(d[1]) < o.calls for d in pending)
                 o.text = self.explain(pending, key >> 32, verbose)
                 if sense:
                     o.text.append(f"    no call that was made up made sense to the original; the last one ended with {sense}")
@@ -235,9 +237,11 @@ class Wishes:
         return f"{at}{f':{size}' if size in (1, 2) else ''}{m[2]}{self.value(m[3], text)}"
 
 
-def run(checker: Path, calls: Path, numbers: list[int], trials: int, seed: int, wishes: list[str] = (), usual: list[str] = ()) -> str:
+def run(checker: Path, calls: Path, numbers: list[int], trials: int, seed: int, wishes: list[str] = (), usual: list[str] = (),
+        only_captured: bool = False) -> str:
     result = subprocess.run([str(checker), "-n", str(trials), "-s", str(seed), *(x for w in wishes for x in ("-w", w)),
-                             *(x for w in usual for x in ("-u", w)), str(calls), *map(str, numbers)], capture_output=True, text=True)
+                             *(x for w in usual for x in ("-u", w)), "-o", str(int(only_captured)), str(calls), *map(str, numbers)],
+                            capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(f"the checker ended with {result.returncode}: {result.stderr[-1000:]}\n{result.stdout[-1000:]}")
     return result.stdout
@@ -298,10 +302,12 @@ def check(game, edition, argv) -> int:
     wishes = [Wishes(symbols, keys).read(text) for text in args.wishes]
     usual = [Wishes(symbols, []).read(text) for text in edition.usual]
     plain = [k for k in keys if wishes or symbols.functions[k].name not in symbols.only_in_states]
-    parts = [plain[i::args.jobs * 4] for i in range(args.jobs * 4)]
+    own = [k for k in plain if symbols.functions[k].name in symbols.only_captured]
+    plain = [k for k in plain if k not in own]
+    parts = [(own, True), *((plain[i::args.jobs * 4], False) for i in range(args.jobs * 4))]
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for text in pool.map(lambda part: run(checker, calls, [watch.number[k] for k in part], args.trials, args.seed, wishes, usual)
-                             if part else "", parts):
+        for text in pool.map(lambda part: run(checker, calls, [watch.number[k] for k in part[0]], args.trials, args.seed, wishes, usual, part[1])
+                             if part[0] else "", parts):
             outcomes |= report.outcomes(text, args.verbose)
         if not wishes and not args.run:             # what the port's CHECK_WITH and CHECK_ONLY_WITH lines ask for
             states = [(k, state) for k in keys for state in symbols.states.get(symbols.functions[k].name, ())]
@@ -325,7 +331,7 @@ def check(game, edition, argv) -> int:
         return 1 if bad else 0
     note = folder / "checked.json"
     known = json.loads(note.read_text(encoding="utf-8")) if note.is_file() else {}
-    bad = unproven = 0
+    bad = made_up = unproven = 0
     for key in keys:
         o = outcomes[key]
         blocks = set(program.blocks(key))
@@ -340,7 +346,9 @@ def check(game, edition, argv) -> int:
             said += f"; {o.by_chance} left out in which the original's way depends on leftovers"
         if o.differences or not o.compared:
             bad += 1
-            print(f"{reader.called(key)}  {program.show(key)}: {'DIFFERENT' if o.differences else 'NOT COMPARED'}; {said}")
+            made_up += o.differences > 0 and not (o.captured and not wishes)
+            how = "NOT COMPARED" if not o.differences else "DIFFERENT" if o.captured and not wishes else "DIFFERENT in calls that are made up"
+            print(f"{reader.called(key)}  {program.show(key)}: {how}; {said}")
             print("\n".join(o.text))
         elif len(seen) < len(blocks) or len(keys) < 40 or o.leftovers:
             print(f"{reader.called(key)}  {program.show(key)}: the same; {said}")
@@ -356,7 +364,8 @@ def check(game, edition, argv) -> int:
             print(f"{reader.called(key)} is void in its header, but {', '.join(reader.called(k) for k in readers)} "
                   "goes on with what it leaves in v0")
     print(f"{len(keys) - bad} of {len(keys)} functions do the same as the original; "
-          f"{unproven} have parts that no comparison went through (`read --missing` shows them)")
+          + (f"{made_up} differ only in calls that are made up; " if made_up else "")
+          + f"{unproven} have parts that no comparison went through (`read --missing` shows them)")
     return 1 if bad else 0
 
 

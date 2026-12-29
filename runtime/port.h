@@ -26,6 +26,7 @@ typedef uint32_t ref;                       /* an address in the game's memory, 
 #define GONE(address, why)                  /* a function of the game that has nothing left to do in C: read there too */
 #define CHECK_WITH(function, ...)           /* what to set for a part no recorded run goes through: "character->mode=2", ... */
 #define CHECK_ONLY_WITH(function, ...)      /* the same for one that makes no sense without: it is compared in such states alone */
+#define CHECK_CAPTURED(function, why)       /* it is only compared on captured calls and what is made from them, not on others' */
 
 /* A structure of the game of which not every part is known yet. Each field says where it is, so they can come in one by
  * one and in any order; that they are there is checked as the port is compiled.

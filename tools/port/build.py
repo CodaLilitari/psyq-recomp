@@ -308,7 +308,8 @@ class Watch:
                                    "const port_shape port_shapes[] = {{0}};\n"
                                    "const port_type port_types[] = {{0}};\nconst port_field port_fields[] = {{0}};\n"
                                    "const port_datum port_data[] = {{0}};\nconst port_range port_ranges[] = {{0}};\n"
-                                   "const uint32_t port_gone[] = {0};\nconst unsigned port_gone_count = 0, port_range_count = 0;\n"
+                                   "const port_limit port_limits[] = {{0}};\nconst unsigned port_range_count = 0, port_limit_count = 0;\n"
+                                   "const uint32_t port_gone[] = {0};\nconst unsigned port_gone_count = 0;\n"
                                    "const unsigned port_entry_count = 0, port_shape_count = 0, port_type_count = 1, port_datum_count = 0;\n")
             jobs, program = [(none, build / "none.o", flags)], build / "distill"
         else:

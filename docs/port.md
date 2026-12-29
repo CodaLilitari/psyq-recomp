@@ -88,7 +88,7 @@ They need Linux with GCC or Clang and GNU ld. WSL is fine.
 
 That memory is from between two frames. Some things are otherwise while the game's functions run, and the project's script says what (`usual`, in the words of `--with` below): that a process is running, say. Without that, whatever sleeps would find a fault, and nothing behind its first sleep would ever be compared in a call that is made up.
 
-Where no change gets by itself, one can say how things should be: `check FUNCTION --with 'g_player->mode = 2' --with 'a0->health = 0'`, with the names of the headers and of the parameters. `read FUNCTION --missing` shows whether that led to the part in question. A line `CHECK_WITH(FUNCTION, "g_player->mode=2", "a0->health=0")` in front of the C keeps such a state, and `check` tries it every time. With `CHECK_ONLY_WITH` it tries nothing else, for a function that makes no sense without: a library that cuts a thing into a number of pieces, say, when the number is still 0.
+Where no change gets by itself, one can say how things should be: `check FUNCTION --with 'g_player->mode = 2' --with 'a0->health = 0'`, with the names of the headers and of the parameters. `read FUNCTION --missing` shows whether that led to the part in question. A line `CHECK_WITH(FUNCTION, "g_player->mode=2", "a0->health=0")` in front of the C keeps such a state, and `check` tries it every time. With `CHECK_ONLY_WITH` it tries nothing else, for a function that makes no sense without: a library that cuts a thing into a number of pieces, say, when the number is still 0. And `CHECK_CAPTURED(FUNCTION, "why")` leaves out the calls with other functions' arguments: for one that reads a file by its name, when no file has the name that somebody else was given.
 
 **What does not count.** The stack, and time. Parts of a structure whose name begins with `pad`. What the project's `port/allowed.c` names, with the reason; there it can also say what never changes in the game, which other places serve as a stack, and which functions never come back ([port.h](../runtime/port.h)). And what the original itself only has by chance: if the two differ, the original runs once more, with other values in the unused part of the stack and in registers that nobody has set. The same goes for memory that the game has just given out. What differs then as well is left out, and `check` says which words those are. C sets such a word to 0. If something is made up and the original even goes another way with other leftovers, there is nothing to compare with: such trials are left out as well, and `check` says how many.
 
@@ -101,6 +101,8 @@ heap_give  8001a31c: DIFFERENT; 110 comparisons, 8 of them captured calls; 12 of
       changed for this trial: g_free_blocks.next (800b4d24) is 3
       the original went 1a31c 1a330 1a33c 1a344 1a360 1a370 1a3a0
 ```
+
+If every captured call comes out the same, `check` says that the function is `DIFFERENT in calls that are made up`. That is often a mistake that no run has met yet. Sometimes it is a state that cannot be, such as a level that is half there. Limits, `usual` and the project's `allowed.c` keep most of those away, but another seed (`-s`) can always find a new one.
 
 **What it does not show.** A function that no recorded run calls is only compared with calls that somebody made up. `NOT COMPARED` means that not even one of those made sense to the original, and `read --missing` marks parts of a function that no comparison went through. A function that waits for an interrupt cannot be compared alone. For that there are whole runs.
 

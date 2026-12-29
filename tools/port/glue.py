@@ -31,6 +31,7 @@ What a comment behind a prototype says about the numbers an argument can be coun
 and so it does behind the game's data:
 
     DATA(800b530e, int16_t g_options_choice)               // 0 to 4
+    FIELD(0x10, int16_t state)                              // 0 to 2; the same behind a field of a structure in the usual form
 
 Addresses are those of the game's first edition. port/twins-EDITION.tsv has those of another one beside them.
 
@@ -52,9 +53,11 @@ LIMIT = re.compile(rf"\b(\w+): ({NUMBER}) to ({NUMBER})\b")
 BIOS_NOTE = re.compile(r"^/\* \S+ ([ABC]0):([0-9A-Fa-f]{2}) ")
 DATA_LINE = re.compile(r"^DATA\(((?:\w+:)?[0-9a-fA-F]{8}), (.+)\)[ \t]*(//.*|/\*.*\*/)?$", re.M)
 DATA_LIMIT = re.compile(rf"^// ({NUMBER}) to ({NUMBER})\b")
+FIELD_LIMIT = re.compile(rf"\b(\w+)(?:\[\w+\])*\)?;?[ \t]*// ({NUMBER}) to ({NUMBER})\b")
 GONE_LINE = re.compile(r"^GONE\(((?:\w+:)?[0-9a-fA-F]{8}), \"(.+)\"\)", re.M)
 HOST_LINE = re.compile(r"^HOST\(((?:\w+:)?[0-9a-fA-F]{8}), (\w+)\)", re.M)
 STATE_LINE = re.compile(r"^CHECK_(ONLY_)?WITH\((\w+),((?:\s*\"[^\"\n]+\",?)+)\s*\)", re.M)
+CAPTURED_LINE = re.compile(r"^CHECK_CAPTURED\((\w+), \"[^\"\n]+\"\)", re.M)
 STRUCTURE = re.compile(r"^struct (\w+) \{(?:([^\n]*)\};|(.*?)^\};)", re.M | re.S)
 FIELD_LINE = re.compile(r"^\s*FIELD\((0x[0-9a-fA-F]+), (.+)\)[ \t]*(?://.*|/\*.*)?$", re.M)
 SIZE_LINE = re.compile(r"^\s*SIZE\((\w+)\)", re.M)
@@ -175,6 +178,7 @@ class Symbols:
         self.structs: dict[str, dict[int, tuple[str, str, str]]] = {}       # {name: {offset: (type, name, dimensions)}}
         self.sizes: dict[str, str] = {}
         self.plain: dict[str, str] = {}                                     # structures written the usual way
+        self.field_limits: dict[tuple[str, str], tuple[int, int]] = {}      # {(structure, field): what it can be}
         self.folder = game.root / game.port
         self.modules: list[str] = []
         twins = self._twins()
@@ -217,6 +221,7 @@ class Symbols:
                     raise HeaderError(f"{where(m)}: struct {m[1]} is there twice")
                 body = re.sub(r"\s*(\};?\s*$|(?:FIELD|SIZE)\()", r"\n\1", m[2]) if m[2] else m[3] or ""
                 fields = self.structs[m[1]] = {}
+                self.field_limits |= {(m[1], name): (int(low, 0), int(high, 0)) for name, low, high in FIELD_LIMIT.findall(body)}
                 size = SIZE_LINE.search(body)
                 if "FIELD(" not in body and not size:
                     self.plain[m[1]] = body
@@ -259,7 +264,12 @@ class Symbols:
                           for name in CALLED_AS.findall(without_comments(path.read_text(encoding="utf-8"))) if name in self.by_name}
         self.states: dict[str, list[tuple[str, ...]]] = {}                  # function: what else the check shall set
         self.only_in_states: set[str] = set()                               # and those that are not checked without
+        self.only_captured: set[str] = set()                                # and those that nobody can make up a call of
         for path in self.sources():
+            for name in CAPTURED_LINE.findall(path.read_text(encoding="utf-8")):
+                if name not in self.by_name:
+                    raise HeaderError(f"{path.name}: CHECK_CAPTURED({name}, ...): no prototype has that name")
+                self.only_captured.add(name)
             for only, name, what in STATE_LINE.findall(path.read_text(encoding="utf-8")):
                 if name not in self.by_name:
                     raise HeaderError(f"{path.name}: CHECK_{only}WITH({name}, ...): no prototype has that name")
@@ -368,6 +378,23 @@ class Symbols:
                 elif inner.startswith("struct "):
                     for offset, to in self.addresses_in(inner, most - len(found)).items():
                         found[at + i * step + offset] = to
+        return found
+
+    def limits_in(self, kind: str, most: int = 400) -> dict[int, tuple[int, int, int]]:
+        """{offset: (bytes, least, most)} of what the headers say of the fields of a structure and those in it"""
+        name, found = re.fullmatch(r"(?:const )?struct (\w+)", kind.strip()), {}
+        for at, (inner, field, dimensions) in sorted(self.structs.get(name[1], {}).items()) if name else ():
+            many, step, limits = 1, self.bytes_of(inner), self.field_limits.get((name[1], field))
+            for c in re.findall(r"\[(\w+)\]", dimensions):
+                many *= int(c, 0) if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", c) else 1
+            for i in range(many if step else 0):
+                if len(found) >= most:
+                    break
+                if limits:
+                    found[at + i * step] = step, *limits
+                elif inner.startswith("struct "):
+                    for offset, what in self.limits_in(inner, most - len(found)).items():
+                        found[at + i * step + offset] = what
         return found
 
     def sources(self) -> list[Path]:
@@ -607,17 +634,20 @@ def _types(symbols: Symbols, numbers: dict[str, int], number: Callable[[str], in
             data.append(f"    {{0x{d.key & MASK:08X}u, {d.key >> 32}, {step}, {many}, {kind}, {leads}}},\n")
         if step and d.limits:
             ranges.append(f"    {{0x{d.key & MASK:08X}u, {d.key >> 32}, {step}, {many}, {signed(d.limits[0])}, {signed(d.limits[1])}}},\n")
-    fields, types, done = [], ["    {0, 0, 0},\n"], 0
+    fields, types, limits, done = [], ["    {0, 0, 0},\n"], [], 0
     while done < len(numbers):                              # what they lead to gets numbers on the way
         kind = list(numbers)[done]
         done += 1
         found = symbols.addresses_in(kind)
         types.append(f"    {{{symbols.bytes_of(kind)}, {len(fields)}, {len(found)}}},\n")
         fields += [f"    {{{offset}, {number(f'REF({to})')}}},\n" for offset, to in sorted(found.items())]
+        limits += [f"    {{{done}, {offset}, {size}, {signed(low)}, {signed(high)}}},\n"
+                   for offset, (size, low, high) in sorted(symbols.limits_in(kind).items())]
     return ["const port_field port_fields[] = {\n", *fields, "    {0, 0}\n};\nconst port_type port_types[] = {\n", *types,
             "};\nconst port_datum port_data[] = {\n", *data, f"    {{0}}\n}};\nconst unsigned port_datum_count = {len(data)}, "
             f"port_type_count = {len(types)};\nconst port_range port_ranges[] = {{\n", *ranges, "    {0}\n};\n"
-            f"const unsigned port_range_count = {len(ranges)};\n"]
+            f"const unsigned port_range_count = {len(ranges)};\nconst port_limit port_limits[] = {{\n", *limits, "    {0}\n};\n"
+            f"const unsigned port_limit_count = {len(limits)};\n"]
 
 
 def write_if_changed(path: Path, text: str) -> bool:

@@ -95,6 +95,10 @@ extern const unsigned port_datum_count;
 typedef struct port_range { uint32_t address; unsigned module, step, count; int32_t least, most; } port_range;
 extern const port_range port_ranges[];
 extern const unsigned port_range_count;
+/* and those fields of a type */
+typedef struct port_limit { unsigned type; uint32_t offset, size; int32_t least, most; } port_limit;
+extern const port_limit port_limits[];
+extern const unsigned port_limit_count;
 extern const uint32_t port_gone[];                      /* the functions that C has no use for (GONE) */
 extern const unsigned port_gone_count;
 
