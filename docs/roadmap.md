@@ -56,7 +56,8 @@ In this order, each checked against the baseline and enforced via `--disable-dev
 9. DMA controller (done 17 December, by the new `runtime/libetc.c` since 21 December): **DMA controller switched off (`--disable-device dma`)**. With item 2, all eight device models are off in both OpenMKSF builds.
 10. The [SDL3 GPU renderer](../runtime/gpu_hw.c) supports Vulkan and Direct3D 12, `--res-scale 1..8`, 24-bit true color, aspect ratio control and optional bilinear filtering. The [native VRAM checks](../tests/test_gpu_hw.py) cover mask behavior and sampling at different scales.
 11. Done, 21 December: every replacement compared with the original it stands in for, call by call (`tools/compare_calls.py`). It found faults in libgpu, libspu, libcd, libpress and libmcrd, now fixed ([handoff](handoff.md)). A second game's libraries, which are other versions, should go through the same comparison.
-12. Remaining: libsnd, libgte and the rest of libgpu, libcd and libetc run recompiled from the player's disc. They touch no hardware, so they need a replacement only where it does something the original cannot, or for a port that is to ship no recompiled code at all ([OpenMKSF's end state](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/roadmap.md#phase-7-end-state-a-true-port)).
+12. For ports, done 29 December: what *Special Forces* calls of libgte and the rest of libgpu, in plain C (`runtime/psyq.h`, [port.md](port.md#the-libraries)).
+13. Remaining: libsnd, the other functions of libgte and libgpu, and the rest of libcd and libetc run recompiled from the player's disc. They touch no hardware, so they need a replacement only where it does something the original cannot, or for a port that is to ship no recompiled code at all ([OpenMKSF's end state](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/roadmap.md#phase-7-end-state-a-true-port)).
 
 ## Namco System 12
 
