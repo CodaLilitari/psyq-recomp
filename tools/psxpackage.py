@@ -152,6 +152,7 @@ def build_launcher(root, folder, title, work, compiler):
                     "-isystem", work / "include", "-I", KIT / "tools/linux", f"--embed-dir={launch}",
                     "-ffile-prefix-map=" + str(KIT) + "=psyq-recomp", "-ffile-prefix-map=" + str(root) + "=port",
                     launch / "launcher.c", "launcher.o", folder / "app/engine/SDL3.lib", "-ldelayimp",
+                    "-loleacc", "-loleaut32", "-lole32", "-luuid",
                     "-Wl,-Xlink=/delayload:SDL3.dll", "-o", folder / (title + ".exe")],
                    cwd=work, check=True, timeout=180)
 

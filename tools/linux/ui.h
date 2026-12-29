@@ -2,6 +2,7 @@
  * needs nothing from the graphics driver. launcher.c is the launcher of games for two players. A port can have one of
  * its own with this: define GAME_NAME and the GAME_ colours as launcher.c's launcher.h does, include this, and write
  * run_page(), which calls the widgets of the page on show. GAME_BUTTON, if defined, draws a button's face.
+ * On Windows other programs can read the page and press its buttons: see ../windows/access.h.
  *
  * Copyright 2026 Andrei Kiralv. See LICENSE, LICENSE-ADDENDUM.md and NOTICE. C23, for #embed, and SDL3.
  */
@@ -155,8 +156,32 @@ static void write_line(const char *text, size_t length, float x, float middle, f
     }
 }
 
+/* What the page says: every text and widget, written down while it is drawn, for programs that ask (windows/access.h). */
+enum { IS_TEXT, IS_BUTTON, IS_CHOICE, IS_CHECK, IS_FIELD };
+typedef struct field field;
+typedef struct element {
+    int kind, widget;                 /* widget: its number on the page, or -1 for text */
+    bool on, chosen;
+    SDL_FRect at;
+    field *field;
+    char name[400];
+} element;
+static element elements[128];
+static int element_count;
+
+static element *record(int kind, const char *name, size_t length, float x, float y, float w, float h) {
+    if (!drawing || !length || element_count == (int)SDL_arraysize(elements)) return NULL;
+    element *e = &elements[element_count++];
+    *e = (element){.kind = kind, .widget = -1, .at = {x, y, w, h}};
+    for (size_t i = 0, n = 0; i < length && n < sizeof e->name - 1; i++)       /* without the spaces of the layout */
+        if (name[i] != ' ' || (n && e->name[n - 1] != ' ')) e->name[n++] = name[i];
+    return e;
+}
+
 static void write_text(const char *text, float x, float middle, float w, int size, int bold, uint32_t rgb) {
-    write_line(text, strlen(text), x, middle, w, size, bold, LEFT, rgb);
+    size_t length = strlen(text);
+    record(IS_TEXT, text, length, x, middle - (float)size, w > 0 ? w : measure(text, length, size, bold), 2 * (float)size);
+    write_line(text, length, x, middle, w, size, bold, LEFT, rgb);
 }
 
 /* The length of the first line of `text` that fits `w`, broken at a space where there is one. */
@@ -173,6 +198,8 @@ static size_t line_length(const char *text, float w, int size, int bold) {
 }
 
 static float write_paragraph(const char *text, float x, float middle, float w, float spacing, int size, uint32_t rgb) {
+    element *all = record(IS_TEXT, text, strlen(text), x, middle - (float)size, w, 2 * (float)size);
+    float first = middle;
     while (*text) {
         size_t length = line_length(text, w, size, 0);
         write_line(text, length, x, middle, 0, size, 0, LEFT, rgb);
@@ -180,13 +207,14 @@ static float write_paragraph(const char *text, float x, float middle, float w, f
         text += length;
         if (*text == ' ' || *text == '\n') text++;
     }
+    if (all) all->at.h += middle - first - spacing;
     return middle;
 }
 
 /* ---- widgets ------------------------------------------------------------------------------------------------ */
 /* A page is one function, run once for each input and once to draw. Its widgets are numbered in order. */
 enum { NOTHING, PRESS, RELEASE, ACTIVATE, KEY, TYPE };
-enum { PRIMARY = 1, SELECTED = 2, DISABLED = 4 };
+enum { PRIMARY = 1, SELECTED = 2, DISABLED = 4, CHOICE = 8 };      /* CHOICE: one of several, of which one is SELECTED */
 static struct {
     int pass, count, focus, held;
     float x, y;                       /* the mouse */
@@ -200,6 +228,20 @@ static struct {
 } ui;
 
 static SDL_Window *window;
+static const char *named;             /* what the next widget is called, if its label alone does not say it */
+
+/* The widget that was drawn last. */
+static void record_widget(int kind, const char *label, bool chosen, field *f) {
+    int id = ui.count - 1;
+    const char *name = named ? named : label;
+    element *e = record(kind, name, strlen(name), ui.at[id].x, ui.at[id].y, ui.at[id].w, ui.at[id].h);
+    named = NULL;
+    if (!e) return;
+    e->widget = id;
+    e->on = ui.on[id];
+    e->chosen = chosen;
+    e->field = f;
+}
 
 static bool widget(float x, float y, float w, float h, bool on, bool *hot, bool *focused) {
     int id = ui.count < 47 ? ui.count++ : 47;
@@ -216,6 +258,7 @@ static bool widget(float x, float y, float w, float h, bool on, bool *hot, bool 
 static bool button(const char *label, float x, float y, float w, float h, int flags) {
     bool hot, focused, on = !(flags & DISABLED), primary = flags & PRIMARY, selected = flags & SELECTED;
     bool chosen = widget(x, y, w, h, on, &hot, &focused);
+    record_widget(flags & CHOICE ? IS_CHOICE : IS_BUTTON, label, selected, NULL);
     if (!drawing) return chosen;
     bool down = hot && ui.held == ui.count - 1;
     bool active = on && (selected || hot);
@@ -238,17 +281,18 @@ static bool button(const char *label, float x, float y, float w, float h, int fl
 static bool check_box(const char *label, float x, float y, float w, float h, bool checked, bool on) {
     bool hot, focused, chosen = widget(x, y, w, h, on, &hot, &focused);
     float side = h / 2, top = y + (h - side) / 2;
+    record_widget(IS_CHECK, label, checked, NULL);
     outline(x, top, side, side, checked ? GAME_ACCENT : GAME_SOFT);
     if (checked) {
         stroke(x + side * .24f, top + side * .52f, x + side * .43f, top + side * .72f, 2, GAME_ACCENT);
         stroke(x + side * .43f, top + side * .72f, x + side * .78f, top + side * .28f, 2, GAME_ACCENT);
     }
-    write_text(label, x + side + 10, y + h / 2, 0, 13, 0, hot ? GAME_TEXT : GAME_SOFT);
+    write_line(label, strlen(label), x + side + 10, y + h / 2, 0, 13, 0, LEFT, hot ? GAME_TEXT : GAME_SOFT);
     if (focused && ui.marked) outline(x + side + 5, y + 3, w - side - 5, h - 6, GAME_TEXT);
     return chosen;
 }
 
-typedef struct field { char text[1024]; size_t caret; bool all; } field;      /* all: the whole text is selected */
+struct field { char text[1024]; size_t caret; bool all; };      /* all: the whole text is selected */
 
 static void set_field(field *f, const char *text) {
     snprintf(f->text, sizeof f->text, "%s", text);
@@ -302,6 +346,7 @@ static void edit(field *f) {
 static void text_field(field *f, const char *hint, float x, float y, float w, bool on) {
     bool hot, focused;
     widget(x, y, w, 46, on, &hot, &focused);
+    record_widget(IS_FIELD, hint, false, f);
     if (focused) ui.typing = true;
     if (focused && ui.pass == TYPE) { insert(f, ui.text); ui.pass = NOTHING; }
     if (focused && ui.pass == KEY) edit(f);
@@ -315,7 +360,7 @@ static void text_field(field *f, const char *hint, float x, float y, float w, bo
     fill(x, y, w, 46, GAME_FIELD);
     outline(x, y, w, 46, focused ? GAME_ACCENT : GAME_EDGE);
     if (!f->text[0]) {
-        write_text(hint, x + (focused ? 18 : 13), y + 23, room - 5, 15, 0, mix(GAME_FIELD, GAME_SOFT, .75f));
+        write_line(hint, strlen(hint), x + (focused ? 18 : 13), y + 23, room - 5, 15, 0, LEFT, mix(GAME_FIELD, GAME_SOFT, .75f));
     } else {
         /* A long path shows its end, where the file name is, or the part around the caret. */
         float full = measure(f->text, strlen(f->text), 15, 0), caret = measure(f->text, f->caret, 15, 0);
@@ -402,12 +447,27 @@ static bool repeated(const SDL_MouseButtonEvent *press) {
     return again;
 }
 
+/* A press by another program names a widget of the page as it was then. */
+static int asked = -1;
+static Uint32 page_mark, choice_mark, asked_on;     /* which widgets the page has, and which are chosen */
+
 static void draw(void) {
     drawing = true;
     ui.pass = NOTHING;
+    element_count = 0;
     run_page();
     drawing = false;
+    page_mark = choice_mark = 0;
+    for (const element *e = elements; e < elements + element_count; e++) {
+        if (e->widget < 0) continue;
+        page_mark = SDL_crc32(page_mark, e->name, strlen(e->name) + 1) + e->on;
+        choice_mark = SDL_crc32(choice_mark, &e->chosen, 1);
+    }
 }
+
+#ifdef _WIN32
+#include "../windows/access.h"
+#endif
 
 static bool present(void) {
     SDL_Surface *target = SDL_GetWindowSurface(window);
@@ -420,6 +480,18 @@ static bool present(void) {
     }
     if (!canvas) return false;
     draw();
+    if (asked >= 0) {
+        int id = asked;
+        asked = -1;
+        if (asked_on == page_mark) {
+            ui.focus = id;
+            input(ACTIVATE);
+            draw();
+        }
+    }
+#ifdef _WIN32
+    announce();
+#endif
     if (ui.typing != SDL_TextInputActive(window)) (ui.typing ? SDL_StartTextInput : SDL_StopTextInput)(window);
     return SDL_BlitSurface(canvas, NULL, target, NULL) && SDL_UpdateWindowSurface(window);
 }
@@ -436,6 +508,9 @@ static bool open_window(const void *icon_png, size_t icon_size) {
                               SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!window) return false;
     SDL_SetWindowHitTest(window, hit_test, NULL);
+#ifdef _WIN32
+    watch_window();
+#endif
     SDL_Surface *icon = SDL_LoadPNG_IO(SDL_IOFromConstMem(icon_png, icon_size), true);
     if (icon) SDL_SetWindowIcon(window, icon);
     SDL_DestroySurface(icon);

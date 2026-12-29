@@ -131,9 +131,66 @@ def check_launcher(launcher: Path, pictures: Path, work: Path, pages, editions=(
     print(f"{launcher.name}: {len(pages) + len(editions)} pages drawn, asks for local media", flush=True)
 
 
+class Page:
+    """What a launcher drawn with SDL tells other programs on Windows, such as screen readers: tools/windows/access.h."""
+
+    def __init__(self, window):
+        import ctypes
+        from ctypes import wintypes as win
+        import uuid
+
+        class Variant(ctypes.Structure):
+            _fields_ = [("kind", ctypes.c_ushort), ("unused", ctypes.c_ushort * 3), ("number", ctypes.c_long), ("rest", ctypes.c_long * 3)]
+
+        self.c, self.Variant, self.texts = ctypes, Variant, ctypes.WinDLL("oleaut32")
+        self.texts.SysStringLen.argtypes = self.texts.SysFreeString.argtypes = [ctypes.c_void_p]
+        ctypes.OleDLL("ole32").CoInitialize(None)
+        self.this = ctypes.c_void_p()
+        found = ctypes.WinDLL("oleacc").AccessibleObjectFromWindow(
+            window, win.DWORD(0xFFFFFFFC), uuid.UUID("618736e0-3c3d-11cf-810c-00aa00389b71").bytes_le, ctypes.byref(self.this))
+        if found or not self.this:
+            raise SystemExit(f"The launcher's window has nothing to say to other programs: {found & 0xffffffff:08x}")
+
+    def ask(self, method, *arguments):
+        """Call a method of IAccessible by its place in the table."""
+        c = self.c
+        table = c.cast(c.cast(self.this, c.POINTER(c.c_void_p))[0], c.POINTER(c.c_void_p))
+        return c.WINFUNCTYPE(c.c_long, c.c_void_p, *map(type, arguments))(table[method])(self.this, *arguments)
+
+    def child(self, number):
+        return self.Variant(kind=3, number=number)
+
+    def text(self, method, number):
+        out = self.c.c_void_p()
+        if self.ask(method, self.child(number), self.c.pointer(out)) or not out:
+            return None
+        text = self.c.wstring_at(out, self.texts.SysStringLen(out))
+        self.texts.SysFreeString(out)
+        return text
+
+    def number(self, method, number):
+        out = self.Variant()
+        return None if self.ask(method, self.child(number), self.c.pointer(out)) else out.number
+
+    def names(self):
+        """{name: its number} of everything that can be pressed or filled in."""
+        count = self.c.c_long()
+        self.ask(8, self.c.pointer(count))
+        return {self.text(10, i): i for i in range(1, count.value + 1) if self.number(13, i) != 41}          # 41 is text
+
+    def place(self, number):
+        box = [self.c.c_long() for _ in range(4)]
+        self.ask(22, *map(self.c.pointer, box), self.child(number))
+        return [side.value for side in box]
+
+    def press(self, number):
+        return self.ask(25, self.child(number))
+
+
 def check_window(launcher: Path, work: Path):
     """Windows only. The window belongs in the middle of the screen at every display scale, where all of it can be
-    reached, and its buttons take a click while another window is on top, as programs that control the screen send it."""
+    reached, and its buttons take a click while another window is on top, as programs that control the screen send it.
+    A launcher that draws its buttons itself tells other programs their names, and those can press them."""
     import ctypes
     from ctypes import wintypes as win
     user = ctypes.WinDLL("user32")
@@ -179,7 +236,26 @@ def check_window(launcher: Path, work: Path):
         if max(map(abs, off)) > 2:
             raise SystemExit(f"{launcher.name} opens {off[0]:g} pixels to the right of the middle and {off[1]:g} below it.")
         buttons = search(lambda *call: user.EnumChildWindows(window, *call), titled)
-        if buttons:                                          # launchers drawn with SDL have no windows for their buttons
+        kind = ctypes.create_unicode_buffer(16)
+        user.GetClassNameW(window, kind, 16)
+        said = ""
+        if kind.value == "SDL_app":                          # drawn by ui.h: no windows for its buttons
+            page = Page(window)
+            names = page.names()
+            if None in names or not {"Minimize", "Close"} <= names.keys():
+                raise SystemExit(f"{launcher.name} names its buttons {sorted(map(str, names))}")
+            x, y, w, h = page.place(names["Minimize"])
+            for message, held in ((0x201, 1), (0x202, 0)):   # a click that nobody moved the mouse for
+                user.PostMessageW(window, message, held, (y + h // 2 - box.top) << 16 | (x + w // 2 - box.left))
+            wait("a click did not count where it was", lambda: user.IsIconic(window))
+            user.ShowWindow(window, 9)
+            wait("the window did not come back", lambda: not user.IsIconic(window))
+            if page.press(page.names()["Close"]):
+                raise SystemExit(f"{launcher.name}: a button could not be pressed by its name")
+            if process.wait(15):
+                raise SystemExit(f"{launcher.name} ended with {process.returncode}")
+            said = f", takes clicks, and tells the names of {len(names)} buttons and fields"
+        if buttons:
             cover = user.CreateWindowExW(0x08000088, "BUTTON", "", 0x90000000, box.left, box.top, box.right - box.left,
                                          box.bottom - box.top, None, None, None, None)
             for message, held in ((0x201, 1), (0x202, 0)):   # the left button, pressed and released
@@ -191,7 +267,7 @@ def check_window(launcher: Path, work: Path):
     finally:
         process.kill()
         process.wait()
-    print(f"{launcher.name}: opens in the middle of the screen" + ", takes clicks" * bool(buttons), flush=True)
+    print(f"{launcher.name}: opens in the middle of the screen" + (said or ", takes clicks" * bool(buttons)), flush=True)
 
 
 def check_updater(app: Path):
