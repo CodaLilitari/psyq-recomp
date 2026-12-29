@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "devices.h"
+#include "port.h"
 #include "spy.h"
 
 enum { CALL_COST = 200 };                               /* cycles, besides what the native function takes itself */
@@ -65,6 +66,11 @@ static const port_shape *shape_at(uint32_t address, unsigned module) {
     return NULL;
 }
 
+__attribute__((weak)) uint32_t port_looks_at(uint32_t function, unsigned argument, uint32_t first, uint32_t bytes) {
+    (void)function; (void)argument; (void)first;
+    return bytes;
+}
+
 /* What a native function is given: numbers as they are, and what pointers lead to as far as its size is known. A pointer
  * itself does not count then, since C has its variables somewhere else. */
 static uint32_t given(const psx_cpu *c, unsigned which) {
@@ -81,6 +87,7 @@ static uint32_t given(const psx_cpu *c, unsigned which) {
         if (!(takes >> i & 1)) continue;
         uint32_t a = i < 4 ? c->r[4 + i] : *(const uint32_t *)(const void *)(psx_ram + ((c->r[29] + 4 * i) & 0x1FFFFCu));
         uint32_t bytes = s && i < s->count ? s->bytes[i] & 0xFFFFu : 0;
+        if (s && i < s->count && s->bytes[i] & PORT_CONSTANT) bytes = port_looks_at(spy_natives[which].address, i, c->r[4], bytes);
         if (s && i < s->count && s->bytes[i] & PORT_STRING) bytes = a ? (uint32_t)strnlen((const char *)psx_ram + (a & 0x1FFFFFu), 80) : 0;
         if (!bytes || !a) h = mix(h, a);
         else if (s->bytes[i] & PORT_CONSTANT && (a & 0x1FFFFFu) + bytes <= 0x200000u) h = hash_bytes(h, psx_ram + (a & 0x1FFFFFu), bytes, s->pads[i]);

@@ -287,16 +287,19 @@ class Watch:
         # What the headers say of the native functions has to be the same for both, or the notes cannot be compared.
         write_if_changed(folder / "native_shapes.c", shapes(symbols, set(self.natives)))
         write_if_changed(folder / "names" / "port_names.h", names_header(symbols))
+        named = ["-I", folder / "names", "-I", symbols.folder]
         flags = ["-O2", "-DPSX_FREE", "-I", runtime, "-I", generated, "-I", HERE]
         jobs = [(s, folder / "obj" / f"{s.stem}.o", ["-O1", "-w", *flags[1:]])
                 for s in sorted(generated.glob("*.c")) if s.name != "port_glue.c"]
         jobs += [(s, folder / "obj" / f"{s.parent.name}_{s.stem}.o", flags) for s in p.game.sources()]
         jobs += [(HERE / "follow.c", folder / "obj" / "follow.o", [*flags, "-Wall", "-D_GNU_SOURCE"]),
                  (self.written_table(), folder / "obj" / "spy_table.o", flags),
-                 (folder / "native_shapes.c", folder / "obj" / "native_shapes.o", [*flags, "-I", folder / "names", "-I", symbols.folder])]
+                 (folder / "native_shapes.c", folder / "obj" / "native_shapes.o", [*flags, *named])]
         if port:
             jobs += [(s, folder / "obj" / f"port_{s.stem}.o", [*flags, "-I", port])
                      for s in (*sorted(port.glob("*.c")), generated / "port_glue.c")]
+        elif (symbols.folder / "allowed.c").is_file():
+            jobs.append((symbols.folder / "allowed.c", folder / "obj" / "port_allowed.o", [*flags, *named]))
         compile_all(jobs)
         program = folder / "follow"
         link(program, [o for _, o, _ in jobs], ["-rdynamic", *(f"-Wl,--wrap={n}" for n in ("psx_call", "psx_events"))])

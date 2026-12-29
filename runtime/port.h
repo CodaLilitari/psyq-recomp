@@ -101,6 +101,13 @@ enum {
 #define GTE_MVMVA(shift, matrix, vector, translation, clamp) \
     (0x0400012u | (uint32_t)(shift) << 19 | (matrix) << 17 | (vector) << 15 | (translation) << 13 | (clamp) << 10)
 
+/* ---- what a game's port can tell the comparison with the original, in port/allowed.c (docs/port.md) ------------------ */
+int port_may_differ(uint32_t address);      /* a word that C may leave as something else than the original does */
+int port_never_changes(uint32_t address);   /* one that is always the same in the game, so that no trial changes it */
+int port_is_stack(uint32_t address);        /* a place that is used as a stack besides the usual one */
+/* How much of what an argument leads to a native function looks at, if its first argument decides that */
+uint32_t port_looks_at(uint32_t function, unsigned argument, uint32_t first, uint32_t bytes);
+
 /* ---- for the glue (tools/port/glue.py) ---------------------------------------------------------------------------- */
 typedef struct port_entry {
     uint32_t address;

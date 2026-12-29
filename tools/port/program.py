@@ -446,4 +446,15 @@ class Program:
                 key = self.find(m, word)
                 if key is not None:
                     found.add(key)
+        for key in self.entries:                        # and those that a function works out from numbers further apart
+            for start, (insns, _, _) in self.blocks(key).items():
+                regs = dict(self.constants(key).get(start, {}))
+                for insn in insns:
+                    if insn.links:
+                        self.after_call(regs, self.call_names(key)[insn.address])
+                        continue
+                    self.step(insn, regs)
+                    value = regs.get(insn.writes[0]) if insn.kind == isa.ALU and insn.writes and insn.op != "lui" else None
+                    if isinstance(value, int) and value >> 24 == 0x80 and (to := self.find(key >> 32, value)) is not None:
+                        found.add(to)
         return found

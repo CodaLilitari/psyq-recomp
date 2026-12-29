@@ -110,14 +110,14 @@ static uint8_t pointed[MOST_BOUNDS * (4 + SPY_STACKED) * 2 * POINTED + POINTED];
 static uint32_t pointed_count;
 static uint32_t stack_top, stack_low;               /* what a call has of the stack, by number of the word */
 
-/* What a game's port can say itself: a word that may differ from the original's, one that is always the same in the game,
- * so that no trial changes it, and a place that is a stack as well */
-__attribute__((weak)) int port_never_changes(uint32_t address);
+/* Unless the game's port says something else (port.h) */
 __attribute__((weak)) int port_never_changes(uint32_t address) { (void)address; return 0; }
-__attribute__((weak)) int port_is_stack(uint32_t address);
 __attribute__((weak)) int port_is_stack(uint32_t address) { (void)address; return 0; }
-__attribute__((weak)) int port_may_differ(uint32_t address);
 __attribute__((weak)) int port_may_differ(uint32_t address) { (void)address; return 0; }
+__attribute__((weak)) uint32_t port_looks_at(uint32_t function, unsigned argument, uint32_t first, uint32_t bytes) {
+    (void)function; (void)argument; (void)first;
+    return bytes;
+}
 
 static int is_stack(uint32_t w) { return (w >= stack_low && w < stack_top) || port_is_stack(address_of(w)); }
 static int counts(uint32_t w) { return !is_stack(w) && 4 * w >= PSX_KERNEL_END && !port_may_differ(address_of(w)); }
@@ -460,6 +460,7 @@ static void boundary(psx_cpu *c, uint32_t kind, uint32_t which, int switches, un
         arguments[i] = !(takes >> i & 1) ? 0 : i < 4 ? c->r[4 + i] : stacked(c, i - 4);
         bytes[i] = shape && i < shape->count ? shape->bytes[i] : 0;
         uint32_t how = bytes[i] & (PORT_CONSTANT | PORT_STRING), n = bytes[i] & ~how;
+        if (how & PORT_CONSTANT) n = port_looks_at(spy_natives[which].address, i, arguments[0], n);
         bytes[i] = how | (how & PORT_STRING ? 80 : n > POINTED ? POINTED : n);
     }
     if (who == THEIRS) {

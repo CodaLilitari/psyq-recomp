@@ -1089,6 +1089,10 @@ def select(program, symbols, text):
     if re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{8}", text):
         low, high = (int(x, 16) for x in text.split("-"))
         return [k for k in program.own if low <= k < high]
+    m = re.fullmatch(r"(\w+):([0-9a-fA-F]{8})-(?:\w+:)?([0-9a-fA-F]{8})", text)
+    if m and m[1] in program.modules[1:]:
+        module, low, high = program.modules.index(m[1]), int(m[2], 16), int(m[3], 16)
+        return [k for k in program.entries if k >> 32 == module and low <= k & MASK < high]
     if text in program.modules[1:]:
         m = program.modules.index(text)
         return [k for k in program.entries if k >> 32 == m]
