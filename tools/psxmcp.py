@@ -185,6 +185,9 @@ class Session:
         self.child = self.temp = None
         self.state = {"running": False}
 
+    def tools(self):
+        return tools(self.presets)
+
     def stop(self):
         if self.child:
             p = self.child
@@ -407,7 +410,7 @@ def dispatch(session, message):
     elif name == "ping":
         reply["result"] = {}
     elif name == "tools/list":
-        reply["result"] = {"tools": tools(session.presets)}
+        reply["result"] = {"tools": session.tools()}
     elif name == "tools/call":
         try:
             reply["result"] = session.call(params.get("name"), params.get("arguments", {}))
@@ -419,13 +422,12 @@ def dispatch(session, message):
     return reply
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def serve(session, script, description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--print-config", action="store_true", help="print local client configuration and exit")
     args = parser.parse_args()
-    session = Session()
     if args.print_config:
-        cfg = {"command": sys.executable, "args": ["-I", "-B", "-X", "utf8", str(Path(__file__).resolve())]}
+        cfg = {"command": sys.executable, "args": ["-I", "-B", "-X", "utf8", str(Path(script).resolve())]}
         print(json.dumps({"mcpServers": {session.project.lower(): cfg}}, indent=2))
         return
     try:
@@ -438,6 +440,10 @@ def main():
                 print(json.dumps(reply, separators=(",", ":")), flush=True)
     finally:
         session.stop()
+
+
+def main():
+    serve(Session(), __file__, __doc__)
 
 
 if __name__ == "__main__":

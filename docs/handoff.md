@@ -25,8 +25,9 @@ On the main branch, after Preview 6. [OpenTerasKasi v0.4.0](https://github.com/C
 Until now only a person could tell how a build does on a real card: everything the tools drew came from the processor.
 
 - **[graphics](agent.md#check-a-graphics-card)** is a sixth tool of the [MCP adapter](../tools/psxmcp.py). It plays a recorded run in a window on the computer's graphics card, through Direct3D 12 or Vulkan and at 1× to 8×. It answers with the last picture, the card's name, the frames a second and the sound device that opened. A port gets it with this version, for each preset that has a recorded run, and can add its launcher's picture with `picture_options` in its setup module.
+- **[Builds on a test PC](agent.md#try-builds-on-a-test-pc).** [psxbench.py](../tools/psxbench.py) is a small server for a PC with a graphics card. Registered there once, it sets up any package that is put into its folder, beside the installed game, and runs that check with it.
 - **The player's report** has three new lines for that: `graphics card`, `sound` and `real time`. `--volume` sets the loudness, and 0 opens the sound device in silence. `--no-focus` opens a window that never takes the keyboard.
-- **Tried** with OpenTerasKasi's packages on Linux and under Wine, through Mesa's software Vulkan. On GitHub's Windows machine a small program of the [tests](../tests/test_frontends.py) went through Direct3D 12, also without a graphics card, while Notepad kept the keyboard. **Not tried yet on a graphics card.**
+- **Tried,** the server too, with OpenTerasKasi's packages on Linux and under Wine, through Mesa's software Vulkan. On GitHub's Windows machine a small program of the [tests](../tests/test_frontends.py) went through Direct3D 12, also without a graphics card, while Notepad kept the keyboard. **Not tried yet on a graphics card.**
 - **The player's own tests run on GitHub's Windows machine now.** They were skipped there for want of SDL, 59 of them. Three failed at first, because their key presses were not cleared before use ([keyboard_probe.c](../tests/keyboard_probe.c)). The player was right.
 
 ### OpenMKSF's launcher

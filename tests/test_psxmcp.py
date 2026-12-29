@@ -248,6 +248,17 @@ class Protocol(unittest.TestCase):
         self.tool("start", error=True)
         self.assertFalse(self.state()["running"])
 
+    def test_a_package_can_bring_its_own_command(self):
+        """OpenEhrgeiz has several editions, each with a player and files of its own."""
+        self.setup.agent_command = Mock(return_value=["arcade.exe", "--roms", "x", "--agent"])
+        self.setup.cached.return_value = False                  # that is for the command to look at
+        self.player()
+        self.assertEqual(self.state("start")["target"], "demo")
+        self.assertEqual(self.spawn.call_args.args[0], ["arcade.exe", "--roms", "x", "--agent"])
+        home, entry, version, cwd = self.setup.agent_command.call_args.args
+        self.assertEqual((home, entry, version, cwd), (self.session.app.parent / "ExamplePort/us", {"target": "demo"},
+                                                       "build", self.session.cwd))
+
     def test_screenshot_discards_stale_pixels_and_does_not_step(self):
         child = self.player("SHOT\n")
         before = self.state("start")

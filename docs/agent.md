@@ -55,6 +55,22 @@ The run goes as fast as the computer allows and is silent. Its window never take
 
 A game's setup module can define `picture_options(scale, widescreen)`, which returns what its launcher adds to the player's command for that picture. At 1x that should be nothing but the console's own picture. Without the function the adapter asks for the scale and the shape alone. On Linux the server needs `DISPLAY` or `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`. Some clients do not hand them on; put them in the entry's `env` then.
 
+### Try builds on a test PC
+
+A new build would need someone at the PC each time, to set it up and to restart the client. [psxbench.py](../tools/psxbench.py) is for whoever makes the packages: a PC with a graphics card registers it once, and any build can then be tried there from a client. The packages do not contain it.
+
+Give it a folder of its own, with [psxmcp.py](../tools/psxmcp.py) beside it, a folder `builds`, and a Python of 3.10 or later. The folder `app/python` of any package will do for that. The entry for the client:
+
+~~~powershell
+.\python\python.exe -I -B -X utf8 .\psxbench.py --print-config
+~~~
+
+1. Put packages into `builds` as GitHub built them. **builds** lists them with their SHA-256.
+2. **setup** with `{"build":"NAME.zip"}` unpacks one and builds its game, from the copy of the disc that the game installed on that PC has. It only reads the installed game and leaves its saves alone.
+3. **graphics** takes what is described above and asks the adapter of that package.
+
+Everything stays in that folder: the package that was unpacked last and, for each game, a copy of the disc and the built player. Whatever lies in `builds` can be run, so let nobody else write there.
+
 A game whose programs hand state to each other can define `start_options(game, manifest, target, folder)` in its setup module. The adapter appends the options it returns to the player's command. OpenEhrgeiz uses it to start its fighter with the settings its title program writes.
 
 For either protocol, a game-specific launcher may pass `--target system12` with its local load image and adapter options. A standalone [Python agent](../tools/psxagent.py) accepts `Agent(runner, image, target="system12")`. Supply any port-specific media paths through the port's options because the Python agent runs in a temporary directory.
