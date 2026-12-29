@@ -175,6 +175,8 @@ class AgentTest(unittest.TestCase):
                 if (step && atoi(step) > 9) { fputs("step goes up to 9\\n", stderr); psx_game_option_reject("step"); }
                 else if (step) { uint32_t v = (uint32_t)atoi(step); memcpy(psx_ram + 0x20008, &v, 4); }
                 if (psx_game_option("other")) exit(99);
+                const char *tint = psx_picture_option("tint"), *in_game = psx_game_option_in_game();
+                if (tint) printf("tint %s, in the game: %s\\n", tint, in_game ? in_game : "nothing");
             }""")
         runner = self.work / ("options" + EXE)
         self.build(source, runner)
@@ -186,6 +188,11 @@ class AgentTest(unittest.TestCase):
             self.assertEqual(int.from_bytes(ram.read_bytes()[STEP & 0x1FFFFF:][:4], "little"), step)
             reported = [line for line in result.stdout.splitlines() if line.startswith("option: ")]
             self.assertEqual(reported, ["option: " + text for text in given[1::2]])
+        # What only changes the picture is allowed online. One that the game sees is not, also next to such a one.
+        for given, said in ((["tint=red"], "tint red, in the game: nothing"), (["tint=red", "step=2"], "tint red, in the game: step=2")):
+            result = subprocess.run([*run, *(part for text in given for part in ("--option", text))],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual((result.returncode, result.stdout.splitlines()[0]), (6, said), result.stderr)
         for option, message in (("steps=2", "this game has no option steps=2\n"),
                                 ("step=10", "step goes up to 9\nthis game has no option step=10\n")):
             result = subprocess.run([*run, "--option", option], capture_output=True, text=True, timeout=30)

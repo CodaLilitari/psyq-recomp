@@ -19,9 +19,10 @@
  * the corresponding port with a script in headless.c's format. Online, the local user always
  * plays with their primary controls and the session assigns the remote port.
  * --poke FRAME:ADDRESS=VALUE writes a word of main RAM at that frame, as a script's poke line does.
- * --option NAME=VALUE is for the game's own native code; what there is depends on the game.
+ * --option NAME=VALUE is for the game's own native code; what there is depends on the game. Online, only options
+ * that change nothing but the picture are allowed.
  * The window takes up to three quarters of the screen in whole steps of 320x240, and at least three
- * of them; --scale N sets the step. --title names it.
+ * of them; --scale N sets the step. --fullscreen starts without a window. --title names it.
  * --agent and --agent-stdio control a paused offline player. See docs/agent.md for wire formats.
  */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
@@ -312,6 +313,10 @@ static int run_guest(void) {
     psx_bios_init(c);
     if (psx_try_init(c, psx_game_init)) return PSX_RUN_ERROR;
     if (unknown_game_option()) return PSX_RUN_USAGE;
+    if (online_modes && psx_game_option_in_game()) {
+        fprintf(stderr, "the option %s could put online players out of step\n", psx_game_option_in_game());
+        return PSX_RUN_USAGE;
+    }
     /* Board adapters select memory sizes and identify their ROM set during init. */
     if (online_modes) {
         uint64_t identity = psx_net_identity(recomp_functions, recomp_function_count,
@@ -548,6 +553,11 @@ static void update_gpu_title(SDL_Window *window) {
     SDL_SetWindowTitle(window, title);
 }
 
+/* No arrow over the picture in full screen. */
+static void set_fullscreen(SDL_Window *window, int on) {
+    if (SDL_SetWindowFullscreen(window, on != 0)) (on ? SDL_HideCursor : SDL_ShowCursor)();
+}
+
 /* Publish the capture change to the guest under its input lock. Discard
  * queued movement so releasing and recapturing cannot cause a sudden turn. */
 static void capture_mouse(SDL_Window *window, int enable) {
@@ -615,7 +625,7 @@ int main(int argc, char **argv) {
     const char *dump_tex_dir = NULL, *tex_pack_dir = NULL;
     unsigned n_audio_dirs = 0;
     const char *audio_dirs[8], *dump_audio_dir = NULL;
-    int scale = -1, options = 0;     /* -1 = as large as suits the screen */
+    int scale = -1;                  /* -1 = as large as suits the screen */
     int req_renderer = -1;           /* -1 = not said, 0 = auto, 1 = gpu, 2 = cpu */
     int fullscreen = 0;
     int res_scale = 0;               /* 0 = default (4 in gpu mode, 1 in cpu mode) */
@@ -635,7 +645,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) arg_input = argv[++i];
         else if (!strcmp(argv[i], "--input2") && i + 1 < argc) { arg_input2 = argv[++i]; p2_connect = 1; }
         else if (!strcmp(argv[i], "--poke") && i + 1 < argc) { if (!parse_poke_option(&script, argv[++i])) return PSX_RUN_USAGE; }
-        else if (!strcmp(argv[i], "--option") && i + 1 < argc) { if (!parse_game_option(argv[++i])) return PSX_RUN_USAGE; options = 1; }
+        else if (!strcmp(argv[i], "--option") && i + 1 < argc) { if (!parse_game_option(argv[++i])) return PSX_RUN_USAGE; }
         else if (!strcmp(argv[i], "--p2")) p2_connect = 1;
         else if (!strcmp(argv[i], "--stick-dpad")) stick_dpad = 1;
         else if (!strcmp(argv[i], "--gamepad-port") && i + 1 < argc) {
@@ -763,8 +773,8 @@ int main(int argc, char **argv) {
         if (load_input(arg_input2, &script2)) return PSX_RUN_ERROR;
         scripted2 = 1;
     }
-    if (online_req && (script.poke_count || script2.poke_count || options)) {
-        fprintf(stderr, "a poke or a game option could put online players out of step\n");
+    if (online_req && (script.poke_count || script2.poke_count)) {
+        fprintf(stderr, "a poke could put online players out of step\n");
         return PSX_RUN_USAGE;
     }
     if (arg_mscript && load_mouse_script(arg_mscript)) return PSX_RUN_ERROR;
@@ -796,6 +806,7 @@ int main(int argc, char **argv) {
         return PSX_RUN_ERROR;
     }
     SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    if (fullscreen) SDL_HideCursor();
 
     SDL_Renderer *renderer = NULL;
     if (try_gpu) {
@@ -894,7 +905,7 @@ int main(int argc, char **argv) {
                 else running = 0;
             }
             else if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F11)
-                SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+                set_fullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
             else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) {
                 int s = psx_gpu_hw_res_scale(gpu_hw);
                 psx_gpu_hw_set_res_scale(gpu_hw, s < 2 ? 2 : s < 4 ? 4 : s < 6 ? 6 : 1);

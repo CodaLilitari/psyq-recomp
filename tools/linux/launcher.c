@@ -48,6 +48,10 @@ typedef struct options {
     bool enabled[2];
 #endif
 #endif
+#ifdef GAME_PICTURE
+    bool widescreen, plain_3d, smooth_textures, fullscreen;
+    const char *res_scale;
+#endif
     float scale;
 } options;
 
@@ -57,6 +61,15 @@ static int mode_number(const char *name) {
     for (int i = 0; name && i < 3; i++) if (!strcmp(name, modes[i])) return i;
     return -1;
 }
+
+#ifdef GAME_PICTURE
+static const char *const res_scales[] = {"1", "2", "4", "8"};
+
+static int res_scale_number(const char *text) {
+    for (int i = 0; text && i < 4; i++) if (!strcmp(text, res_scales[i])) return i;
+    return -1;
+}
+#endif
 
 static bool number(const char *text, long most) {
     size_t digits = strspn(text, "0123456789");
@@ -70,6 +83,9 @@ static const char *problem(const options *o) {
     if (!o->relay && (o->relay_host || o->room)) return "Room settings require a relay.";
     if (o->mode && mode_number(o->mode) < 0) return "Choose --mode solo, two or mixed.";
     if (o->layout && strcmp(o->layout, "classic") && strcmp(o->layout, "wasd")) return "Choose --kb-layout classic or wasd.";
+#ifdef GAME_PICTURE
+    if (o->res_scale && res_scale_number(o->res_scale) < 0) return "Choose --res-scale 1, 2, 4 or 8.";
+#endif
     const char *address = o->host ? o->host : o->join ? o->join : o->relay;
     if (address) {
         if (o->mode && strcmp(o->mode, "solo")) return "Use one local player for online play.";
@@ -97,12 +113,19 @@ static const char *parse(int argc, char **argv, options *o) {
         {GAME_OPT_IN_1, &o->enabled[0]}, {GAME_OPT_IN_2, &o->enabled[1]},
 #endif
 #endif
+#ifdef GAME_PICTURE
+        {"--widescreen", &o->widescreen}, {"--smooth-textures", &o->smooth_textures}, {"--fullscreen", &o->fullscreen},
+        {"--plain-3d", &o->plain_3d},
+#endif
         {"--setup", &o->setup}, {"--setup-only", &o->prepare}, {"--check-updates", &o->check}, {"--help", &o->help},
         {"--verify-reference", &o->verify}, {"--smoke-test", &o->smoke}, {"--play", &o->play}, {"--relay-host", &o->relay_host}};
     const char *scale = NULL;
     const struct { const char *name; const char **value; } values[] = {
 #ifdef GAME_EDITIONS
         {"--edition", &o->edition}, {"--music", &o->music}, {GAME_ARCHIVE, &o->archive}, {GAME_VARIANT, &o->variant},
+#endif
+#ifdef GAME_PICTURE
+        {"--res-scale", &o->res_scale},
 #endif
         {"--disc", &o->disc}, {"--mode", &o->mode}, {"--kb-layout", &o->layout}, {"--host", &o->host}, {"--join", &o->join},
         {"--relay", &o->relay}, {"--room", &o->room}, {"--input-delay", &o->delay}, {"--preview", &o->preview},
@@ -227,6 +250,13 @@ static void add_player_options(const options *o) {
     if (o->enabled[1]) add(GAME_OPT_IN_2);
 #endif
 #endif
+#ifdef GAME_PICTURE
+    if (o->widescreen) add("--widescreen");
+    add_value("--res-scale", o->res_scale);
+    if (o->plain_3d) add("--plain-3d");
+    if (o->smooth_textures) add("--smooth-textures");
+    if (o->fullscreen) add("--fullscreen");
+#endif
     add_value("--mode", o->mode);
     add_value("--kb-layout", o->layout);
     add_value("--host", o->host);
@@ -340,7 +370,7 @@ static bool lock_game(void) {
 }
 
 /* ---- the pages ---------------------------------------------------------------------------------------------- */
-typedef enum page { MAIN, NETWORK, LOG, CONTROLS, UPDATES, MEDIA } page;
+typedef enum page { MAIN, NETWORK, LOG, CONTROLS, UPDATES, MEDIA, PICTURE } page;
 enum { LINE_EVENT, EXIT_EVENT, FILE_EVENT };
 static Uint32 our_event;
 
@@ -360,6 +390,10 @@ static size_t session_length;
 static float log_scroll;
 static const char *next_program[SDL_arraysize(arguments)];  /* the new release's launcher, to start after this one */
 static char next_path[PATH + 256];
+
+#ifdef GAME_PICTURE
+static struct { bool widescreen, plain_3d, smooth_textures, fullscreen; int sharpness; } picture = {.sharpness = 2};
+#endif
 
 static const char *const roles[] = {"Direct host", "Direct join", "Relay host", "Relay join"};
 
@@ -437,17 +471,47 @@ static bool save_settings(void) {
 #ifdef GAME_EDITIONS
     save_edition(f);
 #endif
+#ifdef GAME_PICTURE
+    fprintf(f, "picture=%s %s %s %s %s\n", picture.widescreen ? "wide" : "tv", res_scales[picture.sharpness],
+            picture.plain_3d ? "plain" : "steady", picture.smooth_textures ? "linear" : "nearest", picture.fullscreen ? "full" : "window");
+#endif
     return !fclose(f);
 }
 
+#ifdef GAME_PICTURE
+/* The line of the picture page. Options on the command line come before all of it. */
+static void load_picture(const char *line, const options *o) {
+    char shape[8], sharpness[8], models[8], textures[8], window_or_not[8];
+    if (o->widescreen || o->plain_3d || o->smooth_textures || o->fullscreen || o->res_scale) {
+        picture.widescreen = o->widescreen;
+        picture.plain_3d = o->plain_3d;
+        picture.smooth_textures = o->smooth_textures;
+        picture.fullscreen = o->fullscreen;
+        if (o->res_scale) picture.sharpness = res_scale_number(o->res_scale);
+    } else if (sscanf(line, "picture=%7s %7s %7s %7s %7s", shape, sharpness, models, textures, window_or_not) == 5 &&
+               res_scale_number(sharpness) >= 0) {
+        picture.widescreen = !strcmp(shape, "wide");
+        picture.sharpness = res_scale_number(sharpness);
+        picture.plain_3d = !strcmp(models, "plain");
+        picture.smooth_textures = !strcmp(textures, "linear");
+        picture.fullscreen = !strcmp(window_or_not, "full");
+    }
+}
+#endif
+
 static void load_settings(options *o) {
-    char lines[10][40] = {{0}};
+    char lines[12][40] = {{0}};
     FILE *f = fopen(in(home, "launcher.ini"), "re");
-    for (int i = 0; f && i < 10 && fgets(lines[i], sizeof lines[i], f); i++) lines[i][strcspn(lines[i], "\r\n")] = 0;
+    for (int i = 0; f && i < 12 && fgets(lines[i], sizeof lines[i], f); i++) lines[i][strcspn(lines[i], "\r\n")] = 0;
     if (f) fclose(f);
     automatic = !strcmp(lines[2], "check-updates");
 #ifdef GAME_EDITIONS
     load_edition(o, lines);
+#endif
+#ifdef GAME_PICTURE
+    int at = 0;
+    while (at < 11 && strncmp(lines[at], "picture=", 8)) at++;
+    load_picture(lines[at], o);
 #endif
     if (!o->mode && mode_number(lines[0]) >= 0) o->mode = modes[mode_number(lines[0])];
     if (!o->layout && !strcmp(lines[1], "wasd")) o->layout = "wasd";
@@ -457,6 +521,13 @@ static options selected(void) {
     options o = {.mode = online ? "solo" : modes[mode], .layout = wasd ? "wasd" : "classic"};
 #ifdef GAME_EDITIONS
     selected_edition(&o);
+#endif
+#ifdef GAME_PICTURE
+    o.widescreen = picture.widescreen;
+    o.plain_3d = picture.plain_3d;
+    o.smooth_textures = picture.smooth_textures;
+    o.fullscreen = picture.fullscreen;
+    o.res_scale = res_scales[picture.sharpness];
 #endif
     if (online) {
         if (connection.role == 0) o.host = connection.address;
@@ -659,6 +730,9 @@ static void main_page(void) {
     }
     if (button("Controls", 40, top + 306, 129, 47, still)) { show(CONTROLS); return; }
     if (button("View log", 178, top + 306, 123, 47, 0)) { read_log(); show(LOG); return; }
+#ifdef GAME_PICTURE
+    if (button("Picture", 310, top + 306, 123, 47, still)) { show(PICTURE); return; }
+#endif
     if (button(setup_label, 510, top + 302, 298, 54, PRIMARY | still)) begin_play();
 }
 
@@ -690,7 +764,11 @@ static void network_page(void) {
                                         "Relay host and port, e.g. relay.example:7847"};
     const float top = BANNER;
     write_text("Online play", 40, top + 19, 768, 24, 1, GAME_TEXT);
+#ifdef GAME_PICTURE
+    write_text("Both players need matching builds and the same screen, 4:3 or 16:9. Use a network or relay you trust.", 40, top + 54, 768, 14, 0, GAME_SOFT);
+#else
     write_text("Both players need matching builds. Use a trusted network or a relay you know.", 40, top + 54, 768, 14, 0, GAME_SOFT);
+#endif
     rows(roles, 4, top + 79, role, true, set_role);
     write_text(labels[role], 40, top + 162, 405, 13, 1, GAME_ACCENT);
     write_text("ROOM CODE", 487, top + 162, 132, 13, 1, role >= 2 ? GAME_ACCENT : GAME_SOFT);
@@ -733,6 +811,33 @@ static void controls_page(void) {
     write_text("The bottom, right, left and top buttons correspond to Cross, Circle, Square and Triangle.", 40, top + 284, 768, 14, 0, GAME_SOFT);
     if (button("Back", 40, top + 312, 127, 44, 0)) show(MAIN);
 }
+
+#ifdef GAME_PICTURE
+static void set_shape(int index) { picture.widescreen = index; }
+static void set_sharpness(int index) { picture.sharpness = index; }
+
+/* The player's own options, and --plain-3d, which the port's setup script translates (docs/packaging.md). */
+static void picture_page(void) {
+    static const char *const shapes[] = {"Original 4:3", "Widescreen 16:9"};
+    static const char *const sharpness[] = {"Console", "2\u00d7", "4\u00d7", "8\u00d7"};
+    const float top = BANNER;
+    write_text("Picture", 40, top + 19, 400, 24, 1, GAME_TEXT);
+    write_text("All of this only changes what you see. The game, its timing and your saves stay the same.", 40, top + 54, 768, 14, 0, GAME_SOFT);
+    write_text("SCREEN", 40, top + 90, 220, 12, 1, GAME_ACCENT);
+    write_text("SHARPNESS", 40, top + 169, 220, 12, 1, GAME_ACCENT);
+    const char before[] = {picture.widescreen, picture.plain_3d, picture.smooth_textures, picture.fullscreen, (char)picture.sharpness};
+    rows(shapes, 2, top + 103, picture.widescreen, true, set_shape);
+    rows(sharpness, 4, top + 182, picture.sharpness, true, set_sharpness);
+    if (check_box("Steady 3D", 40, top + 236, 180, 32, !picture.plain_3d, true)) picture.plain_3d = !picture.plain_3d;
+    if (check_box("Smooth textures", 298, top + 236, 180, 32, picture.smooth_textures, true)) picture.smooth_textures = !picture.smooth_textures;
+    if (check_box("Full screen", 556, top + 236, 180, 32, picture.fullscreen, true)) picture.fullscreen = !picture.fullscreen;
+    const char after[] = {picture.widescreen, picture.plain_3d, picture.smooth_textures, picture.fullscreen, (char)picture.sharpness};
+    if (memcmp(before, after, sizeof before)) save_settings();
+    write_text(GAME_PICTURE, 40, top + 283, 768, 14, 0, GAME_SOFT);
+    if (button("Back", 40, top + 306, 127, 47, 0)) show(MAIN);
+    write_text("During play: F1 sharpness, F2 textures, F3 screen, F11 full screen.", 190, top + 330, 618, 14, 0, GAME_SOFT);
+}
+#endif
 
 static void log_page(void) {
     const float top = BANNER, spacing = 19;
@@ -781,9 +886,13 @@ static void updates_page(void) {
 }
 
 static void run_page(void) {
-    static void (*const pages[])(void) = {main_page, network_page, log_page, controls_page, updates_page,
+    static void (*const pages[])(void) = {
+        [MAIN] = main_page, [NETWORK] = network_page, [LOG] = log_page, [CONTROLS] = controls_page, [UPDATES] = updates_page,
 #ifdef GAME_EDITIONS
-        media_page
+        [MEDIA] = media_page,
+#endif
+#ifdef GAME_PICTURE
+        [PICTURE] = picture_page,
 #endif
     };
     ui.count = 0;
@@ -1025,6 +1134,9 @@ static int preview(options *o) {
     ui.x = ui.y = -1;
     if (!strcmp(o->state, "online")) { set_role(2); set_field(&address, "relay.example:7847"); show(NETWORK); }
     else if (!strcmp(o->state, "controls")) show(CONTROLS);
+#ifdef GAME_PICTURE
+    else if (!strcmp(o->state, "picture")) show(PICTURE);
+#endif
     else if (!strcmp(o->state, "log")) { keep_log("Checking the disc and local installation\u2026"); show(LOG); }
     else if (!strcmp(o->state, "update")) { snprintf(offer, sizeof offer, "v9.9.9"); show_offer(); }
     else if (!strcmp(o->state, "working")) { on_line(SETUP_JOB, "Compiling player (42 of 75)...", false); busy = true; snprintf(setup_label, sizeof setup_label, "Setting up\u2026"); }
@@ -1081,6 +1193,9 @@ static void help(void) {
          "  --play                       Start directly using the selected options\n"
          "  --input-delay FRAMES         Set host delay from 1 to 30 frames\n"
          "  --host PORT | --join HOST[:PORT] | --relay HOST[:PORT] --room CODE [--relay-host]");
+#ifdef GAME_PICTURE
+    puts("  [--widescreen] [--res-scale 1|2|4|8] [--plain-3d] [--smooth-textures] [--fullscreen]");
+#endif
 }
 
 int main(int argc, char **argv) {

@@ -749,7 +749,7 @@ static void receive_all(psx_net *n) {
         n->peers[0].heard = now_ms();
         if (type == WELCOME && size >= HEADER + 12 && !n->ready) {
             if (get64(data + HEADER + 4) != n->identity) {
-                end_session(n, "host is running a different build or projection mode");
+                end_session(n, "the host runs a different build, or only one of you plays in widescreen");
                 continue;
             }
             n->port = data[HEADER];
@@ -771,7 +771,7 @@ static void receive_all(psx_net *n) {
         } else if (type == FULL) {
             end_session(n, "host session is full");
         } else if (type == REFUSED) {
-            end_session(n, "host is running a different build or projection mode");
+            end_session(n, "the host runs a different build, or only one of you plays in widescreen");
         }
     }
 }

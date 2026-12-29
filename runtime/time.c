@@ -15,6 +15,7 @@ void (*psx_game_frame_hook)(psx_cpu *c, uint64_t frame);
 static uint64_t at[PSX_EVENT_COUNT];
 
 /* ---- --option NAME=VALUE: settings of the game's own ------------------------------------------- */
+enum { NOT_ASKED, FOR_THE_GAME, FOR_THE_PICTURE };
 static struct { const char *text; int asked; } options[16];
 
 int psx_game_option_set(const char *text) {
@@ -36,12 +37,19 @@ static const char *option_value(const char *name, int asked) {
     return value;
 }
 
-const char *psx_game_option(const char *name) { return option_value(name, 1); }
-void psx_game_option_reject(const char *name) { option_value(name, 0); }
+const char *psx_game_option(const char *name) { return option_value(name, FOR_THE_GAME); }
+const char *psx_picture_option(const char *name) { return option_value(name, FOR_THE_PICTURE); }
+void psx_game_option_reject(const char *name) { option_value(name, NOT_ASKED); }
 
 const char *psx_game_option_unknown(void) {
     for (unsigned i = 0; i < sizeof options / sizeof options[0] && options[i].text; i++)
-        if (!options[i].asked) return options[i].text;
+        if (options[i].asked == NOT_ASKED) return options[i].text;
+    return NULL;
+}
+
+const char *psx_game_option_in_game(void) {
+    for (unsigned i = 0; i < sizeof options / sizeof options[0] && options[i].text; i++)
+        if (options[i].asked != FOR_THE_PICTURE) return options[i].text;
     return NULL;
 }
 
