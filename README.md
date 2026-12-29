@@ -10,12 +10,12 @@ Preview 6 adds [optional display callbacks](docs/presentation.md). A port can ob
 
 ### OpenEhrgeiz and OpenTerasKasi
 
-[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/latest) and [OpenTerasKasi v0.3.1](https://github.com/CodaLilitari/OpenTerasKasi/releases/tag/v0.3.1) run on Windows 10 and 11 and on Linux, both x64. Each package includes its own graphical launcher, compiler, Python and SDL3. No separate toolkit download is needed.
+[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/latest) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/releases/latest) run on Windows 10 and 11 and on Linux, both x64. Each package includes its own graphical launcher, compiler, Python and SDL3. No separate toolkit download is needed.
 
 | OpenEhrgeiz | OpenTerasKasi |
 | --- | --- |
-| [Windows ZIP](https://github.com/CodaLilitari/OpenEhrgeiz/releases/latest/download/OpenEhrgeiz-US-win64.zip) · [Linux tar.gz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/latest/download/OpenEhrgeiz-US-linux-x64.tar.gz) | [Windows ZIP](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.1/OpenTerasKasi-US-win64.zip) · [Linux tar.gz](https://github.com/CodaLilitari/OpenTerasKasi/releases/download/v0.3.1/OpenTerasKasi-US-linux-x64.tar.gz) |
-| [![OpenEhrgeiz one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenEhrgeiz/main/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/docs/screenshots) | [![OpenTerasKasi one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenTerasKasi/v0.3.1/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenTerasKasi/tree/main/docs/screenshots) |
+| [Windows ZIP](https://github.com/CodaLilitari/OpenEhrgeiz/releases/latest/download/OpenEhrgeiz-US-win64.zip) · [Linux tar.gz](https://github.com/CodaLilitari/OpenEhrgeiz/releases/latest/download/OpenEhrgeiz-US-linux-x64.tar.gz) | [Windows ZIP](https://github.com/CodaLilitari/OpenTerasKasi/releases/latest/download/OpenTerasKasi-US-win64.zip) · [Linux tar.gz](https://github.com/CodaLilitari/OpenTerasKasi/releases/latest/download/OpenTerasKasi-US-linux-x64.tar.gz) |
+| [![OpenEhrgeiz one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenEhrgeiz/main/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenEhrgeiz/tree/main/docs/screenshots) | [![OpenTerasKasi one-time setup](https://raw.githubusercontent.com/CodaLilitari/OpenTerasKasi/main/docs/screenshots/windows-setup.png)](https://github.com/CodaLilitari/OpenTerasKasi/tree/main/docs/screenshots) |
 | US SLUS-00809 · CUE or raw BIN with XA music · System 12 ZIPs for arcade editions | US SLUS-00562 · CUE with all 17 tracks |
 | Guides: [Windows](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) · [Linux](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/linux-launcher.md) | Guides: [Windows](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) · [Linux](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/linux-launcher.md) |
 

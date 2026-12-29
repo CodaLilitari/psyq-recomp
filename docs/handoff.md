@@ -4,7 +4,7 @@
 
 ### The picture
 
-On the main branch, after Preview 6. [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi) is the first port that uses it.
+On the main branch, after Preview 6. [OpenTerasKasi v0.4.0](https://github.com/CodaLilitari/OpenTerasKasi/releases/tag/v0.4.0) is the first release with it.
 
 - **The picture follows a console now.** Both renderers decided in the middle of a pixel what it shows. A console does it at the upper left corner, rounds texels and colors to the nearest, and dithers before it blends. The rules were measured on captures and are tested against them ([architecture](architecture.md#the-picture-measured)). **A port that moves to this version has to look at its reference frames and record them again.** Cycles, sound and the other counters of OpenTerasKasi's eight recorded runs did not change.
 - **Cinema movies keep their shape.** A movie of 128 lines was stretched over the whole window in 4:3 and in widescreen ([architecture](architecture.md#4-what-exists)).
@@ -15,7 +15,7 @@ On the main branch, after Preview 6. [OpenTerasKasi](https://github.com/CodaLili
 - **Builds from before this change are refused online.** Their function tables are the same, so they used to connect, and the first check found another picture in video memory. The handshake now includes [a number for the runtime's own behavior](architecture.md#4-what-exists).
 - **`--frame-window WxH`** next to `--frame` writes the window as it looks, bars included. In full screen the mouse pointer is hidden.
 
-**Not done.** The new shaders have only run in Vulkan. They are compiled for Direct3D 12 as well, but the tests here have no SDL3 on Windows. The games' `Packages` workflows draw with Direct3D 12 on GitHub. The texture cache and the older GPU's coarser colors are not modelled. The `tests/gpu/raster` folder of [nugget](https://github.com/pcsx-redux/nugget) (MIT) has many more values measured on a console, among them blended and dithered polygons and steep edges. They have not been compared with this renderer.
+**Not done.** The new shaders have drawn a whole game in Vulkan, and in Direct3D 12 only the small program of OpenTerasKasi's `Packages` workflow. Both were software drivers. Nobody has reported from a graphics card yet. The texture cache and the older GPU's coarser colors are not modelled. The `tests/gpu/raster` folder of [nugget](https://github.com/pcsx-redux/nugget) (MIT) has many more values measured on a console, among them blended and dithered polygons and steep edges. They have not been compared with this renderer.
 
 ### OpenMKSF's launcher
 
