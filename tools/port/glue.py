@@ -309,6 +309,35 @@ class Symbols:
             repeated |= found << i * size
         return repeated & (1 << 64) - 1
 
+    def bytes_of(self, kind: str) -> int:
+        """how many a type takes, 0 if that is not known"""
+        kind = re.sub(r"\bconst\b", "", kind).strip()
+        if kind.startswith("REF(") or kind == "ref":
+            return 4
+        name = re.fullmatch(r"struct (\w+)", kind)
+        if name:
+            size = self.sizes.get(name[1], "")
+            return int(size, 0) if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", size) else 0
+        return 0 if kind == "void" else 1 if re.search(r"\bchar|int8_t", kind) else 2 if re.search(r"\bshort|int16_t", kind) else 4
+
+    def addresses_in(self, kind: str, most: int = 400) -> dict[int, str]:
+        """{offset: what the address there leads to} for a structure and those in it"""
+        name, found = re.fullmatch(r"(?:const )?struct (\w+)", kind.strip()), {}
+        for at, (inner, _, dimensions) in sorted(self.structs.get(name[1], {}).items()) if name else ():
+            many = 1
+            for c in re.findall(r"\[(\w+)\]", dimensions):
+                many *= int(c, 0) if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", c) else 1
+            leads, step = re.fullmatch(r"REF\((.*)\)", inner), self.bytes_of(inner)
+            for i in range(many if step else 0):
+                if len(found) >= most:
+                    break
+                if leads:
+                    found[at + i * step] = leads[1]
+                elif inner.startswith("struct "):
+                    for offset, to in self.addresses_in(inner, most - len(found)).items():
+                        found[at + i * step + offset] = to
+        return found
+
     def sources(self) -> list[Path]:
         return sorted(self.folder.glob("*.c"))
 
@@ -470,9 +499,33 @@ def shapes(symbols: Symbols, only: set[int] | None = None) -> str:
                     f"{{{', '.join(types) or '0'}}}, "
                     f"{{{', '.join(sizes) or '0'}}}, {{{', '.join(pads) or '0'}}}, {{{', '.join(str(low) for low, _ in limits)}}}, "
                     f"{{{', '.join(str(high) for _, high in limits)}}}}},\n")
-    return HEAD + '#include "spy.h"\n#include "port.h"\n' + "".join(f'#include "{h}"\n' for h in headers) + \
-        "\nconst port_shape port_shapes[] = {\n" + "".join(rows) + "    {0}\n};\n" \
-        f"const unsigned port_shape_count = {len(rows)}, port_type_count = {len(numbers) + 1};\n"
+    text = [HEAD + '#include "spy.h"\n#include "port.h"\n' + "".join(f'#include "{h}"\n' for h in headers),
+            "\nconst port_shape port_shapes[] = {\n", *rows, f"    {{0}}\n}};\nconst unsigned port_shape_count = {len(rows)};\n"]
+    if only is None:
+        text += _types(symbols, numbers, number)
+    return "".join(text)
+
+
+def _types(symbols: Symbols, numbers: dict[str, int], number: Callable[[str], int]) -> list[str]:
+    """what the types lead to that have a number, and the game's data"""
+    data = []
+    for d in sorted(symbols.data.values(), key=lambda d: d.key):
+        step, many = symbols.bytes_of(d.type), 1
+        for c in re.findall(r"\[(\w+)\]", d.dimensions):
+            many *= int(c, 0) if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", c) else 1
+        kind, leads = number(f"{d.type}*") if d.type.startswith("struct ") else 0, number(d.type)
+        if step and (kind or leads):
+            data.append(f"    {{0x{d.key & MASK:08X}u, {d.key >> 32}, {step}, {many}, {kind}, {leads}}},\n")
+    fields, types, done = [], ["    {0, 0, 0},\n"], 0
+    while done < len(numbers):                              # what they lead to gets numbers on the way
+        kind = list(numbers)[done]
+        done += 1
+        found = symbols.addresses_in(kind)
+        types.append(f"    {{{symbols.bytes_of(kind)}, {len(fields)}, {len(found)}}},\n")
+        fields += [f"    {{{offset}, {number(f'REF({to})')}}},\n" for offset, to in sorted(found.items())]
+    return ["const port_field port_fields[] = {\n", *fields, "    {0, 0}\n};\nconst port_type port_types[] = {\n", *types,
+            "};\nconst port_datum port_data[] = {\n", *data, f"    {{0}}\n}};\nconst unsigned port_datum_count = {len(data)}, "
+            f"port_type_count = {len(types)};\n"]
 
 
 def write_if_changed(path: Path, text: str) -> bool:

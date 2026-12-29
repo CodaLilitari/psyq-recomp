@@ -90,8 +90,10 @@ class Watch:
         self.functions = sorted({*program.own, *program.replaced} - kept)
         self.number = {k: i for i, k in enumerate(self.functions)}
         # By content: checkouts of the toolkit that differ can work in the same folder without rebuilding all the time.
+        # The same goes for checkouts of the game whose settings differ, or what they take for its own code.
         runtime = KIT / "runtime"
-        self.folder = program.game.work / edition.name / f"watched-{digest([runtime / 'psx.h', *(KIT / 'recomp').rglob('*.py')])}"
+        made_by = digest([runtime / "psx.h", *(KIT / "recomp").rglob("*.py")]) + json.dumps(self.config(), sort_keys=True)
+        self.folder = program.game.work / edition.name / f"watched-{hashlib.sha256(made_by.encode()).hexdigest()[:10]}"
         self.programs = self.folder / f"programs-{digest([*HERE.glob('*.[ch]'), *runtime.glob('*.[ch]'), *program.game.sources()])}"
 
     # ---- the recompiled code ------------------------------------------------------------------------------------

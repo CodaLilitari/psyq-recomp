@@ -1051,7 +1051,7 @@ def main(game, command, argv):
     elif command == "uses":
         spans = []
         for text in args.what:
-            low, _, high = text.partition("-")
+            low, _, high = re.sub(r"\b\w+:", "", text).partition("-")          # an overlay's name changes nothing here
             a = reader.symbols.address_of(low)
             a = int(low, 16) if a is None else a
             spans.append((a, int(high, 16) if high else a + 1))
