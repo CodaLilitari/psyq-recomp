@@ -391,25 +391,27 @@ static int side(const vtx *a, const vtx *b, int x, int y) {
 /* With the inside on the right, an edge that goes up is a left edge, and a level one that goes right a top edge. */
 static int left_or_top(const vtx *a, const vtx *b) { return b->y < a->y || (b->y == a->y && b->x > a->x); }
 
-static int further_left(const vtx *a, const vtx *b) { return a->x < b->x || (a->x == b->x && a->y < b->y); }
+/* Where a triangle's texels and colours are counted from: its leftmost corner. Of two that are equally far left it is
+ * the one that comes after the other on the way around, in the order in which the command gives the corners. */
+static int starting_corner(const vtx p[3]) {
+    int left = p[1].x < p[0].x;
+    if (p[2].x < p[left].x) left = 2;
+    int next = (left + 1) % 3;
+    return p[next].x == p[left].x ? next : left;
+}
 
 /* A pixel belongs to a triangle if its upper left corner lies inside, or on a left or top edge. Texel and
- * colour are what the triangle has at that corner, to the nearest. They are counted from the leftmost corner
- * of the triangle, with steps to the right and down that are cut to 1/4096. */
+ * colour are what the triangle has at that corner, to the nearest. They are counted from its starting corner,
+ * with steps to the right and down that are cut to 1/4096. */
 static void draw_triangle(vtx a, vtx b, vtx c, int textured, int raw, int abe, int gouraud,
                           uint32_t tpage, uint32_t clut) {
-    vtx p[3] = {a, b, c};
-    if (too_big(p, 3)) return;
-    int area = side(&p[0], &p[1], p[2].x, p[2].y);
+    const vtx sent[3] = {a, b, c};
+    if (too_big(sent, 3)) return;
+    int area = side(&a, &b, c.x, c.y);
     if (!area) return;
-    if (area < 0) {   /* walk every triangle in the same (positive) winding */
-        p[1] = c; p[2] = b;
-        area = -area;
-    }
-    while (further_left(&p[1], &p[0]) || further_left(&p[2], &p[0])) {
-        vtx first = p[0];
-        p[0] = p[1]; p[1] = p[2]; p[2] = first;
-    }
+    int start = starting_corner(sent), turn = area < 0;   /* walk every triangle in the same (positive) winding */
+    const vtx p[3] = {sent[start], sent[(start + 1 + turn) % 3], sent[(start + 2 - turn) % 3]};
+    if (turn) area = -area;
     int x1 = p[0].x, x2 = p[1].x > p[2].x ? p[1].x : p[2].x, y1 = p[0].y, y2 = p[0].y;
     for (int i = 1; i < 3; i++) {
         if (p[i].y < y1) y1 = p[i].y;

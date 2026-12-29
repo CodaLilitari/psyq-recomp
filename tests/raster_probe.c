@@ -163,7 +163,24 @@ static void coloured(void) {
     save("coloured");
 }
 
+/* Two triangles alike, with two corners equally far left, sent in both directions around. 32 rows of a texture lie over
+ * 28 lines, so that line 14 falls exactly between rows 15 and 16. Not a scene from there either, see test_raster.py. */
+static void corners(void) {
+    clear(0);
+    put(0xa0000000); at(640, 0); at(2, 32);
+    for (uint32_t row = 0; row < 32; row++) put((row + 1) << 16 | (row + 1));
+    static const int way[2][3][2] = {{{0, 0}, {40, 0}, {0, 28}}, {{0, 0}, {0, 28}, {40, 0}}};
+    for (int i = 0; i < 2; i++) {
+        put(0x25000000);
+        for (int k = 0; k < 3; k++) {
+            at(64 * i + way[i][k][0], way[i][k][1]);
+            put((way[i][k][1] ? 31u << 8 : 0) | (k == 1 ? (PAGE_15BIT | 640 / 64) << 16 : 0));
+        }
+    }
+    save("corners");
+}
+
 int main(void) {
-    triangle(); quads(); steps(); lines(); transparency(); flips(); coloured();
+    triangle(); quads(); steps(); lines(); transparency(); flips(); coloured(); corners();
     return 0;
 }
