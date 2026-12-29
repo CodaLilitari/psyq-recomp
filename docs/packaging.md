@@ -30,6 +30,8 @@ A port that has `launcher/launcher.c` gets that as its launcher, in both package
 - The port also has `launcher/icon.ico` for Windows, one `launcher/Start here.txt`, and any tables the launcher and `setup_game.py` read as `launcher/*.tsv`. They go into `app/`.
 - **On Windows** SDL3.dll is in `app/engine`, not beside the launcher. It is linked to load late, so the launcher loads it by its path first (`wWinMain` in OpenMKSF's).
 - **The Windows package can be built on Linux**, with the same release of the compiler made for Linux, which `get_build_tools.py linux` downloads. One job can build both.
+- **On Windows other programs can read the page and press its buttons:** screen readers, tests, agents. `ui.h` writes down every text, button and field while it draws them, and [windows/access.h](../tools/windows/access.h) answers with them through Microsoft Active Accessibility, which UI Automation reads too. A press takes the way of the Enter key and works while the window is in the background. A port gets this without doing anything. It can say more with `CHOICE`, for buttons of which one is chosen, and with `named`, for a button whose label needs the row it stands in (*The dead: Stay*).
+- **A press counts where Windows says it was.** SDL puts it where it last saw the mouse. When the pointer has just jumped into the window, as remote control does it, that could be another button.
 - `PAGES` in `setup_game.py` names the pages that [check_package.py](../tests/check_package.py) has the launcher draw.
 
 ## Additional editions
