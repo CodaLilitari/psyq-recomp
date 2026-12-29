@@ -12,6 +12,7 @@ On the main branch, after Preview 6. [OpenTerasKasi](https://github.com/CodaLili
 - **Options that only change the picture** (`psx_picture_option`) are allowed online, and each player has their own. Peers with different screen shapes are refused before the first frame, now with a message that says so.
 - **The Linux launcher has a Picture page** for games that ask for one ([packaging.md](packaging.md#the-picture-page)).
 - **Widescreen needs the hardware renderer.** With the software renderer, chosen or for want of a driver, the projection now stays the console's and the player says so. It used to stay wide, and everything in 3D was squeezed.
+- **Builds from before this change are refused online.** Their function tables are the same, so they used to connect, and the first check found another picture in video memory. The handshake now includes [a number for the runtime's own behavior](architecture.md#4-what-exists).
 - **`--frame-window WxH`** next to `--frame` writes the window as it looks, bars included. In full screen the mouse pointer is hidden.
 
 **Not done.** A window with a picture has only been looked at with Vulkan; Direct3D 12 runs in the tests on GitHub. The texture cache and the older GPU's coarser colors are not modelled. The `tests/gpu/raster` folder of [nugget](https://github.com/pcsx-redux/nugget) (MIT) has many more values measured on a console, among them blended and dithered polygons and steep edges. They have not been compared with this renderer.

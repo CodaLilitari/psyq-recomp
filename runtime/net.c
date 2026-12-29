@@ -873,6 +873,11 @@ static uint64_t fnv_u64(uint64_t h, uint64_t v) {
     return h;
 }
 
+/* What the runtime itself leaves behind for the same program and the same buttons, be it one pixel of video memory
+ * or one cycle. Count it up with every such change. Otherwise builds from before and after connect, for their
+ * function tables are the same, and are out of step at the first check. */
+enum { RUNTIME_WORLD = 2 };          /* 2: the drawing rules of 29 December 2026 */
+
 uint64_t psx_net_identity(const psx_function *funcs, unsigned func_count,
                           const psx_overlay *const *overlays, unsigned overlay_count,
                           uint32_t entry) {
@@ -885,6 +890,7 @@ uint64_t psx_net_identity(const psx_function *funcs, unsigned func_count,
     if (psx_memory_ram_4mb() || psx_gpu_vram_2mb())
         h = fnv_u64(h, ((uint64_t)(uint32_t)psx_memory_ram_4mb() << 1) | (uint64_t)(uint32_t)psx_gpu_vram_2mb());
     if (extra_identity) h = fnv_u64(h, extra_identity);
+    h = fnv_u64(h, RUNTIME_WORLD);
     h = fnv_u64(h, entry);
     h = fnv_u64(h, func_count);
     for (unsigned i = 0; i < func_count; i++) h = fnv_u64(h, funcs[i].address);

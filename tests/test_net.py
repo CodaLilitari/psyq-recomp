@@ -37,6 +37,13 @@ static void fail(const char *msg) {
 static uint64_t board_value = 7;
 static uint64_t board_state(void) { return board_value; }
 
+/* What a build from before 29 December 2026 answers for the same program. */
+static uint64_t older_identity(uint32_t entry) {
+    uint64_t h = 14695981039346656037ull, words[] = {(uint64_t)1 << 32 | 1, entry, 0, 0};
+    for (int i = 0; i < 4; i++) h = (h ^ words[i]) * 1099511628211ull;
+    return h;
+}
+
 static int run_pair(int use_relay, uint16_t relay_port, int force_desync, int wrong_ident) {
     char err[256] = "";
     uint64_t ident = psx_net_identity(NULL, 0, NULL, 0, 0x80010000u);
@@ -44,6 +51,7 @@ static int run_pair(int use_relay, uint16_t relay_port, int force_desync, int wr
     if (wrong_ident == 3) psx_net_extension(0x12345678u, board_state);
     uint64_t remote = psx_net_identity(NULL, 0, NULL, 0, 0x80010000u);
     if (wrong_ident == 1) remote ^= 1ull;
+    if (wrong_ident == 4) remote = older_identity(0x80010000u);
     psx_net *host = NULL, *guest = NULL;
     if (use_relay) {
         char srv[64];
@@ -187,6 +195,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "projection")) return run_pair(0, 0, 0, 2);
     if (!strcmp(argv[1], "board")) return run_pair(0, 0, 0, 3);
     if (!strcmp(argv[1], "refused")) return run_pair(0, 0, 0, 1);
+    if (!strcmp(argv[1], "older")) return run_pair(0, 0, 0, 4);
     if (!strcmp(argv[1], "relay") && argc >= 3) return run_pair(1, (uint16_t)atoi(argv[2]), 0, 0);
     if (!strcmp(argv[1], "p2")) return test_p2_libpad();
     fail("unknown mode");
@@ -247,6 +256,11 @@ class NetplayRuntimeTests(unittest.TestCase):
 
     def test_external_identity_refusal(self):
         r = self._run("board")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_runtime_that_draws_differently_is_refused(self):
+        """The same functions, but another picture in video memory: refused, not out of step at the first check."""
+        r = self._run("older")
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_build_identity_refusal(self):
