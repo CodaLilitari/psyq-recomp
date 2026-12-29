@@ -166,6 +166,8 @@ typedef struct psx_gpu_hw_draw_state {
     uint8_t mask_set;    /* GP0(E6h) bit 0 */
     uint8_t mask_check;  /* GP0(E6h) bit 1 */
     uint8_t is_rect;     /* 1 = rectangle/sprite */
+    uint8_t is_line;     /* 1 = half of a line, drawn as a narrow rectangle */
+    uint8_t is_half;     /* 1 = half of a polygon with four corners */
     uint32_t packet;     /* guest address of the command's first word; 0 if it was not read from memory */
     int16_t origin_x, origin_y;   /* the drawing offset, GP0(E5h) */
 } psx_gpu_hw_draw_state;

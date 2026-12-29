@@ -6,10 +6,10 @@
  * Commands"), and a frame can be written out from the display area for checks. The primitives
  * are drawn into it by a CPU renderer: polygons (two triangles to a quad), lines and
  * rectangles, flat, gouraud and textured, with the drawing area and offset, texture pages,
- * CLUTs and windows, semi-transparency, dithering and the mask bit. Colours travel as 8-bit
- * channels (a 5-bit channel expands by bit replication); modulation, blending and the final
- * 24-to-15-bit conversion follow psx-spx's formulas, and interpolation is integer barycentric
- * at pixel centres with the top-left rule, so a run is the same every time. GP1 commands set
+ * CLUTs and windows, semi-transparency, dithering and the mask bit. Which pixels a shape covers,
+ * and how texels and colours are stepped, multiplied, dithered and blended, was measured on
+ * captures of a console's VRAM (docs/architecture.md, "The picture, measured"). It is all whole
+ * numbers, so a run is the same every time. GP1 commands set
  * what GPUSTAT shows. The GPU is always ready for commands and DMA. The vblank interrupt comes
  * at line 240 of every 263-line NTSC frame.
  */
@@ -269,12 +269,11 @@ static void copy_vram(void) {
 
 /* ---- the renderer (psx-spx, "GPU Render Polygon/Line/Rectangle Commands" and "GPU Rendering
  * Attributes") ----------------------------------------------------------------------------------- */
-typedef struct col { int r, g, b; } col;                 /* 8-bit channels, unclamped while blending */
+typedef struct col { int r, g, b; } col;                 /* 8-bit channels */
 typedef struct vtx { int x, y, u, v; col c; } vtx;
 
 static int s11(uint32_t v) { v &= 0x7FF; return (v & 0x400) ? (int)v - 0x800 : (int)v; }
 static int clamp255(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
-static int expand5(uint32_t c) { return (int)((c << 3) | (c >> 2)); }
 static col col24(uint32_t word) { col c = {(int)(word & 0xFF), (int)(word >> 8 & 0xFF), (int)(word >> 16 & 0xFF)}; return c; }
 
 static int draw_x1(void) { return (int)(draw_env[3] & 0x3FF); }
@@ -300,7 +299,8 @@ static void display_rect(uint32_t *dx, uint32_t *dy, uint32_t *w, uint32_t *h) {
 
 static const int8_t dither_table[4][4] = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}};
 
-/* One pixel of a primitive: clip, display-area and mask rules, semi-transparency, dither. */
+/* One pixel of a primitive: clip, display-area and mask rules, dither, semi-transparency. The
+ * dither pattern is added and the colour cut to five bits before it is blended, not after. */
 static void plot(int x, int y, col f, int semi, int abr, int dither, int tex_bit15) {
     if (x < draw_x1() || x > draw_x2() || y < draw_y1() || y > draw_y2()) return;
     int interlace480 = interlaced_480();
@@ -311,17 +311,14 @@ static void plot(int x, int y, col f, int semi, int abr, int dither, int tex_bit
     }
     uint16_t *at = vram_at((uint32_t)x, (uint32_t)y);
     if (mask_check() && (*at & 0x8000)) return;
-    if (semi) {
-        int b[3] = {expand5(*at & 0x1F), expand5(*at >> 5 & 0x1F), expand5(*at >> 10 & 0x1F)};
-        int *fc[3] = {&f.r, &f.g, &f.b};
-        for (int i = 0; i < 3; i++) {
-            int v = *fc[i];
-            *fc[i] = abr == 0 ? (b[i] + v) / 2 : abr == 1 ? b[i] + v : abr == 2 ? b[i] - v : b[i] + v / 4;
-        }
-    }
     int off = dither ? dither_table[y & 3][x & 3] : 0;
-    uint16_t pixel = (uint16_t)((clamp255(f.r + off) >> 3) | ((clamp255(f.g + off) >> 3) << 5) |
-                                ((clamp255(f.b + off) >> 3) << 10));
+    int c[3] = {clamp255(f.r + off) >> 3, clamp255(f.g + off) >> 3, clamp255(f.b + off) >> 3};
+    for (int i = 0; semi && i < 3; i++) {
+        int b = *at >> (5 * i) & 0x1F;
+        int v = abr == 0 ? (b + c[i]) / 2 : abr == 1 ? b + c[i] : abr == 2 ? b - c[i] : b + c[i] / 4;
+        c[i] = v < 0 ? 0 : v > 31 ? 31 : v;
+    }
+    uint16_t pixel = (uint16_t)(c[0] | c[1] << 5 | c[2] << 10);
     if (mask_set() || tex_bit15) pixel |= 0x8000;
     *at = pixel;
     if (psx_gpu_hw) {
@@ -357,13 +354,13 @@ static int fetch_texel(int u, int v, uint32_t tpage, uint32_t clut, uint16_t *ou
     return colour != 0;
 }
 
+/* The texel's five bits times the colour. A colour of 128 leaves the texel as it is, like a raw one. */
 static col texel_col(uint16_t tex, col vcol, int raw) {
-    col t = {expand5(tex & 0x1F), expand5(tex >> 5 & 0x1F), expand5(tex >> 10 & 0x1F)};
-    if (raw) return t;
-    t.r = clamp255(t.r * vcol.r / 128);
-    t.g = clamp255(t.g * vcol.g / 128);
-    t.b = clamp255(t.b * vcol.b / 128);
-    return t;
+    if (raw) vcol.r = vcol.g = vcol.b = 128;
+    vcol.r = clamp255((tex & 0x1F) * vcol.r / 16);
+    vcol.g = clamp255((tex >> 5 & 0x1F) * vcol.g / 16);
+    vcol.b = clamp255((tex >> 10 & 0x1F) * vcol.b / 16);
+    return vcol;
 }
 
 static vtx read_vertex(uint32_t word) {
@@ -386,70 +383,82 @@ static int too_big(const vtx *vs, int n) {
     return maxx - minx > 1023 || maxy - miny > 511;
 }
 
-/* too_big limits deltas to 1023 x 511 before doubling. Even a weighted 8-bit
- * channel fits a signed int (the three nonnegative weights sum to area). */
-static int edge2(int ax, int ay, int bx, int by, int px, int py) {
-    return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+/* Positive to the right of the way from a to b, in rows that count downwards. */
+static int side(const vtx *a, const vtx *b, int x, int y) {
+    return (b->x - a->x) * (y - a->y) - (b->y - a->y) * (x - a->x);
 }
 
-static int top_left(int ax, int ay, int bx, int by) { return by < ay || (by == ay && bx > ax); }
+/* With the inside on the right, an edge that goes up is a left edge, and a level one that goes right a top edge. */
+static int left_or_top(const vtx *a, const vtx *b) { return b->y < a->y || (b->y == a->y && b->x > a->x); }
 
+static int further_left(const vtx *a, const vtx *b) { return a->x < b->x || (a->x == b->x && a->y < b->y); }
+
+/* A pixel belongs to a triangle if its upper left corner lies inside, or on a left or top edge. Texel and
+ * colour are what the triangle has at that corner, to the nearest. They are counted from the leftmost corner
+ * of the triangle, with steps to the right and down that are cut to 1/4096. */
 static void draw_triangle(vtx a, vtx b, vtx c, int textured, int raw, int abe, int gouraud,
                           uint32_t tpage, uint32_t clut) {
-    vtx vs[3] = {a, b, c};
-    if (too_big(vs, 3)) return;
-    int ax = 2 * a.x, ay = 2 * a.y, bx = 2 * b.x, by = 2 * b.y, cx = 2 * c.x, cy = 2 * c.y;
-    int area = edge2(ax, ay, bx, by, cx, cy);
+    vtx p[3] = {a, b, c};
+    if (too_big(p, 3)) return;
+    int area = side(&p[0], &p[1], p[2].x, p[2].y);
     if (!area) return;
     if (area < 0) {   /* walk every triangle in the same (positive) winding */
-        vtx tv = vs[1]; vs[1] = vs[2]; vs[2] = tv;
-        int ti = bx; bx = cx; cx = ti; ti = by; by = cy; cy = ti;
+        p[1] = c; p[2] = b;
         area = -area;
     }
-    int minx = vs[0].x, maxx = vs[0].x, miny = vs[0].y, maxy = vs[0].y;
-    for (int i = 1; i < 3; i++) {
-        if (vs[i].x < minx) minx = vs[i].x;
-        if (vs[i].x > maxx) maxx = vs[i].x;
-        if (vs[i].y < miny) miny = vs[i].y;
-        if (vs[i].y > maxy) maxy = vs[i].y;
+    while (further_left(&p[1], &p[0]) || further_left(&p[2], &p[0])) {
+        vtx first = p[0];
+        p[0] = p[1]; p[1] = p[2]; p[2] = first;
     }
-    if (minx < draw_x1()) minx = draw_x1();
-    if (miny < draw_y1()) miny = draw_y1();
-    if (maxx > draw_x2()) maxx = draw_x2();
-    if (maxy > draw_y2()) maxy = draw_y2();
+    int x1 = p[0].x, x2 = p[1].x > p[2].x ? p[1].x : p[2].x, y1 = p[0].y, y2 = p[0].y;
+    for (int i = 1; i < 3; i++) {
+        if (p[i].y < y1) y1 = p[i].y;
+        if (p[i].y > y2) y2 = p[i].y;
+    }
+    x2--; y2--;       /* the right and bottom edges are outside */
+    if (x1 < draw_x1()) x1 = draw_x1();
+    if (y1 < draw_y1()) y1 = draw_y1();
+    if (x2 > draw_x2()) x2 = draw_x2();
+    if (y2 > draw_y2()) y2 = draw_y2();
+
+    /* too_big keeps every product below 2^31. The sums may wrap on the way, but what counts lies in 0..255. */
+    enum { RED, GREEN, BLUE, U, V, VALUES };
+    int corner[3][VALUES];
+    for (int i = 0; i < 3; i++)
+        corner[i][RED] = p[i].c.r, corner[i][GREEN] = p[i].c.g, corner[i][BLUE] = p[i].c.b, corner[i][U] = p[i].u, corner[i][V] = p[i].v;
+    int bx = p[1].x - p[0].x, by = p[1].y - p[0].y, cx = p[2].x - p[0].x, cy = p[2].y - p[0].y;
+    uint32_t row[VALUES], right[VALUES], down[VALUES];
+    for (int i = 0; i < VALUES; i++) {
+        int to_b = corner[1][i] - corner[0][i], to_c = corner[2][i] - corner[0][i];
+        right[i] = (uint32_t)((to_b * cy - to_c * by) * 4096 / area);
+        down[i] = (uint32_t)((to_c * bx - to_b * cx) * 4096 / area);
+        row[i] = (uint32_t)corner[0][i] * 4096u + 2048u + (uint32_t)(x1 - p[0].x) * right[i] + (uint32_t)(y1 - p[0].y) * down[i];
+    }
+    int edge[3], outside[3];
+    for (int i = 0; i < 3; i++) {
+        const vtx *from = &p[i], *to = &p[(i + 1) % 3];
+        edge[i] = side(from, to, x1, y1);
+        outside[i] = !left_or_top(from, to);
+    }
     int dither = ((draw_env[1] >> 9) & 1) && (gouraud || (textured && !raw));
     int abr = (tpage >> 5) & 3;
-    /* Increment the edge equations by one pixel at a time. The top-left bias
-     * only affects coverage, never interpolation. */
-    int px = 2 * minx + 1, py = 2 * miny + 1;
-    int row0 = edge2(bx, by, cx, cy, px, py), bias0 = !top_left(bx, by, cx, cy);
-    int row1 = edge2(cx, cy, ax, ay, px, py), bias1 = !top_left(cx, cy, ax, ay);
-    int row2 = edge2(ax, ay, bx, by, px, py), bias2 = !top_left(ax, ay, bx, by);
-    for (int y = miny; y <= maxy; y++) {
-        int w0 = row0, w1 = row1, w2 = row2;
-        row0 += 2 * (cx - bx);
-        row1 += 2 * (ax - cx);
-        row2 += 2 * (bx - ax);
-        for (int x = minx; x <= maxx; x++, w0 += 2 * (by - cy), w1 += 2 * (cy - ay), w2 += 2 * (ay - by)) {
-            if (w0 < bias0 || w1 < bias1 || w2 < bias2) continue;
-            col f = vs[0].c;
-            if (gouraud) {
-                f.r = (vs[0].c.r * w0 + vs[1].c.r * w1 + vs[2].c.r * w2) / area;
-                f.g = (vs[0].c.g * w0 + vs[1].c.g * w1 + vs[2].c.g * w2) / area;
-                f.b = (vs[0].c.b * w0 + vs[1].c.b * w1 + vs[2].c.b * w2) / area;
+    for (int y = y1; y <= y2; y++) {
+        int e0 = edge[0], e1 = edge[1], e2 = edge[2];
+        uint32_t at[VALUES];
+        memcpy(at, row, sizeof at);
+        for (int x = x1; x <= x2; x++) {
+            if (e0 >= outside[0] && e1 >= outside[1] && e2 >= outside[2]) {
+                col f = {(int)(at[RED] >> 12), (int)(at[GREEN] >> 12), (int)(at[BLUE] >> 12)};
+                uint16_t tex = 0;
+                if (!textured) plot(x, y, f, abe, abr, dither, 0);
+                else if (fetch_texel((int)(at[U] >> 12), (int)(at[V] >> 12), tpage, clut, &tex))
+                    plot(x, y, texel_col(tex, f, raw), abe && tex >> 15, abr, dither, tex >> 15);
             }
-            int semi = abe, tex15 = 0;
-            if (textured) {
-                int u = (vs[0].u * w0 + vs[1].u * w1 + vs[2].u * w2) / area;
-                int v = (vs[0].v * w0 + vs[1].v * w1 + vs[2].v * w2) / area;
-                uint16_t tex;
-                if (!fetch_texel(u, v, tpage, clut, &tex)) continue;
-                tex15 = (tex >> 15) & 1;
-                semi = abe && tex15;
-                f = texel_col(tex, f, raw);
-            }
-            plot(x, y, f, semi, abr, dither, tex15);
+            e0 -= p[1].y - p[0].y; e1 -= p[2].y - p[1].y; e2 -= p[0].y - p[2].y;
+            for (int i = 0; i < VALUES; i++) at[i] += right[i];
         }
+        edge[0] += p[1].x - p[0].x; edge[1] += p[2].x - p[1].x; edge[2] += p[0].x - p[2].x;
+        for (int i = 0; i < VALUES; i++) row[i] += down[i];
     }
 }
 
@@ -469,6 +478,7 @@ static void hw_fill_state(psx_gpu_hw_draw_state *st, int textured, int raw, int 
     st->mask_set = (uint8_t)mask_set();
     st->mask_check = (uint8_t)mask_check();
     st->is_rect = (uint8_t)is_rect;
+    st->is_line = st->is_half = 0;
     st->packet = command_from;
     st->origin_x = (int16_t)draw_off_x();
     st->origin_y = (int16_t)draw_off_y();
@@ -487,6 +497,7 @@ static psx_gpu_hw_vtx hw_make_vtx(float x, float y, float u, float v, col c) {
 static void hw_emit_segment(vtx a, vtx b, int abe) {
     psx_gpu_hw_draw_state st;
     hw_fill_state(&st, 0, 0, abe, (draw_env[1] >> 9) & 1, 0, draw_env[1], 0);
+    st.is_line = 1;
     if (st.clip_x2 < st.clip_x1 || st.clip_y2 < st.clip_y1) return;
     int dx = b.x - a.x, dy = b.y - a.y;
     int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
@@ -523,29 +534,27 @@ static void hw_emit_segment(vtx a, vtx b, int abe) {
     psx_gpu_hw->on_tri(t1, &st);
 }
 
+/* A line takes one step for each pixel of its longer side and the nearest pixel across. Exactly between two it
+ * takes the left one, or of two rows the one further along. Both ends are drawn. */
 static void draw_segment(vtx a, vtx b, int abe) {
     if (too_big((vtx[]){a, b}, 2)) return;
     if (emit_hd()) hw_emit_segment(a, b, abe);
     int dx = b.x - a.x, dy = b.y - a.y;
     int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
-    int steps = adx > ady ? adx : ady;
-    int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
-    int err = adx - ady, x = a.x, y = a.y;
+    int steps = adx > ady ? adx : ady, across = steps - (dx > 0), down = steps;
+    int step[3] = {0, 0, 0}, at[3] = {a.c.r * 4096 + 2048, a.c.g * 4096 + 2048, a.c.b * 4096 + 2048};
+    if (steps) {
+        step[0] = (b.c.r - a.c.r) * 4096 / steps;
+        step[1] = (b.c.g - a.c.g) * 4096 / steps;
+        step[2] = (b.c.b - a.c.b) * 4096 / steps;
+    }
     int dither = (draw_env[1] >> 9) & 1;
     int abr = (draw_env[1] >> 5) & 3;
-    for (;;) {
-        col f = a.c;
-        if (steps) {
-            int t = adx >= ady ? (x - a.x < 0 ? a.x - x : x - a.x) : (y - a.y < 0 ? a.y - y : y - a.y);
-            f.r = (a.c.r * (steps - t) + b.c.r * t) / steps;
-            f.g = (a.c.g * (steps - t) + b.c.g * t) / steps;
-            f.b = (a.c.b * (steps - t) + b.c.b * t) / steps;
-        }
-        plot(x, y, f, abe, abr, dither, 0);
-        if (x == b.x && y == b.y) break;
-        int e2 = 2 * err;
-        if (e2 > -ady) { err -= ady; x += sx; }
-        if (e2 < adx) { err += adx; y += sy; }
+    for (int i = 0, x = a.x, y = a.y; i <= steps; i++) {
+        plot(x, y, (col){at[0] >> 12, at[1] >> 12, at[2] >> 12}, abe, abr, dither, 0);
+        if ((across += 2 * adx) >= 2 * steps) { across -= 2 * steps; x += dx > 0 ? 1 : -1; }
+        if ((down += 2 * ady) >= 2 * steps) { down -= 2 * steps; y += dy > 0 ? 1 : -1; }
+        for (int k = 0; k < 3; k++) at[k] += step[k];
     }
     flush_masked_run();
 }
@@ -584,6 +593,7 @@ static void draw_polygon(void) {
         int dither = ((draw_env[1] >> 9) & 1) && (gouraud || (textured && !raw));
         psx_gpu_hw_draw_state st;
         hw_fill_state(&st, textured, raw, abe, dither, 0, tpage, clut);
+        st.is_half = (uint8_t)quad;
         if (st.clip_x2 < st.clip_x1 || st.clip_y2 < st.clip_y1) return;
         if (textured) flush_texture(tpage, clut);
         psx_gpu_hw_vtx hv[4];
@@ -645,6 +655,7 @@ static void draw_rect_command(void) {
         w = h = siz == 1 ? 1 : siz == 2 ? 8 : 16;
     }
     int ustep = (draw_env[1] >> 12) & 1 ? -1 : 1, vstep = (draw_env[1] >> 13) & 1 ? -1 : 1;
+    if (ustep < 0) u0 |= 1;   /* mirrored sideways, the console swaps the texels of each pair, so 0 starts at 1 */
     if (emit_hd()) {
         psx_gpu_hw_draw_state st;
         hw_fill_state(&st, textured, raw, abe, 0, 1, draw_env[1], clut);
@@ -669,16 +680,10 @@ static void draw_rect_command(void) {
     int abr = (draw_env[1] >> 5) & 3;
     for (int row = 0; row < h; row++) {
         for (int column = 0; column < w; column++) {
-            col f = base;
-            int semi = abe, tex15 = 0;
-            if (textured) {
-                uint16_t tex;
-                if (!fetch_texel(u0 + ustep * column, v0 + vstep * row, draw_env[1], clut, &tex)) continue;
-                tex15 = (tex >> 15) & 1;
-                semi = abe && tex15;
-                f = texel_col(tex, base, raw);
-            }
-            plot(at.x + column, at.y + row, f, semi, abr, 0, tex15);   /* rectangles never dither */
+            uint16_t tex = 0;     /* rectangles never dither */
+            if (!textured) plot(at.x + column, at.y + row, base, abe, abr, 0, 0);
+            else if (fetch_texel(u0 + ustep * column, v0 + vstep * row, draw_env[1], clut, &tex))
+                plot(at.x + column, at.y + row, texel_col(tex, base, raw), abe && tex >> 15, abr, 0, tex >> 15);
         }
     }
     flush_masked_run();

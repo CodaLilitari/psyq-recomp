@@ -1499,7 +1499,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(stop, 5, self.last_stderr)
         word = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
         self.assertEqual([word(0), word(4)], [0x001F001F, 0x001F001F])
-        self.assertEqual([word(8), word(0xC)], [0x0000001F, 0])  # x=24 in, x=25..27 past the edge
+        self.assertEqual([word(8), word(0xC)], [0x001F001F, 0])  # x=24 and 25 in, 26 on the edge, which is outside
 
     def test_gpu_textured_rect_through_a_clut(self):
         """A raw-texture rectangle samples a 4-bit texture through its CLUT; colour 0 is transparent."""

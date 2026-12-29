@@ -64,6 +64,12 @@ float3 expand5_8(uint texel) {
     );
 }
 
+/* A texel before it is multiplied with the colour. With the console's colours it has only its five bits, as there. */
+float3 texel_rgb(uint texel) {
+    if (dither_mode == 0u) return expand5_8(texel);
+    return float3(float((texel & 31u) << 3u), float((texel >> 2u) & 248u), float((texel >> 7u) & 248u));
+}
+
 float4 main(PSIn inp) : SV_Target0 {
     uint tpage = inp.attr.x;
     uint clut = inp.attr.y;
@@ -113,7 +119,7 @@ float4 main(PSIn inp) : SV_Target0 {
             tex15 = (center >> 15u) & 1u;
             if (pass_mode == 1u && tex15 != 0u) discard;
             if (pass_mode == 2u && tex15 == 0u) discard;
-            tcol = hd.rgb * 255.0;
+            tcol = hd.rgb * (dither_mode == 0u ? 255.0 : 248.0);
         } else {
             int iu = int(floor(inp.uv.x));
             int iv = int(floor(inp.uv.y));
@@ -123,7 +129,7 @@ float4 main(PSIn inp) : SV_Target0 {
             if (pass_mode == 1u && tex15 != 0u) discard;
             if (pass_mode == 2u && tex15 == 0u) discard;
 
-            tcol = expand5_8(center);
+            tcol = texel_rgb(center);
             if (filter_mode != 0u && (flags & 32u) == 0u) {
                 float2 p = inp.uv - float2(0.5, 0.5);
                 int2 base = int2(floor(p));
@@ -138,8 +144,8 @@ float4 main(PSIn inp) : SV_Target0 {
                 float w11 = (t11 != 0u) ? f.x         * f.y         : 0.0;
                 float wsum = w00 + w10 + w01 + w11;
                 if (wsum > 0.0001) {
-                    tcol = (expand5_8(t00) * w00 + expand5_8(t10) * w10 +
-                            expand5_8(t01) * w01 + expand5_8(t11) * w11) / wsum;
+                    tcol = (texel_rgb(t00) * w00 + texel_rgb(t10) * w10 +
+                            texel_rgb(t01) * w01 + texel_rgb(t11) * w11) / wsum;
                 }
             }
         }

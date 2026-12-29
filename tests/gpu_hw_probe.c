@@ -146,6 +146,69 @@ static void again(psx_render_vertex *v, psx_render_edit *edits, uint32_t n) {
     }
 }
 
+/* Shaded and textured polygons of all sizes on top of each other, and lines between them. At the console's own size and with its
+ * colours the picture must be what the software renderer has in video memory. */
+static uint32_t dice(uint32_t n) {
+    static uint32_t state = 1;
+    state = state * 1664525u + 1013904223u;
+    return (state >> 12) % n;
+}
+static void crowd(void) {
+    psx_gpu_reset();
+    psx_gpu_gp1(0x03000000);
+    psx_gpu_gp0(0xe1000700); psx_gpu_gp0(0xe4000000 | 239 << 10 | 255);              /* dithered, 256x240 */
+    psx_gpu_gp0(0xa0000000); psx_gpu_gp0(0x00000200); psx_gpu_gp0(0x00400040);
+    for (int i = 0; i < 64 * 32; ++i) psx_gpu_gp0((dice(0x7fff) + 1) << 16 | (dice(0x7fff) + 1));
+    for (int i = 0; i < 120; ++i) {
+        uint32_t textured = dice(2), corners = 3 + dice(2), x = dice(256), y = dice(240);
+        psx_gpu_gp0(0x30000000 | textured << 26 | (corners - 3) << 27 | dice(0xffffff));
+        for (uint32_t k = 0; k < corners; ++k) {
+            if (k) psx_gpu_gp0(dice(0xffffff));
+            psx_gpu_gp0(((y + dice(60)) << 16) | (x + dice(60)));
+            if (textured) psx_gpu_gp0((k == 1 ? 0x01080000u : 0) | dice(64) << 8 | dice(64));
+        }
+        psx_gpu_gp0(0x50000000 | dice(0xffffff)); psx_gpu_gp0(dice(240) << 16 | dice(256));
+        psx_gpu_gp0(dice(0xffffff)); psx_gpu_gp0(dice(240) << 16 | dice(256));
+    }
+}
+
+/* Triangles that are one line high or one column wide cover that whole line on the console. One gets exact corners. */
+static void holograms(void) {
+    static const uint32_t shapes[][5] = {
+        {0x20ff0000, 20 << 16 | 20, 20 << 16 | 60, 21 << 16 | 60},
+        {0x20ff0000, 20 << 16 | 80, 60 << 16 | 80, 40 << 16 | 81},
+        {0x22ff0000, 24 << 16 | 20, 24 << 16 | 60, 25 << 16 | 20},
+        {0x2aff0000, 28 << 16 | 20, 28 << 16 | 60, 29 << 16 | 20, 29 << 16 | 60},
+        {0x20ff0000, 32 << 16 | 20, 32 << 16 | 60, 33 << 16 | 60},
+    };
+    psx_gpu_reset();
+    psx_gpu_gp1(0x03000000);
+    psx_gpu_gp0(0xe1000400); psx_gpu_gp0(0xe407ffff);                                  /* blended is half and half */
+    for (unsigned i = 0; i < 5; ++i)
+        for (unsigned k = 0; k < (i == 3 ? 5u : 4u); ++k) psx_gpu_gp0(shapes[i][k]);
+}
+static void exact(psx_render_vertex *v, psx_render_edit *edits, uint32_t n) {
+    (void)edits;
+    for (uint32_t i = 0; i < n * 3u; i += 3)
+        if (v[i].y == 32) v[i].w = v[i + 1].w = v[i + 2].w = 2.0f;
+}
+
+/* A full red picture of 512x240, or a movie of 512x128 pixels in 24 bits in the middle of the screen. */
+static void televised(int movie) {
+    psx_gpu_reset();
+    psx_gpu_gp1(0x03000000); psx_gpu_gp1(0x05000000);
+    psx_gpu_gp1(movie ? 0x07000000 | 0x48 | 0xc8 << 10 : 0x07000000 | 0x10 | 0x100 << 10);
+    psx_gpu_gp1(movie ? 0x08000012 : 0x08000002);
+    psx_gpu_gp0(movie ? 0x02ffffff : 0x020000ff); psx_gpu_gp0(0); psx_gpu_gp0(movie ? 128 << 16 | 768 : 240 << 16 | 512);
+}
+static void nothing(psx_render_vertex *v, psx_render_edit *edits, uint32_t n) { (void)v; (void)edits; (void)n; }
+static int window(psx_gpu_hw_ctx *ctx, const char *path, uint32_t w, uint32_t h) {
+    for (int i = 0; i < 8; ++i) { psx_gpu_hw_submit_frame(ctx); psx_gpu_hw_step(ctx, 0); }   /* flat pictures for a while */
+    FILE *out = fopen(path, "wb");
+    int rc = !out || psx_gpu_hw_write_window(ctx, out, w, h);
+    return (out && fclose(out)) || rc;
+}
+
 static int capture(psx_gpu_hw_ctx *ctx, const char *path) {
     FILE *out = fopen(path, "wb");
     if (!out) { perror(path); return 1; }
@@ -209,6 +272,34 @@ int main(void) {
     shown_again(1);
     psx_gpu_hw_submit_frame(ctx);
     if (capture(ctx, "kept2x.ppm")) return 1;
+    psx_render_filter = exact;
+    holograms();
+    psx_gpu_hw_submit_frame(ctx);
+    if (capture(ctx, "holograms.ppm")) return 1;
+    psx_render_filter = NULL;
+    psx_gpu_hw_set_res_scale(ctx, 1);
+    psx_gpu_hw_set_dither(ctx, 1);
+    crowd();
+    psx_gpu_hw_submit_frame(ctx);
+    if (capture(ctx, "crowd.ppm")) return 1;
+    FILE *out = fopen("crowd.bin", "wb");
+    for (uint32_t i = 0; out && i < 256 * 240; ++i) {
+        uint16_t pixel = psx_gpu_peek_vram(i % 256, i / 256);
+        fwrite(&pixel, 2, 1, out);
+    }
+    if (!out || fclose(out)) return 1;
+    psx_gpu_hw_set_aspect(ctx, PSX_ASPECT_4_3);
+    televised(0);
+    if (window(ctx, "tv.ppm", 640, 480)) return 1;
+    psx_gpu_hw_set_aspect(ctx, PSX_ASPECT_16_9_WIDE);
+    if (window(ctx, "tv-flat.ppm", 1280, 720)) return 1;
+    psx_render_filter = nothing;
+    psx_render_fills_wide = 1;
+    if (window(ctx, "tv-arranged.ppm", 1280, 720)) return 1;
+    televised(1);
+    if (window(ctx, "movie-wide.ppm", 1280, 720)) return 1;
+    psx_gpu_hw_set_aspect(ctx, PSX_ASPECT_4_3);
+    if (window(ctx, "movie.ppm", 640, 480)) return 1;
     psx_render_filter = NULL;
     scene();
     psx_gpu_hw_destroy(ctx);

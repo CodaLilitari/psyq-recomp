@@ -62,7 +62,7 @@ class HardwareRenderer(unittest.TestCase):
             # A quad shaded from 0 at x=10 to 255 at x=110. With its right edge four times as far away, the middle of
             # the screen shows a fifth of the way along it. The position of the edges must not move.
             red = lambda name, x, y=60: (work / name).read_bytes().split(b"\n", 3)[3][3 * (256 * y + x)]
-            for x, plain, leaning in [(12, 6, 2), (60, 129, 52), (85, 193, 111), (107, 249, 231)]:
+            for x, plain, leaning in [(12, 5, 1), (60, 128, 51), (85, 191, 109), (107, 247, 227)]:
                 self.assertAlmostEqual(red("upright.ppm", x), plain, delta=2, msg=f"plain at {x}")
                 self.assertAlmostEqual(red("leaning.ppm", x), leaning, delta=2, msg=f"in perspective at {x}")
             for name in ("upright.ppm", "leaning.ppm"):
@@ -79,6 +79,34 @@ class HardwareRenderer(unittest.TestCase):
                         at = 3 * scale * (256 * scale * y + x)
                         if color:
                             self.assertEqual(rgb[at:at+3].hex(), color, f"{name} at ({x},{y})")
+            # At 2x: a line and a column that the console shows whole, blended once, also when it takes two halves. The last
+            # triangle has exact corners and stays a wedge.
+            rgb = (work / "holograms.ppm").read_bytes().split(b"\n", 3)[3]
+            blue = lambda x, y: rgb[3 * (512 * y + x) + 2]  # noqa: E731
+            for y, want in [(40, 255), (48, 128), (56, 128)]:
+                for row, inside in ((y - 1, 0), (y, 1), (y + 1, 1), (y + 2, 0)):
+                    found = {blue(x, row) for x in range(40, 120)}
+                    self.assertTrue(all(abs(v - want * inside) <= 1 for v in found), (y, row, found))
+                    self.assertEqual([blue(39, row), blue(120, row)], [0, 0])
+            for y in range(39, 121):
+                self.assertEqual([blue(x, y) for x in range(159, 163)], [0, 255, 255, 0] if 40 <= y < 120 else [0] * 4, y)
+            self.assertEqual([blue(44, 65), blue(116, 65)], [0, 255])
+            # At 1x with the console's colors: what the software renderer draws.
+            rgb = (work / "crowd.ppm").read_bytes().split(b"\n", 3)[3]
+            vram = (work / "crowd.bin").read_bytes()
+            different = sum(rgb[3 * i + k] >> 3 != (int.from_bytes(vram[2 * i:2 * i + 2], "little") >> 5 * k & 31)
+                            for i in range(256 * 240) for k in range(3))
+            self.assertLess(different, 256 * 240 * 3 // 100, "of 184320 values, most of them in lines")
+            # The picture on the screen: 4:3 whatever its pixels are, with bars beside it on a wide screen unless the game's port
+            # arranges flat pictures itself. A movie of 128 lines keeps its cinema shape, as wide as the window is.
+            for name, x0, y0, x1, y1 in [("tv", 0, 0, 640, 480), ("tv-flat", 160, 0, 1120, 720), ("tv-arranged", 0, 0, 1280, 720),
+                                         ("movie", 0, 112, 640, 368), ("movie-wide", 0, 104, 1280, 616)]:
+                dims, _, rgb = (work / f"{name}.ppm").read_bytes().split(b"\n", 3)[1:]
+                w, h = map(int, dims.split())
+                lit = lambda x, y: any(rgb[3 * (w * y + x):][:3])  # noqa: E731
+                self.assertTrue(all(lit(x, y) for x in (x0, x1 - 1) for y in (y0, y1 - 1)), name)
+                self.assertFalse(any(lit(x, h // 2) for x in (x0 - 1, x1) if 0 <= x < w), name)
+                self.assertFalse(any(lit(w // 2, y) for y in (y0 - 1, y1) if 0 <= y < h), name)
             for scale in (1, 2):
                 fmt, dims, depth, rgb = (work / f"{scale}x.ppm").read_bytes().split(b"\n", 3)
                 w, h = 256 * scale, 240 * scale

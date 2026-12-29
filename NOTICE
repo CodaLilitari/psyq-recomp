@@ -8,7 +8,8 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
   handling, the first device models, libetc and libapi replacements with
   interrupt-style callback delivery, the replacement checker, hooks and game
   options, headless agent sessions with snapshots, the Linux launcher and
-  packages, tests, documentation
+  packages, drawing rules measured on console captures, textures in perspective,
+  the kept picture, picture options, tests, documentation
 
   Vespera (Antigravity, Google DeepMind): Windows build check and fixes, device-model
   shutoff gate (--disable-device), overlay overrides, clean-room native libpad,
@@ -59,6 +60,34 @@ Third-party files in tools/linux, used by the Linux launcher
   SIL Open Font License 1.1; see Inter-OFL.txt.
 
   python-licenses.txt: the licences of the CPython build in the Linux packages.
+
+The console pictures that the software renderer is checked against
+
+  tests/raster_probe.c draws the scenes of six GPU tests of ps1-tests
+  (https://github.com/JaCzekanski/ps1-tests, commit f727802), and the checksums in
+  tests/test_raster.py are those of the console captures there. Its licence:
+
+  MIT License
+
+  Copyright (c) 2020 Jakub Czekański
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
 
 Source credits for the shared Python checks
 

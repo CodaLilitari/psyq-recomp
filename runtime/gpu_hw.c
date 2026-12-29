@@ -38,7 +38,10 @@ enum {
     FLAG_MASK_SET  = 1u << 4,
     FLAG_IS_RECT   = 1u << 5,
     FLAG_VRAM_2MB  = 1u << 6,
-    FLAG_PASS_SHIFT = 8u,
+    FLAG_IS_LINE   = 1u << 7,
+    FLAG_PASS_SHIFT = 8u,        /* two bits */
+    FLAG_LINE_SHIFT = 10u,       /* two bits, see stands_for_line */
+    FLAG_LINE_UPRIGHT = 1u << 12,
 };
 
 typedef psx_render_vertex hw_vertex;
@@ -78,6 +81,8 @@ typedef struct hw_frame {
     uint32_t source_cap;
     psx_render_edit *edits;
     uint32_t edit_count, edit_cap;
+    psx_render_patch *lines;     /* the second half of each whole line, see whole_line */
+    uint32_t line_cap;
     uint16_t *pixels;
     uint32_t pix_count, pix_cap;
     psx_gpu_hw_display_info disp;
@@ -85,6 +90,7 @@ typedef struct hw_frame {
     int had_3d;                  /* 1 if any GTE RTPS/RTPT executed during this frame */
     int fills_wide;              /* the port arranged this frame for a wide screen */
     int shows_kept;              /* at least one triangle shows the kept picture */
+    int has_lines;               /* at least one triangle stands for a whole line */
 } hw_frame;
 
 typedef struct prim_uniforms {
@@ -253,12 +259,14 @@ static void frame_clear(hw_frame *f) {
     f->vtx_count = 0;
     f->pix_count = 0;
     f->shows_kept = 0;
+    f->has_lines = 0;
 }
 
 static void frame_free(hw_frame *f) {
     free(f->ops);
     free(f->sources);
     free(f->edits);
+    free(f->lines);
     free(f->verts);
     free(f->pixels);
     memset(f, 0, sizeof *f);
@@ -423,6 +431,18 @@ static void rec_emit_tri_pass(hw_frame *f, const psx_gpu_hw_vtx v[3], const psx_
     op->vtx_count = 3u;
 }
 
+/* A triangle that is one line high with a level upper edge, or one column wide with an upright left edge, covers that
+ * whole line or column on the console, for the corners of its pixels lie on that edge. The answer names the corner
+ * across from it, counted from 1. */
+static uint32_t stands_for_line(const psx_gpu_hw_vtx v[3]) {
+    for (uint32_t i = 0; i < 3; i++) {
+        const psx_gpu_hw_vtx *a = &v[(i + 1u) % 3u], *b = &v[(i + 2u) % 3u];
+        if (a->y == b->y && v[i].y == a->y + 1.0f) return (i + 1u) << FLAG_LINE_SHIFT;
+        if (a->x == b->x && v[i].x == a->x + 1.0f) return (i + 1u) << FLAG_LINE_SHIFT | FLAG_LINE_UPRIGHT;
+    }
+    return 0;
+}
+
 static void rec_tri(const psx_gpu_hw_vtx v[3], const psx_gpu_hw_draw_state *st) {
     psx_gpu_hw_ctx *ctx = active_ctx;
     if (!ctx) return;
@@ -433,8 +453,14 @@ static void rec_tri(const psx_gpu_hw_vtx v[3], const psx_gpu_hw_draw_state *st) 
         (st->dither   ? FLAG_DITHER   : 0u) |
         (st->mask_set ? FLAG_MASK_SET : 0u) |
         (st->is_rect  ? FLAG_IS_RECT  : 0u) |
+        (st->is_line  ? FLAG_IS_LINE  : 0u) |
         (psx_gpu_vram_2mb() ? FLAG_VRAM_2MB : 0u);
     uint8_t abr_pipe = (uint8_t)(PIPE_ABR0 + ((st->tpage >> 5u) & 3u));
+    if (!st->is_rect && !st->is_line && !st->is_half) {
+        uint32_t line = stands_for_line(v);
+        base_flags |= line;
+        if (line) f->has_lines = 1;
+    }
     if (!st->abe) {
         rec_emit_tri_pass(f, v, st, PIPE_OPAQUE, base_flags);
     } else if (!st->textured) {
@@ -1304,7 +1330,39 @@ static void in_front(hw_vertex v[3]) {
     v[0].w = v[1].w = v[2].w = 1.0f;
 }
 
-static void filter_frame(hw_frame *f) {
+/* Enlarged, a triangle that stands for a whole line would be a wedge. It becomes one half of the rectangle that the
+ * console shows, and `rest` the other. Holograms are drawn that way, with one triangle for each line. A triangle
+ * that the filter gave exact corners keeps them. */
+static int whole_line(hw_vertex v[3], psx_render_patch *rest) {
+    uint32_t across = v[0].flags >> FLAG_LINE_SHIFT & 3u;
+    if (!across || v[0].w != 1.0f || v[1].w != 1.0f || v[2].w != 1.0f) return 0;
+    int upright = (v[0].flags & FLAG_LINE_UPRIGHT) != 0;
+    hw_vertex a = v[across % 3u], b = v[(across + 1u) % 3u], a2 = a, b2 = b;
+    if (upright ? a.x != b.x : a.y != b.y) return 0;
+    if (!rest) return 1;
+    if (upright) a2.x = b2.x = v[across - 1u].x;
+    else a2.y = b2.y = v[across - 1u].y;
+    v[0] = a; v[1] = b; v[2] = a2;
+    memset(rest, 0, sizeof *rest);
+    rest->corner[0] = b; rest->corner[1] = a2; rest->corner[2] = b2;
+    return 1;
+}
+
+static void complete_lines(hw_frame *f, uint32_t n) {
+    uint32_t count = 0, next = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        if (!f->edits[i].split && !f->edits[i].before) count += (uint32_t)whole_line(f->verts + i * 3u, NULL);
+    if (!count || !grow_array((void **)&f->lines, &f->line_cap, count, sizeof *f->lines)) return;
+    for (uint32_t i = 0; i < n; ++i) {
+        psx_render_edit *e = &f->edits[i];
+        if (e->split || e->before || !whole_line(f->verts + i * 3u, &f->lines[next])) continue;
+        f->lines[next].tile = e->tile;
+        e->before = &f->lines[next++];
+    }
+}
+
+/* Between recording a frame and handing it over: the port's filter, if there is one, and whole lines. */
+static void arrange_frame(hw_frame *f) {
     uint32_t n = f->vtx_count / 3u, next = 0;
     /* A failed command allocation can leave vertices without a draw. Never modify
      * such a list. Cap the extra scratch storage even for a runaway guest. */
@@ -1312,7 +1370,7 @@ static void filter_frame(hw_frame *f) {
         hw_op *op = &f->ops[i];
         if (op->kind != OP_DRAW) continue;
         if (op->vtx_first != next || op->vtx_count % 3u != 0 || op->vtx_count > f->vtx_count - next) {
-            psx_render_filter(NULL, NULL, 0);
+            if (psx_render_filter) psx_render_filter(NULL, NULL, 0);
             return;
         }
         next += op->vtx_count;
@@ -1320,7 +1378,7 @@ static void filter_frame(hw_frame *f) {
     if (!n || n > 65536 || next != f->vtx_count ||
         !grow_array((void **)&f->edits, &f->edit_cap, n * 4u, sizeof *f->edits) ||
         !grow_array((void **)&f->verts, &f->vtx_cap, n * 12u, sizeof *f->verts)) {
-        psx_render_filter(NULL, NULL, 0);
+        if (psx_render_filter) psx_render_filter(NULL, NULL, 0);
         return;
     }
     memset(f->edits, 0, n * sizeof *f->edits);
@@ -1334,11 +1392,12 @@ static void filter_frame(hw_frame *f) {
             e->area[0] = op->clip_x1; e->area[1] = op->clip_y1; e->area[2] = op->clip_x2; e->area[3] = op->clip_y2;
         }
     }
-    psx_render_filter(f->verts, f->edits, n);
+    if (psx_render_filter) psx_render_filter(f->verts, f->edits, n);
     for (uint32_t i = 0; i < n; ++i) {
         in_front(f->verts + i * 3u);
         if (f->edits[i].kept.w > 0.0f) f->shows_kept = 1;
     }
+    if (f->has_lines) complete_lines(f, n);
     uint32_t end = n, extra = 0;
     for (uint32_t i = 0; i < n; ++i) {
         if (f->edits[i].split) end += 3;
@@ -1404,7 +1463,7 @@ void psx_gpu_hw_submit_frame(psx_gpu_hw_ctx *ctx) {
     uint64_t rtps_now = psx_gte_rtps_count();
     int had_3d = (rtps_now != ctx->last_rtps_count);
     ctx->last_rtps_count = rtps_now;
-    if (psx_render_filter) filter_frame(&ctx->frames[ctx->rec_idx]);
+    if (psx_render_filter || ctx->frames[ctx->rec_idx].has_lines) arrange_frame(&ctx->frames[ctx->rec_idx]);
 
     SDL_LockMutex(ctx->mu);
     while (ctx->has_pending && !ctx->shutting_down)
@@ -1576,6 +1635,21 @@ static void keep_picture(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
     SDL_EndGPURenderPass(rp);
 }
 
+/* At the console's own size a polygon is sampled where the console does it: at the upper left corner of each pixel,
+ * and to the nearest texel. The shader samples in the middle and cuts, so the polygon moves by half a pixel and its
+ * texture by half a texel, and by a little more to keep exact halves on the console's side. Enlarged, both stay in
+ * place: a picture that is not stretched then has square texels, and an edge runs where the game put it. The kept
+ * picture has pixels of its own, which are sampled in their middle. */
+static void sample_corners(hw_vertex *v, const hw_frame *f) {
+    for (uint32_t t = 0; t < f->vtx_count / 3u; t++, v += 3) {
+        if ((v->flags & (FLAG_IS_RECT | FLAG_IS_LINE)) || (t < f->edit_count && f->edits[t].kept.w > 0.0f)) continue;
+        for (int i = 0; i < 3; i++) {
+            v[i].x += 0.5f; v[i].y += 0.5f;
+            v[i].u += 0.5f + 1.0f / 512.0f; v[i].v += 0.5f + 1.0f / 512.0f;
+        }
+    }
+}
+
 static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const hw_frame *f) {
     /* Support late 512 -> 1024 upgrade when psx_game_init() enables 2 MB VRAM after psx_gpu_hw_create(). */
     SDL_GPUTexture *preserve_old_raw = NULL;
@@ -1674,6 +1748,7 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
         if (vram_flag) {
             for (uint32_t i = 0; i < f->vtx_count; i++) vmap[i].flags |= vram_flag;
         }
+        if (ctx->cfg.res_scale == 1) sample_corners(vmap, f);
     }
     uint32_t vcur = f->vtx_count;
 
