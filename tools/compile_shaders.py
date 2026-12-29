@@ -17,6 +17,8 @@ SHADERS = [
     ("prim_frag",    "prim.frag",    "fragment", "ps_6_0"),
     ("present_vert", "present.vert", "vertex",   "vs_6_0"),
     ("present_frag", "present.frag", "fragment", "ps_6_0"),
+    ("overlay_vert", "overlay.vert", "vertex",   "vs_6_0"),
+    ("overlay_frag", "overlay.frag", "fragment", "ps_6_0"),
 ]
 
 

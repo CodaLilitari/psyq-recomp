@@ -2,7 +2,7 @@
 
 A port can observe the geometry engine and refine a triangle before the hardware renderer draws it. The operations are optional. The console still sees its own integer coordinates, order of commands, texture transfers, frame timing and video memory.
 
-[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz) uses this separation for local fighter lighting, subpixel positions and rounded joints. [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/picture.md) uses it for steady models, textures in perspective and a widescreen picture whose menus and life bars keep their shape. The toolkit has no character names, game addresses, palettes or model formats. See [presentation.h](../runtime/presentation.h) for the C11 contract.
+[OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz) uses this separation for local fighter lighting, subpixel positions and rounded joints. [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/picture.md) uses it for steady models, textures in perspective, a widescreen picture whose menus and life bars keep their shape, and a new display for the fight. The toolkit has no character names, game addresses, palettes or model formats. See [presentation.h](../runtime/presentation.h) for the C11 contract.
 
 ## Start with a color change
 
@@ -62,6 +62,18 @@ A triangle can cover one whole line or column on the console, because it is one 
 
 Some games read their screen back and show it again: behind a pause menu, or in pieces that fly apart. The game's copy has its own size and 15 bits a pixel, and in widescreen it is a copy of the wrong shape. A wrapper around the game's copying routine can call `psx_render_keep(x, y, w, h)` when the picture is finished. The hardware renderer then keeps that part of the screen at its own resolution, at this point of the drawing order. Triangles whose edit has `kept` show it until the next call replaces it. Without the hardware renderer, or if there is no memory for the copy, the game's own texture is drawn.
 
+## A drawing over the picture
+
+Life bars, names and other flat things can be drawn anew at the window's own resolution. Set `psx_render_overlay`: once a frame, after the filter, it answers with triangles that the hardware renderer lays over the finished picture, in the order given. They have colors and opacity, no textures. The console's video memory never sees them, so each player of an online game can have his own (`psx_picture_option`).
+
+- The units are square on every screen. The picture is 480 of them high and 640 wide, or 853⅓ in the expanded view. `pixel` is the size of one pixel of the window: a rim that wide, fading to nothing, makes a soft edge.
+- A corner's opacity `a` takes light from what is behind it, and its color is added. So the colors are already multiplied by the opacity, and with `a = 0` a color shines on top of the picture.
+- The overlay belongs to the picture on show. A game with two buffers draws one while the other is on the screen, and `display_x` and `display_y` tell which one that is. Note in the filter what each buffer shows, by the drawing area of its commands.
+- What the new drawing replaces must go: the filter can lay all corners of such a triangle on one point.
+- `psx_render_keep` asks for the overlay of the part it keeps, and draws it into the kept picture. A pause menu then has it in its background, and it whirls away with the rest of a screen.
+
+Movies in 24 bits have no overlay. The CPU renderer and the headless runner draw none, and `write_ppm` leaves it out: that is the picture as the game has drawn it.
+
 ## Flat pictures on a wide screen
 
 The expanded 16:9 view narrows what the geometry engine projects, and the window stretches everything back. What the game draws flat is stretched with it, so on its own the toolkit shows flat screens at 4:3 with bars, and life bars over a fight too wide.
@@ -73,6 +85,6 @@ Both players of an online game need the same view, because the narrowed projecti
 
 ## Check the result
 
-Run `python -B -m unittest discover tests`. [Runtime tests](../tests/test_runtime.py) cover projection, widescreen, VRAM inspection and native readback. The [offscreen probe](../tests/gpu_hw_probe.c) checks color, a changed silhouette, a recovered triangle, a valid and a missing texture hint, a subsequent draw, a shade in perspective, the given fields, the kept picture at two scales, whole lines, the picture's shape in the window, restoration and the unmodified guest VRAM hash. [The test driver](../tests/test_gpu_hw.py) needs SDL3 development files and a working graphics backend. A skip means that host has no rendering result.
+Run `python -B -m unittest discover tests`. [Runtime tests](../tests/test_runtime.py) cover projection, widescreen, VRAM inspection and native readback. The [offscreen probe](../tests/gpu_hw_probe.c) checks color, a changed silhouette, a recovered triangle, a valid and a missing texture hint, a subsequent draw, a shade in perspective, the given fields, the kept picture at two scales, whole lines, the picture's shape in the window, the port's own drawing there and in a kept picture, restoration and the unmodified guest VRAM hash. [The test driver](../tests/test_gpu_hw.py) needs SDL3 development files and a working graphics backend. A skip means that host has no rendering result.
 
 For a port, compare the same inputs with the option off and on. Check game state separately from the displayed frame. Include two-player views, a partial match, a different costume sharing a mesh, and a scene where nothing should change.

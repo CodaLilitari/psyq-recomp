@@ -32,6 +32,7 @@ typedef struct psx_gpu_hw_config {
     int unthrottled;                /* 1 = prefer IMMEDIATE present mode (no vsync cap) */
     const char *dump_textures_dir;  /* NULL = off; dump unique PS1 textures as RGBA PNGs */
     const char *texture_pack_dir;   /* NULL = off; load HD replacement PNGs (<hash>[_*].png) */
+    uint32_t shown_w, shown_h;      /* the window's size until there is one, for an overlay; 0 = 1280 x 720 */
 } psx_gpu_hw_config;
 
 typedef struct psx_gpu_hw_ctx psx_gpu_hw_ctx;

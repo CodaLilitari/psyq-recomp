@@ -202,6 +202,34 @@ static void televised(int movie) {
     psx_gpu_gp0(movie ? 0x02ffffff : 0x020000ff); psx_gpu_gp0(0); psx_gpu_gp0(movie ? 128 << 16 | 768 : 240 << 16 | 512);
 }
 static void nothing(psx_render_vertex *v, psx_render_edit *edits, uint32_t n) { (void)v; (void)edits; (void)n; }
+
+/* The port's own drawing: three boxes of 20 units, one that hides the picture, one that lets half of it through and one that
+ * only adds light, each at the same distance from the right edge. Over a kept picture it is one box, a quarter of it. */
+static psx_overlay_view asked;
+static unsigned asks;
+static psx_overlay_vertex *box(psx_overlay_vertex *to, float x, float y, float w, float h, uint32_t rgba) {
+    static const uint8_t corner[6] = {0, 1, 2, 1, 2, 3};
+    for (unsigned i = 0; i < 6; ++i)
+        *to++ = (psx_overlay_vertex){x + (float)(corner[i] & 1) * w, y + (float)(corner[i] >> 1) * h,
+                                     (uint8_t)(rgba >> 24), (uint8_t)(rgba >> 16), (uint8_t)(rgba >> 8), (uint8_t)rgba};
+    return to;
+}
+static uint32_t boxes(const psx_overlay_view *view, const psx_overlay_vertex **vertices) {
+    static psx_overlay_vertex v[18];
+    asked = *view;
+    ++asks;
+    *vertices = v;
+    if (view->display_x == 200) return (uint32_t)(box(v, 0, 0, view->width / 2, view->height / 2, 0x00ff00ff) - v);
+    float right = view->width - 100;
+    return (uint32_t)(box(box(box(v, right, 40, 20, 20, 0x0000ffff), right, 80, 20, 20, 0x00400080), right, 120, 20, 20, 0x00006000) - v);
+}
+static int asked_for(float width, float pixel) {
+    if (asks && asked.width > width - 0.01f && asked.width < width + 0.01f && asked.height == 480.0f &&
+        asked.pixel > pixel - 0.001f && asked.pixel < pixel + 0.001f && !asked.display_x && !asked.display_y) return 1;
+    fprintf(stderr, "asked %u times, last for %g x %g with pixels of %g at (%d,%d)\n", asks, asked.width, asked.height, asked.pixel,
+            (int)asked.display_x, (int)asked.display_y);
+    return 0;
+}
 static int window(psx_gpu_hw_ctx *ctx, const char *path, uint32_t w, uint32_t h) {
     for (int i = 0; i < 8; ++i) { psx_gpu_hw_submit_frame(ctx); psx_gpu_hw_step(ctx, 0); }   /* flat pictures for a while */
     FILE *out = fopen(path, "wb");
@@ -231,7 +259,7 @@ int main(void) {
     uint8_t green[] = {0,255,0,255}, blue[] = {0,0,255,255};
     if (psx_png_write_rgba("8762326be9dc40d5.png", green, 1, 1) ||
         psx_png_write_rgba("9a6bf92f86e8a495.png", blue, 1, 1)) return 1;
-    psx_gpu_hw_config cfg = {.res_scale = 1, .texture_pack_dir = "."};
+    psx_gpu_hw_config cfg = {.res_scale = 1, .texture_pack_dir = ".", .shown_w = 1280, .shown_h = 720};
     psx_gpu_hw_ctx *ctx = psx_gpu_hw_create(NULL, &cfg);
     if (!ctx) { fprintf(stderr, "GPU creation failed: %s\n", SDL_GetError()); return 1; }
     printf("SDL3 GPU driver %s\n", psx_gpu_hw_driver_name(ctx));
@@ -259,6 +287,11 @@ int main(void) {
     shown_again(1);
     psx_gpu_hw_submit_frame(ctx);
     if (capture(ctx, "kept.ppm")) return 1;
+    psx_render_overlay = boxes;
+    shown_again(1);
+    psx_gpu_hw_submit_frame(ctx);
+    if (capture(ctx, "kept-boxes.ppm")) return 1;
+    psx_render_overlay = NULL;
     psx_render_filter = NULL;
     listed();
     psx_gpu_hw_submit_frame(ctx);
@@ -291,6 +324,20 @@ int main(void) {
     psx_gpu_hw_set_aspect(ctx, PSX_ASPECT_4_3);
     televised(0);
     if (window(ctx, "tv.ppm", 640, 480)) return 1;
+    psx_render_overlay = boxes;
+    if (window(ctx, "tv-boxes.ppm", 1280, 720) || !asked_for(640, 480.0f / 720.0f) || capture(ctx, "drawn.ppm")) return 1;
+    psx_gpu_hw_set_aspect(ctx, PSX_ASPECT_16_9_WIDE);
+    psx_render_filter = nothing;
+    psx_render_fills_wide = 1;
+    if (window(ctx, "wide-boxes.ppm", 1280, 720) || !asked_for(480 * 16.0f / 9.0f, 480.0f / 720.0f)) return 1;
+    televised(1);
+    asks = 0;
+    if (window(ctx, "movie-boxes.ppm", 1280, 720)) return 1;
+    if (asks) { fprintf(stderr, "asked for a drawing over a movie\n"); return 1; }
+    psx_render_overlay = NULL;
+    psx_render_filter = NULL;
+    psx_render_fills_wide = 0;
+    televised(0);
     psx_gpu_hw_set_aspect(ctx, PSX_ASPECT_16_9_WIDE);
     if (window(ctx, "tv-flat.ppm", 1280, 720)) return 1;
     psx_render_filter = nothing;

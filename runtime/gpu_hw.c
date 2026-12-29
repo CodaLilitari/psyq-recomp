@@ -46,6 +46,11 @@ enum {
 
 typedef psx_render_vertex hw_vertex;
 
+/* Some corners of the port's own triangles. */
+typedef struct overlay_part {
+    uint32_t first, count;
+} overlay_part;
+
 typedef enum hw_op_kind {
     OP_RESET = 0,
     OP_UPLOAD = 1,
@@ -64,6 +69,7 @@ typedef struct hw_op {
     int16_t clip_x1, clip_y1, clip_x2, clip_y2; /* OP_DRAW */
     uint8_t pipe;                /* OP_DRAW: PIPE_OPAQUE..PIPE_ABR3 */
     uint32_t vtx_first, vtx_count; /* OP_DRAW: range in frame->verts */
+    overlay_part overlay;        /* OP_KEEP: what lies over that picture */
 } hw_op;
 
 /* Where a triangle's command came from, for the port's filter. */
@@ -85,6 +91,9 @@ typedef struct hw_frame {
     uint32_t line_cap;
     uint16_t *pixels;
     uint32_t pix_count, pix_cap;
+    psx_overlay_vertex *overlay; /* the port's own drawing, over kept pictures and over this frame */
+    uint32_t overlay_count, overlay_cap;
+    overlay_part over_frame;
     psx_gpu_hw_display_info disp;
     uint32_t vram_h;             /* 512 (1 MB) or 1024 (2 MB) active on guest when submitted */
     int had_3d;                  /* 1 if any GTE RTPS/RTPT executed during this frame */
@@ -188,6 +197,14 @@ struct psx_gpu_hw_ctx {
     SDL_GPUGraphicsPipeline *prim_pipes[PIPE_COUNT];
     SDL_GPUGraphicsPipeline *present_swap_pipe;
     SDL_GPUGraphicsPipeline *present_rgba_pipe;
+    SDL_GPUGraphicsPipeline *overlay_swap_pipe;
+    SDL_GPUGraphicsPipeline *overlay_rgba_pipe;
+
+    SDL_GPUBuffer *overlay_buf;      /* psx_render_overlay's triangles, as they go over the picture */
+    SDL_GPUTransferBuffer *overlay_tbuf;
+    uint32_t overlay_cap_bytes;
+    overlay_part over_frame;         /* the part of it for the window */
+    uint32_t shown_w, shown_h;       /* the last window's size in pixels */
 
     SDL_GPUBuffer *vbuf;
     SDL_GPUTransferBuffer *vbuf_tbuf;
@@ -260,6 +277,8 @@ static void frame_clear(hw_frame *f) {
     f->pix_count = 0;
     f->shows_kept = 0;
     f->has_lines = 0;
+    f->overlay_count = 0;
+    f->over_frame.count = 0;
 }
 
 static void frame_free(hw_frame *f) {
@@ -267,6 +286,7 @@ static void frame_free(hw_frame *f) {
     free(f->sources);
     free(f->edits);
     free(f->lines);
+    free(f->overlay);
     free(f->verts);
     free(f->pixels);
     memset(f, 0, sizeof *f);
@@ -292,6 +312,44 @@ static unsigned split_wrap_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     if (h1) out[n++] = (sub_rect){0, h0, x, 0, w0, h1};
     if (w1 && h1) out[n++] = (sub_rect){w0, h0, 0, 0, w1, h1};
     return n;
+}
+
+/* The shape in which the window shows this picture. */
+static float shown_shape(const psx_gpu_hw_ctx *ctx, const psx_gpu_hw_display_info *disp, int fills_wide) {
+    float shape = psx_gpu_display_shape(disp);
+    if (ctx->cfg.aspect == PSX_ASPECT_NATIVE) return disp->h ? (float)disp->w / (float)disp->h : shape;
+    if (shape > 1.34f) return shape;     /* a movie in cinema format is wide already: as large as it fits, never stretched */
+    if (ctx->cfg.aspect == PSX_ASPECT_16_9) return 16.0f / 9.0f;
+    /* Bars beside 24-bit MDEC FMVs, and beside 2D menus and title screens the port did not arrange itself */
+    if (ctx->cfg.aspect == PSX_ASPECT_16_9_WIDE && !disp->rgb24 && (ctx->frames_since_3d < 6 || fills_wide)) return 16.0f / 9.0f;
+    return shape;
+}
+
+/* Ask the port for its own drawing over the picture at (x,y), and add that to the frame. It is for a kept picture of so
+ * many lines, or for the window (0). */
+static overlay_part ask_for_overlay(psx_gpu_hw_ctx *ctx, hw_frame *f, const psx_gpu_hw_display_info *disp,
+                                    uint32_t x, uint32_t y, uint32_t lines) {
+    overlay_part part = {f->overlay_count, 0};
+    if (!psx_render_overlay || disp->rgb24 || disp->disabled || !disp->w || !disp->h) return part;
+    SDL_LockMutex(ctx->mu);
+    float shape = shown_shape(ctx, disp, psx_render_filter && psx_render_fills_wide);
+    float tall = (float)ctx->shown_h, fits = (float)ctx->shown_w / shape;
+    if (fits < tall) tall = fits;
+    if (lines) tall = (float)lines * (float)ctx->cfg.res_scale;
+    SDL_UnlockMutex(ctx->mu);
+    psx_overlay_view view = {480.0f * shape, 480.0f, tall > 0.0f ? 480.0f / tall : 1.0f, (int32_t)x, (int32_t)y};
+    const psx_overlay_vertex *v = NULL;
+    uint32_t n = psx_render_overlay(&view, &v);
+    if (!n || !v || n % 3u || n > 3u * 65536u ||
+        !grow_array((void **)&f->overlay, &f->overlay_cap, f->overlay_count + n, sizeof *f->overlay)) return part;
+    for (uint32_t i = 0; i < n; i++) {
+        psx_overlay_vertex to = v[i];
+        to.x = to.x / view.width * 2.0f - 1.0f;
+        to.y = 1.0f - to.y / view.height * 2.0f;
+        f->overlay[f->overlay_count++] = to;
+    }
+    part.count = n;
+    return part;
 }
 
 /* ---- guest-thread recording callbacks (zero SDL_GPU calls) ------------------------------------ */
@@ -384,6 +442,10 @@ static void rec_keep(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     memset(op, 0, sizeof *op);
     op->kind = OP_KEEP;
     op->x = x; op->y = y; op->w = w; op->h = h;
+    if (!psx_render_overlay) return;
+    psx_gpu_hw_display_info disp;
+    psx_gpu_get_display_info(&disp);
+    op->overlay = ask_for_overlay(ctx, f, &disp, x, y, h);
 }
 
 static void rec_vram_copy(uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h,
@@ -592,6 +654,49 @@ static SDL_GPUGraphicsPipeline *create_present_pipeline(SDL_GPUDevice *dev, SDL_
     memset(&info, 0, sizeof info);
     info.vertex_shader = vs;
     info.fragment_shader = fs;
+    info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    info.target_info.color_target_descriptions = &ctd;
+    info.target_info.num_color_targets = 1;
+    return SDL_CreateGPUGraphicsPipeline(dev, &info);
+}
+
+/* The port's own drawing. Its colors are multiplied with their opacity already. */
+static SDL_GPUGraphicsPipeline *create_overlay_pipeline(SDL_GPUDevice *dev, SDL_GPUShader *vs,
+                                                        SDL_GPUShader *fs, SDL_GPUTextureFormat fmt) {
+    SDL_GPUVertexBufferDescription vbd;
+    memset(&vbd, 0, sizeof vbd);
+    vbd.pitch = sizeof(psx_overlay_vertex);
+    vbd.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+
+    SDL_GPUVertexAttribute attrs[2];
+    memset(attrs, 0, sizeof attrs);
+    attrs[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    attrs[0].offset = offsetof(psx_overlay_vertex, x);
+    attrs[1].location = 1;
+    attrs[1].format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM;
+    attrs[1].offset = offsetof(psx_overlay_vertex, r);
+
+    SDL_GPUColorTargetDescription ctd;
+    memset(&ctd, 0, sizeof ctd);
+    ctd.format = fmt;
+    ctd.blend_state.enable_blend = true;
+    ctd.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    ctd.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    ctd.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+    ctd.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+    ctd.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    ctd.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    memset(&info, 0, sizeof info);
+    info.vertex_shader = vs;
+    info.fragment_shader = fs;
+    info.vertex_input_state.vertex_buffer_descriptions = &vbd;
+    info.vertex_input_state.num_vertex_buffers = 1;
+    info.vertex_input_state.vertex_attributes = attrs;
+    info.vertex_input_state.num_vertex_attributes = 2;
     info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
@@ -1099,7 +1204,15 @@ psx_gpu_hw_ctx *psx_gpu_hw_create(SDL_Window *window, const psx_gpu_hw_config *c
     SDL_GPUShader *pres_fs = create_shader(ctx->dev, SDL_GPU_SHADERSTAGE_FRAGMENT,
                                            psx_shader_present_frag_spv, sizeof psx_shader_present_frag_spv,
                                            psx_shader_present_frag_dxil, sizeof psx_shader_present_frag_dxil, 2, 1);
-    if (!prim_vs || !prim_fs || !pres_vs || !pres_fs) {
+    SDL_GPUShader *over_vs = create_shader(ctx->dev, SDL_GPU_SHADERSTAGE_VERTEX,
+                                           psx_shader_overlay_vert_spv, sizeof psx_shader_overlay_vert_spv,
+                                           psx_shader_overlay_vert_dxil, sizeof psx_shader_overlay_vert_dxil, 0, 0);
+    SDL_GPUShader *over_fs = create_shader(ctx->dev, SDL_GPU_SHADERSTAGE_FRAGMENT,
+                                           psx_shader_overlay_frag_spv, sizeof psx_shader_overlay_frag_spv,
+                                           psx_shader_overlay_frag_dxil, sizeof psx_shader_overlay_frag_dxil, 0, 0);
+    if (!prim_vs || !prim_fs || !pres_vs || !pres_fs || !over_vs || !over_fs) {
+        if (over_vs) SDL_ReleaseGPUShader(ctx->dev, over_vs);
+        if (over_fs) SDL_ReleaseGPUShader(ctx->dev, over_fs);
         if (prim_vs) SDL_ReleaseGPUShader(ctx->dev, prim_vs);
         if (prim_fs) SDL_ReleaseGPUShader(ctx->dev, prim_fs);
         if (pres_vs) SDL_ReleaseGPUShader(ctx->dev, pres_vs);
@@ -1116,12 +1229,20 @@ psx_gpu_hw_ctx *psx_gpu_hw_create(SDL_Window *window, const psx_gpu_hw_config *c
     ctx->present_rgba_pipe = create_present_pipeline(ctx->dev, pres_vs, pres_fs,
                                                      SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     if (!ctx->present_rgba_pipe) ok = 0;
+    ctx->overlay_rgba_pipe = create_overlay_pipeline(ctx->dev, over_vs, over_fs, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    if (!ctx->overlay_rgba_pipe) ok = 0;
+    ctx->shown_w = ctx->cfg.shown_w ? ctx->cfg.shown_w : 1280u;
+    ctx->shown_h = ctx->cfg.shown_h ? ctx->cfg.shown_h : 720u;
     if (ctx->has_swapchain) {
         SDL_GPUTextureFormat sfmt = SDL_GetGPUSwapchainTextureFormat(ctx->dev, window);
         ctx->present_swap_pipe = create_present_pipeline(ctx->dev, pres_vs, pres_fs, sfmt);
         if (!ctx->present_swap_pipe) ok = 0;
+        ctx->overlay_swap_pipe = create_overlay_pipeline(ctx->dev, over_vs, over_fs, sfmt);
+        if (!ctx->overlay_swap_pipe) ok = 0;
     }
 
+    SDL_ReleaseGPUShader(ctx->dev, over_vs);
+    SDL_ReleaseGPUShader(ctx->dev, over_fs);
     SDL_ReleaseGPUShader(ctx->dev, prim_vs);
     SDL_ReleaseGPUShader(ctx->dev, prim_fs);
     SDL_ReleaseGPUShader(ctx->dev, pres_vs);
@@ -1243,6 +1364,8 @@ void psx_gpu_hw_destroy(psx_gpu_hw_ctx *ctx) {
                 ctx->fences[i] = NULL;
             }
         }
+        if (ctx->overlay_buf) SDL_ReleaseGPUBuffer(ctx->dev, ctx->overlay_buf);
+        if (ctx->overlay_tbuf) SDL_ReleaseGPUTransferBuffer(ctx->dev, ctx->overlay_tbuf);
         if (ctx->vbuf) SDL_ReleaseGPUBuffer(ctx->dev, ctx->vbuf);
         if (ctx->vbuf_tbuf) SDL_ReleaseGPUTransferBuffer(ctx->dev, ctx->vbuf_tbuf);
         if (ctx->pix_tbuf) SDL_ReleaseGPUTransferBuffer(ctx->dev, ctx->pix_tbuf);
@@ -1263,6 +1386,8 @@ void psx_gpu_hw_destroy(psx_gpu_hw_ctx *ctx) {
             if (ctx->prim_pipes[i]) SDL_ReleaseGPUGraphicsPipeline(ctx->dev, ctx->prim_pipes[i]);
         if (ctx->present_swap_pipe) SDL_ReleaseGPUGraphicsPipeline(ctx->dev, ctx->present_swap_pipe);
         if (ctx->present_rgba_pipe) SDL_ReleaseGPUGraphicsPipeline(ctx->dev, ctx->present_rgba_pipe);
+        if (ctx->overlay_swap_pipe) SDL_ReleaseGPUGraphicsPipeline(ctx->dev, ctx->overlay_swap_pipe);
+        if (ctx->overlay_rgba_pipe) SDL_ReleaseGPUGraphicsPipeline(ctx->dev, ctx->overlay_rgba_pipe);
         if (ctx->has_swapchain && ctx->window) SDL_ReleaseWindowFromGPUDevice(ctx->dev, ctx->window);
         SDL_DestroyGPUDevice(ctx->dev);
     } else {
@@ -1464,6 +1589,7 @@ void psx_gpu_hw_submit_frame(psx_gpu_hw_ctx *ctx) {
     int had_3d = (rtps_now != ctx->last_rtps_count);
     ctx->last_rtps_count = rtps_now;
     if (psx_render_filter || ctx->frames[ctx->rec_idx].has_lines) arrange_frame(&ctx->frames[ctx->rec_idx]);
+    ctx->frames[ctx->rec_idx].over_frame = ask_for_overlay(ctx, &ctx->frames[ctx->rec_idx], &disp, disp.x, disp.y, 0);
 
     SDL_LockMutex(ctx->mu);
     while (ctx->has_pending && !ctx->shutting_down)
@@ -1602,6 +1728,14 @@ static void paint_part(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, SDL_GPURe
     SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
 }
 
+static void draw_overlay(psx_gpu_hw_ctx *ctx, SDL_GPURenderPass *rp, SDL_GPUGraphicsPipeline *pipe, overlay_part part) {
+    if (!part.count) return;
+    SDL_GPUBufferBinding vb = {ctx->overlay_buf, 0};
+    SDL_BindGPUGraphicsPipeline(rp, pipe);
+    SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
+    SDL_DrawGPUPrimitives(rp, part.count, 1, part.first, 0);
+}
+
 /* OP_KEEP, between two passes: copy a part of the picture, exactly. */
 static void keep_picture(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const hw_op *op) {
     uint32_t w = op->w * (uint32_t)ctx->cfg.res_scale, h = op->h * (uint32_t)ctx->cfg.res_scale;
@@ -1632,6 +1766,7 @@ static void keep_picture(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
     if (!rp) return;
     psx_gpu_hw_display_info part = {.x = op->x, .y = op->y, .w = op->w, .h = op->h};
     paint_part(ctx, cmd, rp, ctx->present_rgba_pipe, ctx->samp_nearest, &part);
+    draw_overlay(ctx, rp, ctx->overlay_rgba_pipe, op->overlay);
     SDL_EndGPURenderPass(rp);
 }
 
@@ -2057,9 +2192,48 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
     free(stages);
 }
 
+/* The port's drawing goes to the card once for each frame. A window may show it more often. */
+static void take_overlay(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, hw_frame *f) {
+    ctx->over_frame.count = 0;
+    if (!f->overlay_count) return;
+    uint32_t bytes = f->overlay_count * (uint32_t)sizeof *f->overlay;
+    if (bytes > ctx->overlay_cap_bytes || !ctx->overlay_buf || !ctx->overlay_tbuf) {
+        uint32_t cap = ctx->overlay_cap_bytes ? ctx->overlay_cap_bytes : 65536u;
+        while (cap < bytes) cap *= 2u;
+        SDL_GPUBufferCreateInfo bi;
+        memset(&bi, 0, sizeof bi);
+        bi.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+        bi.size = cap;
+        SDL_GPUTransferBufferCreateInfo ti;
+        memset(&ti, 0, sizeof ti);
+        ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        ti.size = cap;
+        if (ctx->overlay_buf) SDL_ReleaseGPUBuffer(ctx->dev, ctx->overlay_buf);
+        if (ctx->overlay_tbuf) SDL_ReleaseGPUTransferBuffer(ctx->dev, ctx->overlay_tbuf);
+        ctx->overlay_buf = SDL_CreateGPUBuffer(ctx->dev, &bi);
+        ctx->overlay_tbuf = SDL_CreateGPUTransferBuffer(ctx->dev, &ti);
+        ctx->overlay_cap_bytes = ctx->overlay_buf && ctx->overlay_tbuf ? cap : 0u;
+    }
+    void *to = ctx->overlay_cap_bytes ? SDL_MapGPUTransferBuffer(ctx->dev, ctx->overlay_tbuf, true) : NULL;
+    if (to) {
+        memcpy(to, f->overlay, bytes);
+        SDL_UnmapGPUTransferBuffer(ctx->dev, ctx->overlay_tbuf);
+    }
+    SDL_GPUCopyPass *cp = to ? SDL_BeginGPUCopyPass(cmd) : NULL;
+    if (!cp) {                                       /* without it, rather than with an old one */
+        for (uint32_t i = 0; i < f->op_count; i++) f->ops[i].overlay.count = 0;
+        return;
+    }
+    SDL_GPUTransferBufferLocation src = {ctx->overlay_tbuf, 0};
+    SDL_GPUBufferRegion dst = {ctx->overlay_buf, 0, bytes};
+    SDL_UploadToGPUBuffer(cp, &src, &dst, true);
+    SDL_EndGPUCopyPass(cp);
+    ctx->over_frame = f->over_frame;
+}
+
 static void encode_present(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd,
                            SDL_GPUTexture *target, uint32_t tw, uint32_t th,
-                           SDL_GPUGraphicsPipeline *pipe, int apply_aspect) {
+                           SDL_GPUGraphicsPipeline *pipe, SDL_GPUGraphicsPipeline *overlay, int apply_aspect) {
     SDL_GPUColorTargetInfo cti;
     memset(&cti, 0, sizeof cti);
     cti.texture = target;
@@ -2072,17 +2246,7 @@ static void encode_present(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd,
 
     SDL_GPUViewport vp = {0.0f, 0.0f, (float)tw, (float)th, 0.0f, 1.0f};
     if (apply_aspect && ctx->last_disp.w > 0 && ctx->last_disp.h > 0) {
-        float target_ar = psx_gpu_display_shape(&ctx->last_disp);
-        if (ctx->cfg.aspect == PSX_ASPECT_NATIVE) {
-            target_ar = (float)ctx->last_disp.w / (float)ctx->last_disp.h;
-        } else if (target_ar > 1.34f) {
-            /* A movie in cinema format is wide already: as large as it fits, never stretched */
-        } else if (ctx->cfg.aspect == PSX_ASPECT_16_9_WIDE) {
-            /* Bars beside 24-bit MDEC FMVs, and beside 2D menus and title screens the port did not arrange itself */
-            if (!ctx->last_disp.rgb24 && (ctx->frames_since_3d < 6 || ctx->fills_wide)) target_ar = 16.0f / 9.0f;
-        } else if (ctx->cfg.aspect == PSX_ASPECT_16_9) {
-            target_ar = 16.0f / 9.0f;
-        }
+        float target_ar = shown_shape(ctx, &ctx->last_disp, ctx->fills_wide);
         float win_ar = (float)tw / (float)th;
         if (win_ar > target_ar) {
             float vw = (float)th * target_ar;
@@ -2097,6 +2261,7 @@ static void encode_present(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd,
     SDL_SetGPUViewport(rp, &vp);
     /* exact 1:1 texel readback for PPM */
     paint_part(ctx, cmd, rp, pipe, apply_aspect ? ctx->samp_linear : ctx->samp_nearest, &ctx->last_disp);
+    if (apply_aspect && !ctx->last_disp.rgb24 && !ctx->last_disp.disabled) draw_overlay(ctx, rp, overlay, ctx->over_frame);
     SDL_EndGPURenderPass(rp);
 }
 
@@ -2119,7 +2284,7 @@ int psx_gpu_hw_step(psx_gpu_hw_ctx *ctx, int present_now) {
 
     /* Fast path: nothing to replay on GPU and no swapchain present requested. */
     if (work_idx >= 0 && !present_now && !ctx->need_present &&
-        ctx->frames[work_idx].op_count == 0 && ctx->vram_raw_inited &&
+        ctx->frames[work_idx].op_count == 0 && !ctx->frames[work_idx].overlay_count && !ctx->over_frame.count && ctx->vram_raw_inited &&
         ctx->vram_color_inited && !ctx->pending_full_blit) {
         SDL_LockMutex(ctx->mu);
         ctx->has_pending = 0;
@@ -2147,6 +2312,7 @@ int psx_gpu_hw_step(psx_gpu_hw_ctx *ctx, int present_now) {
     }
 
     if (work_idx >= 0) {
+        take_overlay(ctx, cmd, &ctx->frames[work_idx]);
         replay_frame(ctx, cmd, &ctx->frames[work_idx]);
         SDL_LockMutex(ctx->mu);
         ctx->has_pending = 0;
@@ -2164,7 +2330,11 @@ int psx_gpu_hw_step(psx_gpu_hw_ctx *ctx, int present_now) {
         uint32_t sw = 0, sh = 0;
         if (SDL_WaitAndAcquireGPUSwapchainTexture(cmd, ctx->window, &swap, &sw, &sh) &&
             swap && sw > 0 && sh > 0) {
-            encode_present(ctx, cmd, swap, sw, sh, ctx->present_swap_pipe, 1);
+            SDL_LockMutex(ctx->mu);
+            ctx->shown_w = sw;
+            ctx->shown_h = sh;
+            SDL_UnlockMutex(ctx->mu);
+            encode_present(ctx, cmd, swap, sw, sh, ctx->present_swap_pipe, ctx->overlay_swap_pipe, 1);
         }
     }
 
@@ -2206,7 +2376,7 @@ static int write_picture(psx_gpu_hw_ctx *ctx, FILE *out, uint32_t pw, uint32_t p
         SDL_ReleaseGPUTransferBuffer(ctx->dev, dl);
         return 1;
     }
-    encode_present(ctx, cmd, rt, pw, ph, ctx->present_rgba_pipe, in_window);
+    encode_present(ctx, cmd, rt, pw, ph, ctx->present_rgba_pipe, ctx->overlay_rgba_pipe, in_window);
 
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     SDL_GPUTextureRegion src = {rt, 0, 0, 0, 0, 0, pw, ph, 1};
@@ -2270,10 +2440,12 @@ void psx_gpu_hw_set_res_scale(psx_gpu_hw_ctx *ctx, int scale) {
     if (scale < 1) scale = 1;
     if (scale > 8) scale = 8;
     if (scale == ctx->cfg.res_scale) return;
+    SDL_LockMutex(ctx->mu);
     if (create_vram_color(ctx, scale)) {
         ctx->pending_full_blit = 1;
         ctx->need_present = 1;
     }
+    SDL_UnlockMutex(ctx->mu);
 }
 
 void psx_gpu_hw_set_filter(psx_gpu_hw_ctx *ctx, int linear) {
@@ -2286,7 +2458,9 @@ void psx_gpu_hw_set_dither(psx_gpu_hw_ctx *ctx, int dither) {
 
 void psx_gpu_hw_set_aspect(psx_gpu_hw_ctx *ctx, psx_gpu_hw_aspect aspect) {
     if (!ctx) return;
+    SDL_LockMutex(ctx->mu);
     ctx->cfg.aspect = aspect;
+    SDL_UnlockMutex(ctx->mu);
     if (aspect == PSX_ASPECT_16_9_WIDE) psx_gte_set_widescreen(3, 4);
     else psx_gte_set_widescreen(1, 1);
     ctx->need_present = 1;

@@ -39,6 +39,7 @@ size_t psx_gpu_vram_bytes(void) { return (size_t)VRAM_W * vram_h() * sizeof(uint
 
 const psx_gpu_hw_sink *psx_gpu_hw;
 void (*psx_render_filter)(psx_render_vertex *, psx_render_edit *, uint32_t);
+uint32_t (*psx_render_overlay)(const psx_overlay_view *, const psx_overlay_vertex **);
 int psx_render_fills_wide;
 
 /* The guest always draws into native VRAM. The renderer also draws HD primitives, so

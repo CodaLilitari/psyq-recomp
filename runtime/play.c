@@ -877,6 +877,10 @@ int main(int argc, char **argv) {
         cfg.unthrottled = unthrottled;
         cfg.dump_textures_dir = dump_tex_dir;
         cfg.texture_pack_dir = tex_pack_dir;
+        int wide = 0, high = 0;
+        if (!frame_w) SDL_GetWindowSizeInPixels(window, &wide, &high);
+        cfg.shown_w = frame_w ? frame_w : (uint32_t)(wide > 0 ? wide : 0);
+        cfg.shown_h = frame_w ? frame_h : (uint32_t)(high > 0 ? high : 0);
         gpu_hw = psx_gpu_hw_create(is_dummy_video ? NULL : window, &cfg);
         if (!gpu_hw && req_renderer == 1) {
             fprintf(stderr, "SDL GPU backend failed: %s\n", SDL_GetError());

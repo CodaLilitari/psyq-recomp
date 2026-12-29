@@ -20,6 +20,8 @@ On the main branch, after Preview 6. [OpenTerasKasi v0.4.0](https://github.com/C
 
 **Not done.** Vulkan has drawn a whole game with a software driver, and has not been tried on a graphics card. The texture cache and the older GPU's coarser colors are not modelled. The `tests/gpu/raster` folder of [nugget](https://github.com/pcsx-redux/nugget) (MIT) has many more values measured on a console, among them blended and dithered polygons and steep edges. They have not been compared with this renderer.
 
+**Since then, on the branch `overlay`:** a port can [draw over the finished picture](presentation.md#a-drawing-over-the-picture), at the window's resolution. OpenTerasKasi has a new display for its fights with it. Drawn and tested through Vulkan with a software driver. The shaders for Direct3D 12 are compiled and signed, and have not been run yet.
+
 ### A check for graphics cards
 
 Until now only a person could tell how a build does on a real card: everything the tools drew came from the processor.

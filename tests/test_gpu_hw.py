@@ -79,6 +79,13 @@ class HardwareRenderer(unittest.TestCase):
                         at = 3 * scale * (256 * scale * y + x)
                         if color:
                             self.assertEqual(rgb[at:at+3].hex(), color, f"{name} at ({x},{y})")
+            # The port's own drawing is in the kept picture too: its upper left quarter there, seen with the picture's own colors
+            # added to nothing. Outside of it the kept picture is as before.
+            rgb = (work / "kept-boxes.ppm").read_bytes().split(b"\n", 3)[3]
+            for (x, y), color in {(208, 100): "00ff00", (209, 100): "00ff00", (210, 100): "111213", (211, 100): "191a1b",
+                                  (208, 101): "010203", (209, 101): "090a0b", (216, 100): "ffffff"}.items():
+                at = 3 * (256 * y + x)
+                self.assertEqual(rgb[at:at+3].hex(), color, f"kept with a box at ({x},{y})")
             # At 2x: a line and a column that the console shows whole, blended once, also when it takes two halves. The last
             # triangle has exact corners and stays a wedge.
             rgb = (work / "holograms.ppm").read_bytes().split(b"\n", 3)[3]
@@ -107,6 +114,17 @@ class HardwareRenderer(unittest.TestCase):
                 self.assertTrue(all(lit(x, y) for x in (x0, x1 - 1) for y in (y0, y1 - 1)), name)
                 self.assertFalse(any(lit(x, h // 2) for x in (x0 - 1, x1) if 0 <= x < w), name)
                 self.assertFalse(any(lit(w // 2, y) for y in (y0 - 1, y1) if 0 <= y < h), name)
+            # The port's own drawing in the window, over a red picture: in the same units on every screen, from the picture's edge.
+            for name, right in [("tv-boxes", 1120), ("wide-boxes", 1280)]:
+                rgb = (work / f"{name}.ppm").read_bytes().split(b"\n", 3)[3]
+                pixel = lambda x, y: rgb[3 * (1280 * y + x):][:3]  # noqa: E731
+                for y, want in [(75, (0, 0, 255)), (135, (127, 64, 0)), (195, (255, 0, 96)), (225, (255, 0, 0))]:
+                    for x in (right - 149, right - 121):
+                        self.assertTrue(all(abs(a - b) <= 1 for a, b in zip(pixel(x, y), want)), (name, x, y, tuple(pixel(x, y))))
+                    for x in (right - 151, right - 119):
+                        self.assertEqual(tuple(pixel(x, y)), (255, 0, 0), (name, x, y))
+            self.assertEqual(set((work / "drawn.ppm").read_bytes().split(b"\n", 3)[3][::3]), {255}, "not in video memory")
+            self.assertEqual((work / "movie-boxes.ppm").read_bytes(), (work / "movie-wide.ppm").read_bytes())
             for scale in (1, 2):
                 fmt, dims, depth, rgb = (work / f"{scale}x.ppm").read_bytes().split(b"\n", 3)
                 w, h = 256 * scale, 240 * scale

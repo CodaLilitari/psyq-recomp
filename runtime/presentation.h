@@ -59,6 +59,25 @@ extern void (*psx_render_filter)(psx_render_vertex *vertices, psx_render_edit *e
  * keeps its full width also without 3D, and only 24-bit movies get bars. Read once for each frame. */
 extern int psx_render_fills_wide;
 
+/* A drawing of the port's own over the finished picture, such as life bars: triangles that the hardware renderer adds
+ * at the window's resolution, after everything else and in the order given. The console's video memory never sees
+ * them, so each player of an online game may have his own. */
+typedef struct psx_overlay_vertex {
+    float x, y;                       /* from the picture's upper left corner; the picture is view.width by view.height */
+    uint8_t r, g, b, a;               /* what is behind keeps 1 - a of its light, then r, g, b are added to it */
+} psx_overlay_vertex;
+
+typedef struct psx_overlay_view {
+    float width, height;              /* 640 by 480, wider in the expanded view: these units are square on every screen */
+    float pixel;                      /* one pixel of the window, for soft edges */
+    int32_t display_x, display_y;     /* the part of video memory on show: tells a game's two buffers apart */
+} psx_overlay_view;
+
+/* Called once a frame on the guest thread, after the filter. Answers how many vertices there are, three for each
+ * triangle, and where. They are copied before it is called again. No overlay is drawn over movies in 24 bits.
+ * psx_render_keep calls it too, for the part of video memory it keeps: the kept picture then has its overlay in it. */
+extern uint32_t (*psx_render_overlay)(const psx_overlay_view *view, const psx_overlay_vertex **vertices);
+
 /* Keep this part of the picture as it has been drawn so far, at the renderer's resolution. For a game that
  * reads its own screen back and shows it again as a texture. Guest thread only; the last call counts. */
 void psx_render_keep(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
