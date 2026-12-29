@@ -209,8 +209,12 @@ static int is_text(uint32_t w) {
     uint32_t address = address_of(w), v = *live(w);
     const psx_overlay *o = module_now ? recomp_overlays[module_now - 1] : NULL;
     if ((address < spy_image[0] || address >= spy_image[1]) && !(o && address - o->base < o->size)) return 0;
-    for (int i = 0; i < 4; i++, v >>= 8) if ((v & 0xFF) && (v & 0xFF) != '\n' && ((v & 0xFF) < ' ' || (v & 0xFF) > '~')) return 0;
-    return !datum_at(address) && !datum_at(address + 3);
+    uint32_t last = 0;                              /* the text may end in this word, with something else behind it */
+    for (; last < 4; last++, v >>= 8) {
+        if (!(v & 0xFF)) break;
+        if ((v & 0xFF) != '\n' && ((v & 0xFF) < ' ' || (v & 0xFF) > '~')) return 0;
+    }
+    return !datum_at(address) && !datum_at(address + (last < 4 ? last : 3));
 }
 
 static int loads_address(uint32_t pc) {
@@ -584,11 +588,11 @@ static void compare_memory(void) {
     follow(mark, 1);
 }
 
-static void compare_control(const psx_cpu *c) {
+static void compare_control(const psx_cpu *c, uint32_t which) {
     static const uint32_t halves = 1u << 4 | 1u << 12 | 1u << 20 | 1u << 26 | 1u << 27 | 1u << 29 | 1u << 30;   /* 16 bits, psx-spx */
     for (int i = 0; i < 31; i++) {
         uint32_t theirs = bounds[bound_next].control[i], mine = c->gte_ctrl[i], count = halves >> i & 1 ? 0xFFFFu : 0xFFFFFFFFu;
-        if ((theirs ^ mine) & count) differs("control", (uint32_t)i, theirs, mine);
+        if (which >> i & 1 && (theirs ^ mine) & count) differs("control", (uint32_t)i, theirs, mine);
     }
 }
 
@@ -705,7 +709,6 @@ static void boundary(psx_cpu *c, uint32_t kind, uint32_t which, int switches, un
             compare_argument(i, b->arguments[i], arguments[i], bytes[i], b->before[i], pads);
         }
         compare_memory();
-        if (switches) compare_control(c);
         if (++bound_next == cut_at) leave(DONE, "cut", 0);
     }
     psx_next_event = c->cycles + (who == THEIRS ? 4000000 : 40000000);
@@ -985,7 +988,7 @@ static int run_ours(unsigned which, psx_func original) {
             if (gives_result(which) && cpu.r[2] != end_result && !same_place(end_result, cpu.r[2])) differs("result", 0, end_result, cpu.r[2]);
             for (int i = 0; i < 32; i++)
                 if (s->gives_gte >> i & 1 && gte_read_data(&cpu, i) != end_data[i]) differs("data", (uint32_t)i, end_data[i], gte_read_data(&cpu, i));
-            compare_control(&cpu);
+            compare_control(&cpu, s->gives_control);
         }
     }
     who = IDLE;
@@ -1222,8 +1225,12 @@ static sample borrow(unsigned which) {
         uint32_t value;
         if (type && lent_of[type].count) {
             const lent *l = NULL;
-            for (int tries = 0; tries < 60 && !(l && l->from->from == base->from && l->from->words[4] == base->words[4]); tries++)
+            int fits = 0;                           /* from the same memory, and nothing that another argument leads to already */
+            for (int tries = 0; tries < 60 && !fits; tries++) {
                 l = &lent_of[type].at[random_below(lent_of[type].count)];
+                fits = l->from->from == base->from && l->from->words[4] == base->words[4];
+                for (unsigned k = 0; k < i && k < 4 && tries < 50; k++) if ((takes >> k & 1) && r[4 + k] == l->value) fits = 0;
+            }
             value = l->value;
         } else if (type || spy_shapes[which].addresses >> i & 1) {
             value = 0;

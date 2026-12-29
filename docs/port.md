@@ -64,7 +64,7 @@ They need Linux with GCC or Clang and GNU ld. WSL is fine.
 - every word of memory that either of them has changed,
 - which native function it is and what it is given. A pointer may lead to somewhere else if the same is there: C has its variables on the host's stack.
 - the result, if the prototype has one or a caller of the original reads it,
-- the GTE's control registers, and those of its data registers that somebody reads later.
+- those of the GTE's registers that somebody reads later, before anything else has set them.
 
 **Changing.** Then it changes something that the function gets, a word that it reads, an argument, an answer of a native function, and compares again. If the original goes through a new part of its code then, the change is kept to build on. That gets into corners that no recorded run has been in. Values are taken from what the function compares with, addresses only become other addresses of the same type, and a comment behind a prototype (`frames: 0 to 1000`) keeps numbers within what the callers can give. A function that no run calls is given arguments that others were called with, in the memory of that moment.
 

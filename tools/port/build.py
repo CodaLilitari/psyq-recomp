@@ -206,9 +206,10 @@ class Watch:
             body, results, mine = p.functions[k].body, self.flow.results(k), self.constants(k)
             stacked = max((at + 4 for at in self.flow.given_on_stack(k)), default=16)
             gte = sum(1 << (r - DATA) for r in results if DATA <= r < CTRL)
+            control = sum(1 << (r - CTRL) for r in results if CTRL <= r < CTRL + 31)
             out.append(f"    {{0x{min(body):08X}u, 0x{max(body) + 4:08X}u, 0x{self.takes(k):x}, 0x{addresses[k]:x}, {stacked}, "
                        f"{(1 + self.flow.only_pointed_at(k)) * (V0 in results)}, "
-                       f"0x{gte:x}u, {len(constants)}, {len(mine)}}},\n")
+                       f"0x{gte:x}u, 0x{control:x}u, {len(constants)}, {len(mine)}}},\n")
             constants += mine
         out.append("    {0}\n};\nconst uint32_t spy_constants[] = {\n")
         out += ["    " + " ".join(f"{c}u," for c in constants[i:i + 12]) + "\n" for i in range(0, len(constants), 12)]
