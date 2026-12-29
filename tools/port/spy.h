@@ -44,6 +44,7 @@ typedef struct spy_native {
     psx_func func;
     int switches;                                       /* the rest of the game goes on before it returns */
     unsigned takes;                                     /* its arguments: bits 0 to 3 a0 to a3, from 4 on those on the stack */
+    int shows;                                          /* a new picture is seen from then on */
 } spy_native;
 extern const spy_native spy_natives[];
 extern const unsigned spy_native_count;
@@ -54,7 +55,7 @@ typedef struct spy_shape {
     uint32_t low, high;                                 /* its first instruction, and behind its last */
     unsigned takes, addresses;                          /* the same as for a native function; those it uses as addresses */
     unsigned stacked;                                   /* bytes of arguments above its stack pointer, those in registers included */
-    unsigned gives;                                     /* somebody reads v0 after it */
+    unsigned gives;                                     /* 1: somebody reads v0 after it; 2: perhaps somebody who calls through a pointer */
     uint32_t gives_gte;                                 /* and these of the GTE's data registers */
     uint32_t first_constant, constants;                 /* numbers that its code and what it calls compare with */
 } spy_shape;
@@ -69,9 +70,10 @@ extern const unsigned spy_address_load_count;
 #define PORT_STRING   0x40000000u                       /* and it is a text */
 typedef struct port_shape {
     uint32_t address;
-    unsigned module, count, returns;
+    unsigned module, count, gives, returns;             /* does it have a result, and of what type if that is a pointer */
     unsigned types[12];                                 /* of the parameters */
     uint32_t bytes[12];                                 /* what each leads to: how big, 0 if that is not known, and how it is used */
+    uint64_t pads[12];                                  /* which of its first 64 bytes hold nothing */
     int32_t least[12], most[12];                        /* what it can be, where the header says so; else both are 0 */
 } port_shape;
 extern const port_shape port_shapes[];

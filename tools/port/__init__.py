@@ -7,6 +7,7 @@ A game's repository has a small script that describes the game to these tools an
     uses ADDRESS ...         every place that reads, writes or takes an address of the game's data
     fields FUNCTION ...      which offsets from which argument a function and what it calls use, and how wide
     check [FUNCTION ...]     run the C and the original on captured calls and compare what they do
+    runs [RUN ...]           play whole recorded runs with the C and without it, and compare all the game does
     coverage                 how much of the game's own code is C now
     capture                  play the recorded runs and keep calls of every function for `check`
     headers                  write the headers and glue the C is built with (check does it by itself)
@@ -27,7 +28,7 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
 COMMANDS = {"read": "read", "list": "read", "uses": "read", "fields": "read", "check": "check", "coverage": "check",
-            "capture": "capture", "headers": "glue"}
+            "capture": "capture", "headers": "glue", "runs": "runs"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -44,6 +45,7 @@ class Edition:
     own_overlays: Callable[[str], bool] = lambda name: True   # is an overlay the game's own, or a library?
     switches: tuple[int, ...] = ()                  # native functions during which the rest of the game goes on: a
                                                     # process gives up the CPU there and is entered again later
+    shows: tuple[int, ...] = ()                     # native functions that put a new picture on the screen
 
 
 @dataclasses.dataclass(frozen=True)

@@ -15,6 +15,8 @@ import pickle
 import tempfile
 from pathlib import Path
 
+from recomp.mips import isa
+
 from . import KIT
 from .program import (BIOS, CTRL, DATA, GP, KEPT, LOST, RA, SP, STACK, V0, V1, Program, signed, uses_and_sets)
 
@@ -30,24 +32,44 @@ class Flow:
 
     @functools.lru_cache(None)
     def _saves(self, key: int) -> frozenset:
-        """the addresses of the instructions that only put a register away at the start, or take it back at the end"""
-        p, found = self.program, set()
-        entry = p.functions[key].entry
+        """The addresses of the instructions that only put a register away at the start, or take it back at the end: of all
+        stores to a place on the stack, each has to put the same register there, which has not been changed on any way to it."""
+        p, changed, slots = self.program, self._changed(key), {}
         known = p.constants(key)
-        slots = {}
         for start, (insns, _, _) in p.blocks(key).items():
             regs = dict(known.get(start, {}))
             for insn in insns:
-                if insn.op in ("sw", "lw") and insn.rs == SP and isinstance(regs.get(SP), int) and insn.rt in KEPT | {RA}:
-                    slots.setdefault((regs[SP] + insn.imm, insn.rt), []).append((insn.op, start == entry, insn.address))
+                if insn.kind in (isa.STORE, isa.LOAD, isa.GTE_MEM) and insn.rs == SP and isinstance(regs.get(SP), int):
+                    writes = insn.kind == isa.STORE or insn.op == "swc2"
+                    saves = insn.op == "sw" and insn.rt in KEPT | {RA} and insn.rt not in changed[insn.address]
+                    slots.setdefault(regs[SP] + (insn.imm & ~3), []).append((writes, saves, insn))
                 if insn.links:
                     p.after_call(regs, p.call_names(key)[insn.address])
                 else:
                     p.step(insn, regs)
-        for (at, _), uses in slots.items():
-            if at < STACK and any(op == "sw" for op, _, _ in uses):
-                found |= {a for _, _, a in uses}
+        found = set()
+        for at, uses in slots.items():
+            stores = [(saves, insn) for writes, saves, insn in uses if writes]
+            if at < STACK and stores and all(saves for saves, _ in stores) and len({insn.rt for _, insn in stores}) == 1:
+                found |= {insn.address for writes, _, insn in uses if writes or insn.op == "lw" and insn.rt == stores[0][1].rt}
         return frozenset(found)
+
+    def _changed(self, key: int) -> dict[int, frozenset]:
+        """{address of an instruction: the registers that a function has to leave as they were, and that something on the way
+        there may have changed}"""
+        blocks, entry, every = self.program.blocks(key), self.program.functions[key].entry, KEPT | {RA}
+        before, todo, found = {entry: frozenset()}, [entry], {}
+        while todo:
+            at = todo.pop()
+            now = before[at]
+            for insn in blocks[at][0]:
+                found[insn.address] = now
+                now |= {RA} if insn.links else frozenset(uses_and_sets(insn)[1]) & every
+            for n in blocks[at][2]:
+                if not isinstance(n, tuple) and (n not in before or not now <= before[n]):
+                    before[n] = before.get(n, frozenset()) | now
+                    todo.append(n)
+        return {insn.address: found.get(insn.address, every) for insns, _, _ in blocks.values() for insn in insns}
 
     @functools.lru_cache(None)
     def _items(self, key: int):
@@ -118,9 +140,10 @@ class Flow:
                     p.step(insn, regs)
         return tuple(sorted(found))
 
-    def wanted(self, key: int, at_the_end: frozenset):
+    def wanted(self, key: int, at_the_end: frozenset, by_pointers: frozenset = frozenset()):
         """({block: what is read from its start on before it is written}, [(where a call goes, what is read of what it
-        leaves)]), if the caller reads the registers at_the_end afterwards"""
+        leaves)]), if the caller reads the registers at_the_end afterwards, and those who are called through a pointer take
+        by_pointers"""
         blocks = self._items(key)
         need, again = {b: frozenset() for b in blocks}, True
 
@@ -131,7 +154,7 @@ class Flow:
                 if first == "call":
                     if calls is not None:
                         calls.append((second, live & RESULTS))
-                    live = live - LOST | self.given(second)
+                    live = live - LOST | (by_pointers if second is None else self.given(second))
                 elif first == "maybe":                          # a branch that leaves for another function
                     if calls is not None:
                         calls.append((second, at_the_end & RESULTS))
@@ -294,9 +317,16 @@ class Flow:
     def results(self, key: int) -> frozenset:
         """What counts as a function's result. A second word in v1 is one only of a library's function: where the game's own
         code seems to read one, that is what some call before it has left there."""
-        only_pointers = key in self.program.pointed_at and not self.program.callers.get(key)
-        found = self.by_pointer if only_pointers else self.read.get(key, frozenset())
+        found = self.by_pointer if self.only_pointed_at(key) else self.read.get(key, frozenset())
         return found & (self._written[key] | ({V0} if key in self._own else {V0, V1}))
+
+    def only_pointed_at(self, key: int) -> bool:
+        return key in self.program.pointed_at and not self.program.callers.get(key)
+
+    def passed_on(self, key: int) -> frozenset:
+        """the registers from a0 to a3 that a function may only hand on to somebody it calls through a pointer"""
+        entry = self.program.functions[key].entry
+        return self.wanted(key, frozenset(), frozenset(range(4, 8)))[0][entry] & frozenset(range(4, 8)) - self.given(key)
 
     @functools.cached_property
     def _own(self) -> frozenset:

@@ -4,7 +4,8 @@ What this prints is made from the game's code: read it, never commit it.
 
     a0              an argument as it was given; c2 what the second call returned; S0, V1 ... a register that carries a value
                     from one part of the function to another
-    a0[1C]          the word 1Ch bytes into what a0 points to; .h .b are signed halves and bytes, .uh .ub unsigned ones
+    a0[1C]          the word 1Ch bytes into what a0 points to; .h .b are signed halves and bytes, .uh .ub unsigned ones, .un a
+                    word that may lie at any address
     a0->state       the same where the port's headers know what a0 points to; with .h and so on if it is not read as declared
     g_800B4C0C      the word at that address, &g_800B4C0C its address; names from the port's headers where there are any
     s_18, a_10      a place on the stack, and an argument after the fourth (sp+10h as the function begins)
@@ -31,7 +32,7 @@ from .program import (A0, BIOS, CTRL, DATA, GP, HI, KEPT, LO, LOST, MASK, RA, RE
                       signed)
 
 SIZES = {"lw": "w", "lh": "h", "lhu": "uh", "lb": "b", "lbu": "ub", "sw": "w", "sh": "h", "sb": "b"}
-WIDTH = {"w": 4, "h": 2, "uh": 2, "b": 1, "ub": 1}
+WIDTH = {"w": 4, "un": 4, "h": 2, "uh": 2, "b": 1, "ub": 1}
 DECLARED = {"int8_t": "b", "uint8_t": "ub", "char": "ub", "signed char": "b", "unsigned char": "ub", "int16_t": "h",
             "uint16_t": "uh", "short": "h", "unsigned short": "uh"}                       # all others are words
 CARRIED = [name.upper() if i < DATA else name for i, name in enumerate(REGISTER)]     # a register from block to block
@@ -184,7 +185,7 @@ class Reader:
         value &= MASK
         if on_stack(value):
             return "&" + self.stack(value)
-        if value >> 24 == 0x80:
+        if value >> 24 == 0x80 and value != 0x80000000:
             key = self.program.find(module, value)
             if key is not None:
                 return self.called(key)
@@ -193,7 +194,7 @@ class Reader:
                 return "&" + known
             text = self.program.string(module, value)
             return repr(text) if text else f"&g_{value:08X}"
-        if bits or abs(signed(value)) >= 0x10000:
+        if bits or abs(signed(value)) >= 0x10000 or value == 0x80000000:
             return hex(value) if value > 9 else str(value)
         return str(signed(value))
 
@@ -434,7 +435,7 @@ class Reader:
 
         def call(to, where, insn):
             if to is not None:
-                given = flow.given(to)
+                given = flow.given(to) | flow.passed_on(to) & touched
                 takes = [q for q in range(A0, A0 + 4) if q in given]
                 if takes:
                     takes = list(range(A0, takes[-1] + 1))
@@ -485,16 +486,18 @@ class Reader:
                 self._alu(insn, regs)
             elif k == isa.LOAD:
                 at = join("+", regs[rs], const(insn.imm))
-                if op in ("lwl", "lwr"):
+                if op in ("lwl", "lwr"):                        # the two halves of one word, in either order
                     base = join("+", at, const(-3)) if op == "lwl" else at
-                    regs[rt] = ("f", "unaligned", base) if regs[rt][:2] != ("f", "unaligned") else regs[rt]
+                    regs[rt] = ("m", "un", base)
+                    if op == "lwl":
+                        uses.append((base, "un", False))
                 else:
                     uses.append((at, SIZES[op], False))
                     regs[rt] = ("m", SIZES[op], at)
             elif k == isa.STORE:
                 at = join("+", regs[rs], const(insn.imm))
                 if op == "swl":
-                    emit(f"unaligned({text(join('+', at, const(-3)))}) = {text(regs[rt])}")
+                    store("un", join("+", at, const(-3)), regs[rt])
                 elif op != "swr":
                     store(SIZES[op], at, regs[rt])
             elif k == isa.MULDIV:
@@ -561,6 +564,10 @@ class Reader:
         if tail and tail[0] == "return":
             gives = [q for q in (V0, V1) if q in flow.results(key)]
             tail = "return", [regs[q] for q in gives]
+            left = regs[V0]
+            if not gives and key in p.pointed_at and left != ("v", CARRIED[V0]) and not str(left[1]).startswith("?") and \
+                    not mentions(left, CARRIED[V0]):
+                emit(f"// v0 is {text(left)} here, for whoever calls it through a pointer")
         for at in sorted(arguments):
             emit(f"arg_{at:X} = {text(arguments.pop(at))}")
         needed = {q for n in nexts if not isinstance(n, tuple) for q in wanted.get(n, ()) if q not in p.constants(key).get(n, ())}
@@ -675,6 +682,9 @@ class Reader:
                      if callers else "no direct caller")
         if key in p.pointed_at:
             notes.append("its address is taken")
+        on = [REGISTER[q] for q in sorted(flow.passed_on(key))]
+        if on:
+            notes.append(f"calls through a pointer, which may take its {', '.join(on)}")
         if known and known.prototype:
             notes.append(f"C: {known.prototype}")
         note = p.config.get("known", {}).get(f"0x{key & MASK:08x}") if not key >> 32 else None
@@ -684,7 +694,7 @@ class Reader:
         """the pseudo-code of a function, with a word at each block in `marked`"""
         p = self.program
         blocks = p.blocks(key)
-        wanted, _ = self.flow.wanted(key, self.flow.results(key))
+        wanted, _ = self.flow.wanted(key, self.flow.results(key), frozenset(range(A0, A0 + 4)))
         self.types, self.torn = {}, set()
         known = self.symbols.functions.get(key)
         self.parameters = {(f"a{i}" if i < 4 else f"a_{4 * i:X}"): given.name for i, given in enumerate(known.parameters if known else ())}

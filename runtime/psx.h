@@ -333,9 +333,13 @@ void psx_libspu_set_voice_attr(psx_cpu *c, uint32_t pc);
 void psx_libspu_set_common_attr(psx_cpu *c, uint32_t pc);
 
 /* At every backward branch: run what is due (device events, interrupts, the wait detectors). In a build whose code costs no
- * time (psxrecomp.py --free) a loop still has to come to an end if it waits for one of them. */
+ * time (psxrecomp.py --free) only native functions let time go by, so that it goes by the same way with a port's C in
+ * place. A loop that waits there for an interrupt without calling one shows by going on and on. */
 #ifdef PSX_FREE
-#define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY(++(c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
+enum { PSX_IDLE_LOOPS = 2000000 };
+extern uint32_t psx_idle_loops;                                 /* since the last native function */
+void psx_idle(psx_cpu *c, uint32_t pc);                         /* lets time go on to the next event */
+#define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY(++psx_idle_loops >= PSX_IDLE_LOOPS)) psx_idle((c), (pc)); } while (0)
 #else
 #define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY((c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
 #endif

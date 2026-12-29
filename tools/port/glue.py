@@ -45,6 +45,7 @@ HOST_LINE = re.compile(r"^HOST\(((?:\w+:)?[0-9a-fA-F]{8}), (\w+)\)", re.M)
 STRUCTURE = re.compile(r"^struct (\w+) \{(?:([^\n]*)\};|(.*?)^\};)", re.M | re.S)
 FIELD_LINE = re.compile(r"^\s*FIELD\((0x[0-9a-fA-F]+), (.+)\)[ \t]*(?://.*|/\*.*)?$", re.M)
 SIZE_LINE = re.compile(r"^\s*SIZE\((\w+)\)", re.M)
+CALLED_AS = re.compile(r"\bCALL_AS\(\s*(\w+)")
 DECLARATION = re.compile(r"^(.*?)(\w+)((?:\[[^\]]*\])*)$")
 INTEGER = re.compile(r"^(?:const )?(u?int(?:8|16|32)_t|int|unsigned|unsigned int|char|signed char|unsigned char|short|"
                      r"unsigned short|ref|REF\(.*\)|enum \w+)$")
@@ -196,7 +197,7 @@ class Symbols:
             for m in STRUCTURE.finditer(text):
                 if m[1] in self.structs:
                     raise HeaderError(f"{where(m)}: struct {m[1]} is there twice")
-                body = m[2] or m[3] or ""
+                body = re.sub(r"\s*(\};?\s*$|(?:FIELD|SIZE)\()", r"\n\1", m[2]) if m[2] else m[3] or ""
                 fields = self.structs[m[1]] = {}
                 size = SIZE_LINE.search(body)
                 if "FIELD(" not in body and not size:
@@ -230,6 +231,8 @@ class Symbols:
                     raise HeaderError(f"{path.name}:{line}: {name} is in {other[0].name}:{other[1]} already")
                 self.defined[name] = path, line
         self.ported = {key for key, f in self.functions.items() if f.name in self.defined}
+        self.called_as = {self.by_name[name] for path in self.sources()
+                          for name in CALLED_AS.findall(without_comments(path.read_text(encoding="utf-8"))) if name in self.by_name}
         for key in self.gone:
             if key in self.functions:
                 raise HeaderError(f"{self.functions[key].header}: {self.functions[key].name} is gone and has a prototype")
@@ -239,7 +242,8 @@ class Symbols:
         def measure(kind: str) -> tuple[int, int] | None:                   # size, alignment
             inner = re.fullmatch(r"struct (\w+)", kind)
             if not inner:
-                n = 1 if re.search(r"\bchar|int8_t", kind) else 2 if re.search(r"\bshort|int16_t", kind) else 4
+                n = 4 if kind.startswith("REF(") else 1 if re.search(r"\bchar|int8_t", kind) else \
+                    2 if re.search(r"\bshort|int16_t", kind) else 4
                 return n, n
             if inner[1] in self.plain:
                 place(inner[1])
@@ -276,6 +280,33 @@ class Symbols:
         for name in list(self.plain):
             if name in self.plain:
                 place(name)
+
+    def pads(self, kind: str, count: str = "") -> int:
+        """a bit for each of the first 64 bytes of a type, or of an array of it, that hold nothing: parts whose name begins
+        with `pad`, which nobody sets and nobody reads"""
+        name = re.fullmatch(r"(?:const )?struct (\w+)", kind.strip())
+        try:
+            size = int(self.sizes.get(name[1], ""), 0) if name else 0
+        except ValueError:
+            size = 0
+        if not size:
+            return 0
+        found = 0
+        for at, (inner, field, dimensions) in self.structs[name[1]].items():
+            many = 1
+            for c in re.findall(r"\[(\w+)\]", dimensions):
+                many *= int(c, 0) if c.isdigit() else 1
+            if field.startswith("pad"):
+                width = 1 if re.search(r"\bchar|int8_t", inner) else 2 if re.search(r"\bshort|int16_t", inner) else 4
+                found |= (1 << width * many) - 1 << at
+            elif inner.startswith("struct "):
+                step = int(self.sizes.get(inner.split()[1], "0"), 0) if re.fullmatch(r"\w+", self.sizes.get(inner.split()[1], "")) else 0
+                for i in range(many if step else 0):
+                    found |= self.pads(inner) << at + i * step
+        repeated = 0
+        for i in range(int(count, 0) if count.isdigit() else 1):
+            repeated |= found << i * size
+        return repeated & (1 << 64) - 1
 
     def sources(self) -> list[Path]:
         return sorted(self.folder.glob("*.c"))
@@ -315,9 +346,15 @@ class Symbols:
 HEAD = "/* Written by tools/port/glue.py from the port's headers: do not edit, and never commit. */\n"
 
 
+def as_called(f: Function) -> Function:
+    """what CALL_AS(name, address, ...) calls: a function like this one, wherever it is"""
+    return dataclasses.replace(f, name=f"port_as_{f.name}", parameters=[Parameter("ref", "function"), *f.parameters])
+
+
 def names_header(symbols: Symbols) -> str:
     """port_names.h: where the game's data and functions are in this edition"""
-    lines = [HEAD + "#ifndef PORT_NAMES_H\n#define PORT_NAMES_H\n"]
+    lines = [HEAD + "#ifndef PORT_NAMES_H\n#define PORT_NAMES_H\n", *(f"struct {name};\n" for name in sorted(symbols.structs))]
+    lines += [f"{as_called(symbols.functions[key]).prototype};\n" for key in sorted(symbols.called_as)]
     for d in sorted(symbols.data.values(), key=lambda d: d.key):
         kind = f"{d.type} (*){d.dimensions}" if d.dimensions else f"{d.type} *"
         lines.append(f"#define {d.name} (*({kind})port_ram(0x{d.key & MASK:08X}u))\n")
@@ -326,11 +363,11 @@ def names_header(symbols: Symbols) -> str:
     return "".join(lines) + "#endif\n"
 
 
-def bridge(f: Function, symbol: str) -> str:
-    """a C function that calls the recompiled one of the game"""
+def bridge(f: Function, symbol: str | None) -> str:
+    """a C function that calls the recompiled one of the game, or, without a symbol, whatever is at an address"""
     f = dataclasses.replace(f, parameters=[dataclasses.replace(p, name=f"given_{i}") for i, p in enumerate(f.parameters)])
-    out = [f"void {symbol}(psx_cpu *c);\n{f.prototype} {{\n    struct port_frame frame;\n"
-           f"    port_begin(&frame);\n"]
+    prototype = f.prototype if symbol else as_called(f).prototype
+    out = [(f"void {symbol}(psx_cpu *c);\n" if symbol else "") + f"{prototype} {{\n    struct port_frame frame;\n    port_begin(&frame);\n"]
     after = []
     for i, p in enumerate(f.parameters):
         if not p.pointer:
@@ -345,7 +382,8 @@ def bridge(f: Function, symbol: str) -> str:
             out.append(f"    port_pointer(&frame, {i}, {p.name}, {size});\n")
             if not p.pointee.startswith("const "):
                 after.append(f"    port_give_back(&frame, {i}, {p.name}, {size});\n")
-    out.append(f"    port_go(&frame, {len(f.parameters)});\n    {symbol}(port_cpu);\n" + "".join(after))
+    out.append(f"    port_go(&frame, {len(f.parameters)});\n    " +
+               (f"{symbol}(port_cpu)" if symbol else "psx_call(port_cpu, function, 0)") + ";\n" + "".join(after))
     if f.returns == "void":
         out.append("    port_end(&frame);\n")
     elif f.returns.endswith("*"):
@@ -392,6 +430,8 @@ def glue(symbols: Symbols, symbol: Callable[[int], str | None]) -> str:
             rows.append(f'    {{0x{key & MASK:08X}u, {key >> 32}u, "{f.name}", port_{f.name}}},\n')
         else:
             out.append(bridge(f, name))
+        if key in symbols.called_as:
+            out.append(bridge(f, None))
     out.append("const port_entry port_entries[] = {\n" + "".join(rows) + "    {0, 0, 0, 0}\n};\n"
                f"const unsigned port_entry_count = {len(rows)};\n")
     return "".join(out)
@@ -410,9 +450,10 @@ def shapes(symbols: Symbols, only: set[int] | None = None) -> str:
     headers = sorted({f.header for _, f in chosen} if only is not None else {p.name for p in symbols.folder.glob("*.h")})
     rows = []
     for key, f in chosen:
-        types, sizes = [], []
+        types, sizes, pads = [], [], []
         for p in f.parameters:
             pointee = p.pointee if p.pointer else ""
+            pads.append(f"0x{symbols.pads(pointee, p.count[1:p.count.index(']')] if p.count else ''):x}u")
             types.append(str(number(f"{pointee}*" if p.pointer else p.type)))
             if not p.pointer or re.sub(r"\bconst\b", "", pointee).strip() == "void":
                 sizes.append("0")
@@ -422,8 +463,9 @@ def shapes(symbols: Symbols, only: set[int] | None = None) -> str:
             constant += " | PORT_STRING" if pointee == "const char" and not count else ""
             sizes.append(f"sizeof(*({pointee} *)0){f' * ({count})' if count else ''}{constant}")
         limits = [f.limits.get(p.name, (0, 0)) for p in f.parameters] or [(0, 0)]
-        rows.append(f"    {{0x{key & MASK:08X}u, {key >> 32}, {len(types)}, {number(f.returns)}, {{{', '.join(types) or '0'}}}, "
-                    f"{{{', '.join(sizes) or '0'}}}, {{{', '.join(str(low) for low, _ in limits)}}}, "
+        rows.append(f"    {{0x{key & MASK:08X}u, {key >> 32}, {len(types)}, {int(f.returns != 'void')}, {number(f.returns)}, "
+                    f"{{{', '.join(types) or '0'}}}, "
+                    f"{{{', '.join(sizes) or '0'}}}, {{{', '.join(pads) or '0'}}}, {{{', '.join(str(low) for low, _ in limits)}}}, "
                     f"{{{', '.join(str(high) for _, high in limits)}}}}},\n")
     return HEAD + '#include "spy.h"\n#include "port.h"\n' + "".join(f'#include "{h}"\n' for h in headers) + \
         "\nconst port_shape port_shapes[] = {\n" + "".join(rows) + "    {0}\n};\n" \

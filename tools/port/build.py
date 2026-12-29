@@ -21,7 +21,7 @@ from recomp.mips import emit, isa
 
 from . import KIT
 from .flow import Flow
-from .glue import write_if_changed
+from .glue import names_header, shapes, write_if_changed
 from .program import CTRL, DATA, MASK, V0, Program
 
 HERE = Path(__file__).resolve().parent
@@ -96,15 +96,18 @@ class Watch:
 
     # ---- the recompiled code ------------------------------------------------------------------------------------
 
-    def config(self) -> dict:
-        """the game's recompiler settings with everything of interest going through the spy"""
+    def config(self, functions: bool = True) -> dict:
+        """the game's recompiler settings with everything of interest going through the spy: what is native, and the game's
+        own functions or not"""
         p, config = self.program, copy.deepcopy(self.program.config)
-        for name in ("overrides", "wrappers", "overlay_overrides", "overlay_wrappers"):
-            config[name] = {}
-        for name in ("hooks", "overlay_hooks"):                         # those of the game's own functions: capture.c calls them
-            config.pop(name, None)
+        config["overrides"], config["overlay_overrides"] = {}, {}
+        if functions:                                                   # capture.c calls the hooks and wrappers itself
+            config["wrappers"], config["overlay_wrappers"] = {}, {}
+            config.pop("hooks", None)
+            config.pop("overlay_hooks", None)
         config.pop("known", None)
-        for kind, keys, prefix in (("overrides", self.natives, "spy_n"), ("wrappers", self.functions, "spy_w")):
+        kinds = [("overrides", self.natives, "spy_n"), ("wrappers", self.functions if functions else (), "spy_w")]
+        for kind, keys, prefix in kinds:
             for i, key in enumerate(keys):
                 table = config[kind] if not key >> 32 else \
                     config[f"overlay_{kind}"].setdefault(p.overlay_files[(key >> 32) - 1][0], {})
@@ -156,7 +159,7 @@ class Watch:
         out.append("const spy_native spy_natives[] = {\n")
         for k in self.natives:
             out.append(f"    {{0x{k & MASK:08X}u, {k >> 32}, \"{p.natives[k]}\", REAL({p.natives[k]}), "
-                       f"{int(k in p.edition.switches)}, 0x{self.takes(k):x}}},\n")
+                       f"{int(k in p.edition.switches)}, 0x{self.takes(k):x}, {int(k in p.edition.shows)}}},\n")
         out.append(f"    {{0}}\n}};\nconst unsigned spy_native_count = {len(self.natives)};\nspy_function spy_functions[] = {{\n")
         for k in self.functions:
             hook, wrapper = (f"REAL({table[k]})" if k in table else "0" for table in (hooks, wrappers))
@@ -168,7 +171,7 @@ class Watch:
             stacked = max((at + 4 for at in self.flow.given_on_stack(k)), default=16)
             gte = sum(1 << (r - DATA) for r in results if DATA <= r < CTRL)
             out.append(f"    {{0x{min(body):08X}u, 0x{max(body) + 4:08X}u, 0x{self.takes(k):x}, 0x{addresses[k]:x}, {stacked}, "
-                       f"{int(V0 in results)}, "
+                       f"{(1 + self.flow.only_pointed_at(k)) * (V0 in results)}, "
                        f"0x{gte:x}u, {len(constants)}, {len(mine)}}},\n")
             constants += mine
         out.append("    {0}\n};\nconst uint32_t spy_constants[] = {\n")
@@ -183,18 +186,24 @@ class Watch:
 
     def recompile(self) -> Path:
         """the C of the watched game"""
-        p, generated = self.program, self.folder / "generated"
-        config = json.dumps(self.config(), indent=1, sort_keys=True)
-        parts = [config.encode(), p.edition.exe_sha256.encode()]
+        return self._recompiled(self.folder, self.config(), ["--blocks"])
+
+    def _recompiled(self, folder: Path, settings: dict, options: list) -> Path:
+        """the C that the recompiler writes with these settings, in `folder`/generated"""
+        p, generated = self.program, folder / "generated"
+        config = json.dumps(settings, indent=1, sort_keys=True)
+        parts = [config.encode(), p.edition.exe_sha256.encode(), repr([str(o) for o in options]).encode()]
         parts += [Path(path).read_bytes() for _, path, _ in p.overlay_files]
         parts += [f.read_bytes() for f in sorted((KIT / "recomp").rglob("*.py"))]
+        if "--port" in options:                                         # the headers, and which functions are in C
+            port = options[options.index("--port") + 1]
+            parts += [f.read_bytes() for f in (*sorted(port.glob("*.h")), *sorted(port.glob("*.c")), HERE / "glue.py")]
         stamp = hashlib.sha256(b"\0".join(hashlib.sha256(x).digest() for x in parts)).hexdigest()
-        note = self.folder / "generated.stamp"
+        note = folder / "generated.stamp"
         if not note.is_file() or note.read_text() != stamp:
-            shutil.rmtree(generated, ignore_errors=True)
-            write_if_changed(self.folder / "config.json", config)
+            write_if_changed(folder / "config.json", config)
             command = [sys.executable, "-B", KIT / "recomp" / "psxrecomp.py", p.exe, "--out", generated,
-                       "--config", self.folder / "config.json", "--blocks", "--no-comments", "--per-file", "60"]
+                       "--config", folder / "config.json", "--no-comments", "--per-file", "60", *options]
             for name, path, base in p.overlay_files:
                 command += ["--overlay", f"{name}={path}@{base:#x}"]
             run(command)
@@ -205,7 +214,7 @@ class Watch:
         """spy_table.c, which only changes with the game, its settings and the tools"""
         p, edition = self.program, self.program.edition
         parts = [digest([*HERE.glob("*.py"), *(KIT / "recomp").rglob("*.py")]), json.dumps(p.config, sort_keys=True),
-                 edition.exe_sha256, repr(edition.code), repr(edition.switches)]
+                 edition.exe_sha256, repr(edition.code), repr(edition.switches), repr(edition.shows)]
         path = self.programs / f"spy_table-{hashlib.sha256(''.join(parts).encode()).hexdigest()[:10]}.c"
         if not path.is_file():
             write_if_changed(path, self.table())
@@ -257,6 +266,33 @@ class Watch:
             program = folder / "check"
         compile_all(jobs)
         link(program, [*objects, *(o for _, o, _ in jobs)], [])
+        return program
+
+
+    # ---- whole runs -------------------------------------------------------------------------------------------------
+
+    def follower(self, symbols, port: Path | None, folder: Path) -> Path:
+        """The headless runner that writes down all that the game does to the outside: all recompiled, or with the C of `port`.
+        Code takes no virtual time in it."""
+        runtime, p = KIT / "runtime", self.program
+        options = ["--free", *(["--port", port] if port else [])]
+        generated = self._recompiled(folder, self.config(functions=False), options)
+        # What the headers say of the native functions has to be the same for both, or the notes cannot be compared.
+        write_if_changed(folder / "native_shapes.c", shapes(symbols, set(self.natives)))
+        write_if_changed(folder / "names" / "port_names.h", names_header(symbols))
+        flags = ["-O2", "-DPSX_FREE", "-I", runtime, "-I", generated, "-I", HERE]
+        jobs = [(s, folder / "obj" / f"{s.stem}.o", ["-O1", "-w", *flags[1:]])
+                for s in sorted(generated.glob("*.c")) if s.name != "port_glue.c"]
+        jobs += [(s, folder / "obj" / f"{s.parent.name}_{s.stem}.o", flags) for s in p.game.sources()]
+        jobs += [(HERE / "follow.c", folder / "obj" / "follow.o", [*flags, "-Wall", "-D_GNU_SOURCE"]),
+                 (self.written_table(), folder / "obj" / "spy_table.o", flags),
+                 (folder / "native_shapes.c", folder / "obj" / "native_shapes.o", [*flags, "-I", folder / "names", "-I", symbols.folder])]
+        if port:
+            jobs += [(s, folder / "obj" / f"port_{s.stem}.o", [*flags, "-I", port])
+                     for s in (*sorted(port.glob("*.c")), generated / "port_glue.c")]
+        compile_all(jobs)
+        program = folder / "follow"
+        link(program, [o for _, o, _ in jobs], ["-rdynamic", *(f"-Wl,--wrap={n}" for n in ("psx_call", "psx_events"))])
         return program
 
 

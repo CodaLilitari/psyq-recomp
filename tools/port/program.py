@@ -33,7 +33,8 @@ REGISTER = [*isa.GPR_NAMES, "hi", "lo", *(f"gte.{n}" for n in GTE_DATA), *(f"gte
 V0, V1, A0, SP, GP, RA = 2, 3, 4, 29, 28, 31
 KEPT = frozenset([*range(16, 24), GP, SP, 30])          # a function gives these back as it found them
 LOST = frozenset(range(COUNT)) - KEPT - {0} - frozenset(range(CTRL, CTRL + 31))
-STACK = 0x70000000                                      # where a function's stack pointer is taken to be when it begins
+STACK = 0x5B7C0000                                      # where a function's stack pointer is taken to be when it begins:
+                                                        # no number that a game would have
 
 # What each GTE command reads and writes among its registers (psx-spx, "GTE Coordinate Calculation Commands" and after).
 # It is enough to know which results somebody takes; the matrices and vectors of MVMVA depend on its bits.

@@ -34,6 +34,7 @@ class Outcome:
     compared: int = 0
     differences: int = 0
     covered: tuple[int, ...] = ()
+    leftovers: tuple[int, ...] = ()                 # words the original makes of what lay on the stack before
     text: list[str] = dataclasses.field(default_factory=list)
 
 
@@ -129,6 +130,8 @@ class Report:
                 o.text = self.explain(pending, key >> 32, verbose)
                 found[key], pending = o, []
                 last = o
+            elif line[0] == "L":
+                last.leftovers = tuple(int(x, 16) for x in line[2:])
             elif line[0] == "C":
                 last.covered = tuple(int(x, 16) for x in line[2:])
             elif line[0] in "DXIMP":
@@ -194,8 +197,11 @@ def check(game, edition, argv) -> int:
             bad += 1
             print(f"{reader.called(key)}  {program.show(key)}: {'DIFFERENT' if o.differences else 'NOT COMPARED'}; {said}")
             print("\n".join(o.text))
-        elif len(seen) < len(blocks) or len(keys) < 40:
+        elif len(seen) < len(blocks) or len(keys) < 40 or o.leftovers:
             print(f"{reader.called(key)}  {program.show(key)}: the same; {said}")
+        if o.leftovers:
+            print("    not compared, since the original only has them from leftovers on the stack or in registers: "
+                  + ", ".join(report.place(a, [], key >> 32) for a in sorted(o.leftovers)))
         unproven += len(seen) < len(blocks)
     note.write_text(json.dumps(known, indent=1, sort_keys=True), encoding="utf-8")
     print(f"{len(keys) - bad} of {len(keys)} functions do the same as the original; "

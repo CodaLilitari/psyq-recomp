@@ -66,6 +66,13 @@ uint32_t port_call(ref function, unsigned count, const uint32_t *arguments);
 #define CALL(function, ...) port_call((function), sizeof((const uint32_t[]){0, __VA_ARGS__}) / 4 - 1, \
                                       (const uint32_t[]){0, __VA_ARGS__} + 1)
 
+/* The same for a function that takes pointers, as one calls `name`, whose prototype it shares. Then a pointer may lead to a
+ * variable of the C as well, which an address never does: CALL_AS(move_fits, row->fits, character, &copy) */
+#define CALL_AS(name, ...) port_as_##name(__VA_ARGS__)
+
+/* In a loop that only waits for something that an interrupt or a callback changes: lets time go on until there is one. */
+void port_wait(void);
+
 /* ---- the GTE, the console's unit for points and vectors ------------------------------------------------------ */
 enum { GTE_VXY0, GTE_VZ0, GTE_VXY1, GTE_VZ1, GTE_VXY2, GTE_VZ2, GTE_RGBC, GTE_OTZ, GTE_IR0, GTE_IR1, GTE_IR2, GTE_IR3,
        GTE_SXY0, GTE_SXY1, GTE_SXY2, GTE_SXYP, GTE_SZ0, GTE_SZ1, GTE_SZ2, GTE_SZ3, GTE_RGB0, GTE_RGB1, GTE_RGB2, GTE_RES1,
