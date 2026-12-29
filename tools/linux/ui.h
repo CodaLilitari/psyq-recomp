@@ -392,6 +392,16 @@ static void mouse(float x, float y) {
     ui.y = y * WIDTH / (float)width;
 }
 
+/* Whether a press of a mouse button is the last one again. On X11 SDL hears of each twice, and tells them apart by the
+ * number of the last request, which a redraw in between changes. It happens where the window manager looks at clicks
+ * first, as Openbox does (seen with SDL 3.4.22). Nobody clicks twice in 20 milliseconds. */
+static bool repeated(const SDL_MouseButtonEvent *press) {
+    static Uint64 last;
+    bool again = last && press->timestamp - last < SDL_MS_TO_NS(20);
+    last = press->timestamp;
+    return again;
+}
+
 static void draw(void) {
     drawing = true;
     ui.pass = NOTHING;
@@ -415,6 +425,7 @@ static bool present(void) {
 }
 
 static bool open_window(const void *icon_png, size_t icon_size) {
+    SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");       /* a click that brings the window to the front counts */
     SDL_DisplayID display = SDL_GetPrimaryDisplay();
     float size = SDL_GetDisplayContentScale(display);
     if (!(size > 0)) size = 1;

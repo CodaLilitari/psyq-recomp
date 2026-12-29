@@ -963,6 +963,7 @@ static void on_event(const SDL_Event *e) {
     case SDL_EVENT_MOUSE_MOTION: mouse(e->motion.x, e->motion.y); break;
     case SDL_EVENT_WINDOW_MOUSE_LEAVE: ui.x = ui.y = -1; break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (repeated(&e->button)) break;
         mouse(e->button.x, e->button.y);
         ui.marked = false;
         ui.held = -1;

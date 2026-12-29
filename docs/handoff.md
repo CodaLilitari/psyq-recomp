@@ -5,6 +5,7 @@
 Made for OpenMKSF's launcher, which plays two editions of the game on Windows and Linux. The other ports' packages stay as they were.
 
 - **[A launcher of the port's own](packaging.md#one-launcher-of-the-ports-own).** If a port has `launcher/launcher.c`, both packagers build it. The drawing, the widgets and the window came out of [launcher.c](../tools/linux/launcher.c) into [ui.h](../tools/linux/ui.h) for that. OpenEhrgeiz's eleven launcher pages are the same to the byte before and after.
+- **Clicks in the Linux launchers.** Under a window manager that looks at clicks first, such as Openbox, SDL reported each one twice, and a button could undo itself. `ui.h` counts them once now, which helps the other ports' launchers from their next release on. A first click on a window in the background counts too.
 - **The Windows package builds on Linux** for such a port. The result was tried under Wine 9: [check_package.py](../tests/check_package.py), and OpenMKSF's setup from both discs.
 - **Package names without a region**, with `region=""`. The updater then asks for those.
 - **The player** has `--fullscreen`. `--renderer auto` now means it next to `--res-scale`, `--gpu-driver` or a texture pack too: without a driver the player draws with the processor and says so, where it used to stop. The processor's picture is 4:3 at every width; at 512 columns it was too wide.
