@@ -25,7 +25,7 @@ LIBRARY = {
     "settings": "99242b0fb3a84153", "fog": "887a34a273d39017",          # settings: to and from the GTE, and a point through it
     "divide_f4": "07328bf90ab05aa4",
     "packets": "0f58e24da4c20634", "default_settings": "1b73392646589c18",
-    "sound": "0b726b403fcd16c4",
+    "sound": "0b726b403fcd16c4", "frames": "8578772213e945ee",
 }
 
 
@@ -59,8 +59,8 @@ class Psyq(unittest.TestCase):
         cls.tmp.cleanup()
 
     @classmethod
-    def ask(cls, name: str) -> str:
-        return subprocess.run([str(cls.probe), name], check=True, capture_output=True, text=True, timeout=300).stdout
+    def ask(cls, *what: str) -> str:
+        return subprocess.run([str(cls.probe), *what], check=True, capture_output=True, text=True, timeout=300).stdout
 
     def given(self, name: str) -> dict:
         found = {words[1]: int(words[2]) for words in self.numbers if words[0] == name}
@@ -127,6 +127,16 @@ class Psyq(unittest.TestCase):
         for p in places:                                                    # corners as the GPU wants them, in a Z
             self.assertEqual(sorted(p), sorted((x, y) for x in {p[0][0], p[3][0]} for y in {p[0][1], p[3][1]}))
             self.assertEqual((abs(p[0][0] - p[3][0]), abs(p[0][1] - p[3][1])), (128, 64))
+
+    def test_frames_of_movies(self):
+        """Two that are put together by hand, from the codes in psx-spx. The scale goes into the upper bits of a block's level."""
+        block = ["0000000101", "110", "0111", "000001" "1010101010101010", "10"]
+        self.assertEqual(self.ask("frame", "2", "3", "6", "".join(block) + "0111111111").split(),
+                         ["0006", "3800", "0C05", "0001", "07FF", "AAAA", *["FE00"] * 8])
+        differences = {"011": "0404", "010": "07FC",                                                    # Cr and Cb
+                       "001": "0404", "0111": "0410", "000": "040C", "100": "040C"}                     # four of light
+        self.assertEqual(self.ask("frame", "3", "1", "8", "".join(code + "10" for code in differences) + "1111111111").split(),
+                         ["0008", "3800", *(word for level in differences.values() for word in (level, "FE00")), *["FE00"] * 4])
 
     def near(self, a, b, most):
         self.assertLessEqual(max(abs(x - y) for p, q in zip(a, b) for x, y in zip(p, q)), most)

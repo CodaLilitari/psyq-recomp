@@ -41,14 +41,14 @@ A prototype with an address belongs to the game's function there. As soon as a `
 
 ## The libraries
 
-Whatever of Sony's libraries reaches a device is native before a port begins ([architecture](architecture.md#2-psy-q-libraries-replaced)). What is left only calculates, or writes packets into memory: sines and roots, matrices, the GTE's settings, the heads of polygons. [psyq.h](../runtime/psyq.h) has these in C, for every port to call. A port's own file gives them the names that its headers have, one line each, and the recompiled code calls them too from then on:
+Whatever of Sony's libraries reaches a device is native before a port begins ([architecture](architecture.md#2-psy-q-libraries-replaced)). What is left only calculates, or writes into memory: sines and roots, matrices, the GTE's settings, the heads of polygons, and a movie's frames, unpacked for the MDEC. [psyq.h](../runtime/psyq.h) has these in C, for every port to call. A port's own file gives them the names that its headers have, one line each, and the recompiled code calls them too from then on:
 
 ```c
 int32_t rsin(int32_t angle) { return psyq_rsin(angle); }
 ```
 
 - **They are the library's to the last bit**, the numbers and what is left in the GTE, for every input that does not stop the library. A game's positions and decisions hang on them. Where the library stops the program, as with a division by 0, the comment in psyq.h says what these do.
-- **They were written from outside.** The recompiled functions were called with chosen arguments until a rule gave the same: every one of the 2³² numbers for sines, cosines and roots, and hundreds of thousands to millions of vectors, matrices and surfaces for the others. The tables that the library has are calculated.
+- **They were written from outside.** The recompiled functions were called with chosen arguments until a rule gave the same: every one of the 2³² numbers for sines, cosines and roots, and hundreds of thousands to millions of vectors, matrices and surfaces for the others. The tables that the library has are calculated. Only the codes in a movie's frames are listed, from psx-spx: they are MPEG-1's. All 10,933 frames of the game's movies come out the same, and 90,000 made of random bits.
 - **[test_psyq.py](../tests/test_psyq.py)** keeps it that way without a game. Its checksums are the library's own, those of *Special Forces* (SLUS_008.24). Another game may have another version. [psyq_probe.c](../tests/psyq_probe.c) says how to print that one's.
 - **Not all functions are there**, only those that a port has needed so far. The next ones are written the same way ([AGENTS.md](../AGENTS.md#how-a-replacement-is-written)).
 

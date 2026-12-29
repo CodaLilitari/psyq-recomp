@@ -29,7 +29,7 @@ def marks(source: str) -> list[str]:
 class CleanRoom(unittest.TestCase):
     def test_no_library_replacement_is_a_translation(self):
         files = sorted([*RUNTIME.glob("lib*.c"), *RUNTIME.glob("psyq*.c")])
-        self.assertGreaterEqual(len(files), 12)
+        self.assertGreaterEqual(len(files), 13)
         for path in files:
             with self.subTest(path.name):
                 self.assertEqual(marks(path.read_text(encoding="utf-8")), [])

@@ -119,6 +119,13 @@ void psyq_set_draw_area(void *packet, const psyq_rect *area);
 void psyq_set_draw_offset(void *packet, const int16_t offset[2]);
 void psyq_set_draw_tpage(void *packet, int32_t draw_shown, int32_t dither, uint32_t texture_page);
 
+/* ---- libpress (psyq_press.c) ------------------------------------------------------------------------------------------ */
+
+/* Unpacks a movie's frame, version 1, 2 or 3 of the format, into codes for the MDEC: DecDCTvlc. First comes the word that tells
+ * the MDEC how many there are, from the head of the frame, and behind them as many ends of blocks as there is room for by that
+ * word. Both are in the game's memory. A frame that has no end stops at the end of it; the library writes on. */
+void psyq_dec_dct_vlc(const uint16_t *frame, uint16_t *codes);
+
 /* ---- libspu (psyq_spu.c) ---------------------------------------------------------------------------------------------- */
 
 /* Begins a list of what is free in the sound chip's memory, for a number of blocks: a first entry of two words, which are where

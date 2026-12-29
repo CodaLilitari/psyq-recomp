@@ -2,6 +2,7 @@
  *
  *     psyq_probe NAME            a checksum of all that NAME gives and leaves in the GTE
  *     psyq_probe numbers         or vectors, or start: some of what they give, to read
+ *     psyq_probe frame ...       one frame of a movie, unpacked
  *
  * test_psyq.py knows the checksums. They are those of the library itself: this program printed them when it was built with
  * -DANOTHER_LIBRARY and linked, instead of runtime/psyq_*.c, with functions of the same names that call the recompiled libraries
@@ -27,6 +28,7 @@ static void library_begin(void) { port_cpu = &cpu; }
 void psx_events(psx_cpu *c, uint32_t pc) { (void)c, (void)pc; }
 void psx_stop(int kind, uint32_t pc, const char *text, ...) { (void)kind, (void)pc; puts(text); exit(1); }
 uint32_t psx_function_owner(uint32_t address) { return address; }
+void psx_overlay_is_loaded(const char *name) { (void)name; }
 uint32_t psx_mfc0(psx_cpu *c, int number, uint32_t pc) { (void)pc; return c->cop0[number]; }
 void psx_mtc0(psx_cpu *c, int number, uint32_t value, uint32_t pc) { (void)pc; c->cop0[number] = value; }
 void psx_call(psx_cpu *c, uint32_t address, uint32_t pc) { (void)pc; printf("BIOS function %02X:%02X\n", address, c->r[9]); }
@@ -269,6 +271,50 @@ static void of_default_settings(void) {
         }
 }
 
+/* ---- frames of movies, in the game's memory ---- */
+enum { FRAME = 0x140000, CODES = 0x150000, CODE_BYTES = 0x8000, FRAME_HEAD = 4 };
+static uint16_t *const frame = (uint16_t *)(void *)(psx_ram + FRAME), *const codes = (uint16_t *)(void *)(psx_ram + CODES);
+static unsigned bits_put;
+
+static void begin_frame(unsigned words, unsigned scale, unsigned version) {
+    memset(frame, 0, CODES - FRAME);
+    memset(codes, 0, CODE_BYTES);
+    frame[0] = (uint16_t)words, frame[1] = 0x3800, frame[2] = (uint16_t)scale, frame[3] = (uint16_t)version;
+    bits_put = 0;
+}
+static void put_bits(uint32_t bits, unsigned count) {
+    for (; count--; bits_put++) if (bits >> count & 1) frame[FRAME_HEAD + bits_put / 16] |= (uint16_t)(0x8000u >> bits_put % 16);
+}
+
+/* Any bits, and then the end of a block and of a frame, until both are met */
+static void of_frames(void) {
+    for (int i = 0; i < 3000; i++) {
+        unsigned version = 1 + (unsigned)i % 3, words = any() % 2000, scale = any() % 64;
+        begin_frame(words, scale, version);
+        for (unsigned left = any() % 200; left; left--) {
+            uint32_t bits = any(), fewer = any();
+            put_bits(fewer & 0x30000 ? bits : bits & fewer, 16);
+        }
+        for (int left = 40; left; left--) {
+            uint32_t bits = any();
+            put_bits(bits >> 3, bits & 7);
+            put_bits(2, 2);
+            put_bits(version < 3 ? 0x1FF : 0x3FF, 10);
+        }
+        psyq_dec_dct_vlc(frame, codes);
+        add_all(codes, CODE_BYTES);
+    }
+}
+
+/* psyq_probe frame VERSION SCALE WORDS BITS: what the MDEC gets */
+static void print_frame(char **how) {
+    unsigned words = (unsigned)atoi(how[2]);
+    begin_frame(words, (unsigned)atoi(how[1]), (unsigned)atoi(how[0]));
+    for (const char *c = how[3]; *c; c++) put_bits(*c == '1', 1);
+    psyq_dec_dct_vlc(frame, codes);
+    for (unsigned k = 0; k < 2 * words + 2; k++) printf("%04X ", codes[k]);
+}
+
 /* Lists of free sound memory for any number of blocks, where something else was before, and ways to send sound */
 static void of_sound(void) {
     for (int i = 0; i < 4096; i++) {
@@ -375,6 +421,7 @@ int main(int argc, char **argv) {
     if (!strcmp(name, "numbers")) { print_numbers(); return 0; }
     if (!strcmp(name, "vectors")) { print_vectors(); print_surface(); return 0; }
     if (!strcmp(name, "start")) { print_start(); return 0; }
+    if (!strcmp(name, "frame") && argc == 6) { print_frame(argv + 2); return 0; }
     if (!strcmp(name, "rsin")) of_every_angle(psyq_rsin);
     else if (!strcmp(name, "rcos")) of_every_angle(psyq_rcos);
     else if (!strcmp(name, "ratan2")) of_points();
@@ -385,6 +432,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(name, "divide_f4")) of_surfaces();
     else if (!strcmp(name, "packets")) of_packets();
     else if (!strcmp(name, "default_settings")) of_default_settings();
+    else if (!strcmp(name, "frames")) of_frames();
     else if (!strcmp(name, "sound")) of_sound();
     else known = 0;
     for (int i = 0; i < TURNS; i++) if (!strcmp(name, turns[i].name)) known = 1, of_angles(turns[i].function);
