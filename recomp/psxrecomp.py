@@ -184,7 +184,10 @@ class Ported:
             if module not in programs or address not in programs[module].functions:
                 return None
             return emit.fname(address, self.modules[module] + "_" if module else "")
-        return {"port_names.h": self.glue.names_header(self.symbols), "port_glue.c": self.glue.glue(self.symbols, symbol)}
+        stubs = {module << 32 | address: ({"A": 0xA0, "B": 0xB0, "C": 0xC0}[table], number)
+                 for module, program in programs.items() for address, (table, number) in analysis.find_bios_stubs(program.image).items()}
+        return {"port_names.h": self.glue.names_header(self.symbols),
+                "port_glue.c": self.glue.glue(self.symbols, symbol, stubs.get)}
 
 
 def ported(args) -> Ported:

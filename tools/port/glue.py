@@ -364,11 +364,12 @@ def names_header(symbols: Symbols) -> str:
     return "".join(lines) + "#endif\n"
 
 
-def bridge(f: Function, symbol: str | None) -> str:
-    """a C function that calls the recompiled one of the game, or, without a symbol, whatever is at an address"""
+def bridge(f: Function, symbol: str | None, stub: tuple[int, int] | None = None) -> str:
+    """A C function that calls the recompiled one of the game, or, without a symbol, whatever is at an address. A `stub` is only
+    there to call a function of the BIOS: its table and number."""
     f = dataclasses.replace(f, parameters=[dataclasses.replace(p, name=f"given_{i}") for i, p in enumerate(f.parameters)])
     prototype = f.prototype if symbol else as_called(f).prototype
-    out = [(f"void {symbol}(psx_cpu *c);\n" if symbol else "") + f"{prototype} {{\n    struct port_frame frame;\n    port_begin(&frame);\n"]
+    out = [(f"void {symbol}(psx_cpu *c);\n" if symbol and not stub else "") + f"{prototype} {{\n    struct port_frame frame;\n    port_begin(&frame);\n"]
     after = []
     for i, p in enumerate(f.parameters):
         if not p.pointer:
@@ -384,7 +385,8 @@ def bridge(f: Function, symbol: str | None) -> str:
             if not p.pointee.startswith("const "):
                 after.append(f"    port_give_back(&frame, {i}, {p.name}, {size});\n")
     out.append(f"    port_go(&frame, {len(f.parameters)});\n    " +
-               (f"{symbol}(port_cpu)" if symbol else "psx_call(port_cpu, function, 0)") + ";\n" + "".join(after))
+               (f"port_cpu->r[9] = {stub[1]};\n    psx_call(port_cpu, {stub[0]:#x}, 0)" if stub else
+                f"{symbol}(port_cpu)" if symbol else "psx_call(port_cpu, function, 0)") + ";\n" + "".join(after))
     if f.returns == "void":
         out.append("    port_end(&frame);\n")
     elif f.returns.endswith("*"):
@@ -411,9 +413,9 @@ def entry(f: Function) -> str:
     return f"void port_{f.name}(psx_cpu *c) {{ (void)c; {body} }}\n"
 
 
-def glue(symbols: Symbols, symbol: Callable[[int], str | None]) -> str:
+def glue(symbols: Symbols, symbol: Callable[[int], str | None], stub: Callable[[int], tuple[int, int] | None]) -> str:
     """port_glue.c: the entries of what is in C, the bridges to what is not, and a table of both. `symbol` gives the name of a
-    recompiled function, or None if there is none."""
+    recompiled function, or None if there is none, and `stub` which function of the BIOS it calls, if it does nothing else."""
     headers = sorted(p.name for p in symbols.folder.glob("*.h"))
     out = [HEAD + "#include \"port.h\"\n" + "".join(f'#include "{h}"\n' for h in headers) + "\n"]
     for name, fields in symbols.structs.items():
@@ -430,7 +432,7 @@ def glue(symbols: Symbols, symbol: Callable[[int], str | None]) -> str:
             out.append(entry(f))
             rows.append(f'    {{0x{key & MASK:08X}u, {key >> 32}u, "{f.name}", port_{f.name}}},\n')
         else:
-            out.append(bridge(f, name))
+            out.append(bridge(f, name, stub(key)))
         if key in symbols.called_as:
             out.append(bridge(f, None))
     out.append("const port_entry port_entries[] = {\n" + "".join(rows) + "    {0, 0, 0, 0}\n};\n"
@@ -483,7 +485,8 @@ def write_if_changed(path: Path, text: str) -> bool:
 
 def write(program: Program, symbols: Symbols, folder: Path) -> None:
     write_if_changed(folder / "port_names.h", names_header(symbols))
-    write_if_changed(folder / "port_glue.c", glue(symbols, lambda key: program.symbol(key) if key in program.functions else None))
+    write_if_changed(folder / "port_glue.c", glue(symbols, lambda key: program.symbol(key) if key in program.functions else None,
+                                                  program.bios))
     write_if_changed(folder / "port_shapes.c", shapes(symbols))
 
 

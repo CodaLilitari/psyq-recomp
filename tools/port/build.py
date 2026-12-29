@@ -87,7 +87,7 @@ class Watch:
         own, switches = set(program.own), set(edition.switches)
         self.natives = sorted(k for k in program.natives if k not in own or k in switches)
         kept = set(self.natives)
-        self.functions = [k for k in program.own if k not in kept]
+        self.functions = sorted({*program.own, *program.replaced} - kept)
         self.number = {k: i for i, k in enumerate(self.functions)}
         # By content: checkouts of the toolkit that differ can work in the same folder without rebuilding all the time.
         runtime = KIT / "runtime"

@@ -147,6 +147,14 @@ class Program:
             m = self.modules.index(emit.overlay_id(name))
             self.natives.update({m << 32 | int(a, 16): native for a, native in table.items()})
 
+    @functools.cached_property
+    def replaced(self) -> list[int]:
+        """The library functions that the game itself calls and nothing native stands for yet. In the end the port has them in
+        C too, written from what they do. They are captured and compared like the game's own, but `read` does not show them."""
+        own = set(self.own)
+        return sorted({to for key in self.own for to in self.calls(key)
+                       if to is not None and to not in own and to not in self.natives and not self.bios(to)})
+
     def _take_in(self, whole: int, part) -> None:
         """make a case of a switch a part of the function it belongs to"""
         f = self.functions[whole]

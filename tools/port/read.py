@@ -253,11 +253,12 @@ class Reader:
     def field(self, structure, offset):
         """(name, type) of the part of a structure at an offset, or None"""
         fields = self.symbols.structs.get(structure, {})
-        below = [o for o in fields if o <= offset]
-        if not below:
-            return None
-        kind, name, dimensions = fields[max(below)]
-        return self.inside(kind, name, dimensions, offset - max(below))
+        for at in sorted((o for o in fields if o <= offset), reverse=True):     # one can lie inside of another
+            kind, name, dimensions = fields[at]
+            found = self.inside(kind, name, dimensions, offset - at)
+            if found:
+                return found
+        return None
 
     def data_at(self, address, module):
         """(name, type) of a place in the game's data, or None. A word can have a name of its own inside of something that has
@@ -455,7 +456,7 @@ class Reader:
                 gives = flow.results(to) & {V0, V1}
                 name = self.called(to)
             else:
-                takes = [q for q in range(A0, A0 + 4) if q in touched or regs[q] != ("v", CARRIED[q])]
+                takes = [q for q in range(A0, A0 + 4) if q in touched or not str(regs[q][1]).startswith("?")]
                 values = [text(regs[q]) for q in (range(A0, takes[-1] + 1) if takes else ())]
                 values += [text(arguments.pop(at)) for at in sorted(arguments)]
                 gives = {V0}
@@ -1033,6 +1034,10 @@ def main(game, command, argv):
             checked = json.loads(note.read_text(encoding="utf-8")) if note.is_file() else {}
         for text in args.what:
             for key in keys(text):
+                if key not in flow._own:
+                    print(f"{reader.called(key)}  // {program.show(key)}: a library's. Whatever stands in for it is written from "
+                          "what it does, never from its code, so it is not shown.\n")
+                    continue
                 print(reader.lift(key, checked.get(program.show(key), {}).get("missing", ())), end="\n\n")
     elif command == "list":
         chosen = [k for text in args.what for k in keys(text)] or program.own
