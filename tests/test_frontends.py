@@ -84,7 +84,8 @@ void psx_game_init(psx_cpu *c) {
     const char *keys = getenv("TEST_MOUSE_KEYS");
     if (!keys) return;
     for (; *keys; keys++) {
-        SDL_Event e = {0};
+        SDL_Event e;
+        SDL_zero(e);
         e.type = SDL_EVENT_KEY_DOWN;
         e.key.scancode = *keys == 'C' ? SDL_SCANCODE_F5 : SDL_SCANCODE_ESCAPE;
         e.key.repeat = *keys == 'R';

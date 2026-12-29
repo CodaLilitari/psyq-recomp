@@ -101,7 +101,8 @@ void gamepad_probe(psx_cpu *c) {
     check(SDL_SetJoystickVirtualAxis(first, SDL_GAMEPAD_AXIS_LEFTX, 32767));
     check(SDL_SetJoystickVirtualAxis(first, SDL_GAMEPAD_AXIS_LEFTY, -32768));
     if (getenv("TEST_GAMEPADS")[0] == '1') {
-        SDL_Event e = {0};
+        SDL_Event e;
+        SDL_zero(e);
         e.type = SDL_EVENT_KEY_DOWN;
         e.key.scancode = SDL_SCANCODE_X;
         e.key.down = true;
