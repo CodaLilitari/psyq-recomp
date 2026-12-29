@@ -1,7 +1,9 @@
 """Local, offline MCP adapter for a packaged PSX player. Python 3.10+, stdio only.
 
-The five tool names follow OpenMKGold's offline interface. This implementation
-uses the PSX player's vblank protocol. Only the installed launcher supplies paths.
+Five tools step a player without a window. Their names follow OpenMKGold's offline
+interface, and they use the PSX player's vblank protocol. The sixth, graphics, plays
+a recorded run in a window on this computer's graphics card and tells how it went.
+Only the installed launcher supplies paths.
 """
 from __future__ import annotations
 
@@ -25,6 +27,9 @@ APP = Path(__file__).resolve().parent
 BUTTONS = "select l3 r3 start up right down left l2 r2 l1 r1 triangle circle cross square".split()
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_FRAMES = 7200
+DRIVERS = ("direct3d12", "vulkan") if os.name == "nt" else ("vulkan",)
+SCALES = (1, 2, 4, 8)
+WINDOW = {False: (960, 720), True: (1278, 720)}         # by widescreen: what --scale 3 opens
 
 
 def mask(names):
@@ -78,15 +83,21 @@ def preset_holds(script, frame):
     return result
 
 
-def frame_png(data):
-    """Encode the CPU renderer's RGB24 output without an imaging dependency."""
+def frame_pixels(data, largest=(1024, 512)):
+    """Width, height and RGB24 pixels of a P6 picture from the player."""
     header = re.match(rb"P6\n([1-9]\d{0,3}) ([1-9]\d{0,3})\n255\n", data)
     if not header:
         raise ValueError("Missing game frame.")
     w, h = int(header[1]), int(header[2])
     rgb = data[header.end():]
-    if w > 1024 or h > 512 or len(rgb) != w * h * 3:
+    if w > largest[0] or h > largest[1] or len(rgb) != w * h * 3:
         raise ValueError("Incomplete game frame.")
+    return w, h, rgb
+
+
+def frame_png(data, largest=(1024, 512)):
+    """Encode the player's RGB24 output without an imaging dependency."""
+    w, h, rgb = frame_pixels(data, largest)
 
     def chunk(kind, payload):
         return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
@@ -95,6 +106,31 @@ def frame_png(data):
     png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
            chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
     return png, w, h
+
+
+def unlike(first, second):
+    """The share of pixels, in percent, where a colour is off by more than one of the console's 32 steps."""
+    w, h, a = frame_pixels(first)
+    if (w, h) != frame_pixels(second)[:2]:
+        raise ValueError("The two pictures differ in size.")
+    off = bytes(abs(x - y) > 9 for x, y in zip(a, frame_pixels(second)[2]))
+    return round(100 * sum(any(off[i:i + 3]) for i in range(0, len(off), 3)) / (w * h), 2)
+
+
+def recorded(presets):
+    """The presets that replay a run. The others only name a program to start."""
+    return [name for name in presets if {"case", "input"} & set(presets[name])]
+
+
+def graphics_args(args, presets):
+    if set(args) - {"preset", "driver", "scale", "widescreen"} or args.get("preset") not in recorded(presets):
+        raise ValueError("Use a preset with a recorded run, from tools/list.")
+    driver, scale, wide = args.get("driver"), args.get("scale", 4), args.get("widescreen", False)
+    if driver not in (None, *DRIVERS):
+        raise ValueError("This system has the driver" + ("s " if DRIVERS[1:] else " ") + " and ".join(DRIVERS) + ".")
+    if type(scale) is not int or scale not in SCALES or type(wide) is not bool:
+        raise ValueError("scale is 1, 2, 4 or 8, and widescreen is true or false.")
+    return args["preset"], driver, scale, wide
 
 
 def object_schema(props, required=()):
@@ -114,8 +150,23 @@ def tools(presets):
         ("screenshot", "Send the current game frame to this client as a private PNG without advancing.", {}),
         ("stop", "Stop only this server's offline child and remove temporary files.", {}),
     ]
-    return [{"name": name, "description": description, "inputSchema": object_schema(props)}
-            for name, description, props in definitions]
+    result = [{"name": name, "description": description, "inputSchema": object_schema(props)}
+              for name, description, props in definitions]
+    if recorded(presets):
+        result.append({
+            "name": "graphics",
+            "description": "Play a preset's recorded run in a game window on this computer's graphics card, as fast as "
+                           "it goes, silently and without taking the keyboard. Reports the card, the speed and the "
+                           "sound device and sends the last picture. The window closes by itself after some seconds.",
+            "inputSchema": object_schema({
+                "preset": {"type": "string", "enum": recorded(presets)},
+                "driver": {"type": "string", "enum": list(DRIVERS), "description": "Default: SDL's choice, as in the launcher."},
+                "scale": {"type": "integer", "enum": list(SCALES), "description":
+                          "Times the console's resolution. Default 4. At 1 in 4:3 the picture is the console's own "
+                          "and is compared with the software renderer's."},
+                "widescreen": {"type": "boolean", "description": "16:9 with more of the scene. Default false."},
+            }, ["preset"])})
+    return result
 
 
 def pump(stream, output):
@@ -183,7 +234,8 @@ class Session:
             raise RuntimeError("Unexpected player response or frame count.")
         self.state.update(running=True, frame=expected, cycles=int(match[2]))
 
-    def start(self, preset, deadline):
+    def prepare(self, preset):
+        """The verified player's command and the preset's run, with a private folder to play it in."""
         import setup_game
         home = getattr(setup_game, "home", None) or (lambda: Path(os.environ["LOCALAPPDATA"]) / self.project / "us")
         game = home() / "game"
@@ -199,15 +251,11 @@ class Session:
                 raise RuntimeError("Set the game up with this package's launcher first. No installed game was changed.")
             if target not in setup_game.TARGETS:
                 raise ValueError("Unknown target.")
-        schedule = []
+        run = entry
         if "case" in entry:
             cases = json.loads((self.app / "data/runs-us.json").read_text(encoding="utf-8"))["cases"]
-            case = next(c for c in cases if c["name"] == entry["case"])
-            script = (self.app / case["input"]).read_text(encoding="utf-8") if "input" in case else ""
-            schedule = preset_holds(script, case["frames"])
-        elif "input" in entry:
-            script = (self.app / entry["input"]).read_text(encoding="utf-8")
-            schedule = preset_holds(script, entry["frames"])
+            run = next(c for c in cases if c["name"] == entry["case"])
+        script = (self.app / run["input"]).read_text(encoding="utf-8") if "input" in run else ""
         if not game.parent.is_dir():
             raise RuntimeError("Set up this edition in the launcher first.")
         self.temp = tempfile.TemporaryDirectory(prefix="local-agent-", dir=game.parent)
@@ -222,15 +270,64 @@ class Session:
             prepare = getattr(setup_game, "start_options", None)
             if prepare:
                 cmd += prepare(game, manifest, target, self.cwd)
+        return cmd, script, run.get("frames", 1)
+
+    def start(self, preset, deadline):
+        cmd, script, frames = self.prepare(preset)
+        schedule = preset_holds(script, frames)
         self.child = subprocess.Popen(cmd, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, text=True, encoding="ascii", errors="replace",
                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.lines = Queue()
         self.reader = threading.Thread(target=pump, args=(self.child.stdout, self.lines), daemon=True)
         self.reader.start()
-        self.state = dict(project=self.project, target=target, preset=preset, p1=0, p2=0)
+        self.state = dict(project=self.project, target=self.presets[preset]["target"], preset=preset, p1=0, p2=0)
         self.ready(self.command(None, deadline), 1)
         self.advance(schedule, deadline)
+
+    def played(self, cmd, deadline, **env):
+        """Let the player reach its last frame. Returns its report and that frame."""
+        report, frame = (self.cwd / name for name in ("report.txt", "frame.ppm"))
+        for path in (report, frame):
+            path.unlink(missing_ok=True)
+        try:
+            done = subprocess.run([*cmd, "--report", report.name, "--frame", frame.name], cwd=self.cwd,
+                                  env={**os.environ, **env}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE, timeout=max(1, deadline-time.monotonic()),
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("The run was not over after 120 seconds.") from None
+        if done.returncode == 0:
+            raise RuntimeError("The game window was closed before the end of the run.")
+        if done.returncode != 6:                        # 6: the frames asked for have been played
+            said = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
+            raise RuntimeError(said[-1] if said else f"The player stopped with exit {done.returncode}.")
+        return report.read_text(encoding="utf-8", errors="replace"), frame.read_bytes()
+
+    def graphics(self, preset, driver, scale, wide, deadline):
+        """What the launcher's Play button would show, but the input is recorded and nothing waits for a clock."""
+        import setup_game
+        cmd, script, frames = self.prepare(preset)
+        cmd.remove("--agent")
+        (self.cwd / "input.txt").write_text(script, encoding="utf-8")
+        cmd += ["--input", "input.txt", "--frames", str(frames), "--unthrottled"]
+        # A game can add what its launcher does to the picture. At 1x in 4:3 that is nothing: the console's own.
+        options = getattr(setup_game, "picture_options", None)
+        view = options(scale, wide) if options else ["--res-scale", str(scale), "--aspect", "16:9-wide" if wide else "4:3"]
+        view = [*view, "--renderer", "gpu", "--scale", "3", "--no-focus", "--volume", "0",
+                "--title", self.project + ", graphics check"]
+        if driver:
+            view += ["--gpu-driver", driver]
+        plain = scale == 1 and not wide
+        if not plain:
+            view += ["--frame-window", "%dx%d" % WINDOW[wide]]
+        report, frame = self.played([*cmd, *view], deadline)
+        said = re.findall(r"^(renderer|graphics card|real time|sound): (.+)$", report, re.MULTILINE)
+        result = dict(project=self.project, preset=preset, frames=frames, **{k.replace(" ", "_"): v for k, v in said})
+        if plain:
+            _, reference = self.played([*cmd, "--renderer", "cpu", "--mute"], deadline, SDL_VIDEO_DRIVER="dummy")
+            result["unlike_software_renderer"] = f"{unlike(frame, reference)} % of the pixels"
+        return result, frame
 
     def advance(self, schedule, deadline):
         for count, first, second in schedule:
@@ -249,6 +346,10 @@ class Session:
                 raise ValueError("Use a named preset from tools/list.")
             if self.child:
                 raise ValueError("Stop the current session before starting another.")
+        elif name == "graphics":
+            choice = graphics_args(args, self.presets)
+            if self.child:
+                raise ValueError("Stop the current session before a graphics check.")
         elif name == "step":
             schedule = holds(args)
         elif name not in ("state", "screenshot", "stop") or args:
@@ -256,13 +357,16 @@ class Session:
         if name in ("step", "screenshot") and not self.child:
             raise ValueError("Start a session first.")
         deadline = time.monotonic() + 120
-        image = None
+        data = report = None
         try:
             if name == "start":
                 self.start(preset, deadline)
             elif name == "step":
                 self.advance(schedule, deadline)
             elif name == "stop":
+                self.stop()
+            elif name == "graphics":
+                report, data = self.graphics(*choice, deadline)
                 self.stop()
             elif name == "screenshot":
                 path = self.cwd / "agent.ppm"
@@ -271,14 +375,13 @@ class Session:
                     raise RuntimeError("Frame readback failed.")
                 data = path.read_bytes()
                 path.unlink()
-                png, w, h = frame_png(data)
-                image = {"type": "image", "mimeType": "image/png", "data": base64.b64encode(png).decode("ascii")}
-            result = dict(self.state)
-            if image:
+            result = report or dict(self.state)
+            content = [{"type": "text"}]
+            if data is not None:
+                png, w, h = frame_png(data, WINDOW[True] if name == "graphics" else (1024, 512))
                 result.update(width=w, height=h, frame_sha256=hashlib.sha256(data).hexdigest())
-            content = [{"type": "text", "text": json.dumps(result)}]
-            if image:
-                content.append(image)
+                content.append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(png).decode("ascii")})
+            content[0]["text"] = json.dumps(result)
             return {"content": content, "isError": False}
         except Exception:
             self.stop()
@@ -300,7 +403,7 @@ def dispatch(session, message):
         version = params.get("protocolVersion")
         reply["result"] = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
                            "capabilities": {"tools": {}},
-                           "serverInfo": {"name": session.project, "version": "1.0.0"}}
+                           "serverInfo": {"name": session.project, "version": "1.1.0"}}
     elif name == "ping":
         reply["result"] = {}
     elif name == "tools/list":

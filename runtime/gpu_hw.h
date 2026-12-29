@@ -71,6 +71,8 @@ void psx_gpu_hw_set_dither(psx_gpu_hw_ctx *ctx, int dither);
 void psx_gpu_hw_set_aspect(psx_gpu_hw_ctx *ctx, psx_gpu_hw_aspect aspect);
 void psx_gpu_hw_set_texture_pack_enabled(psx_gpu_hw_ctx *ctx, int enabled);
 const char *psx_gpu_hw_driver_name(const psx_gpu_hw_ctx *ctx);
+/* The card's name and its driver's version on one line. Empty when SDL cannot say: it needs 3.4. */
+void psx_gpu_hw_card(const psx_gpu_hw_ctx *ctx, char *out, size_t size);
 int psx_gpu_hw_res_scale(const psx_gpu_hw_ctx *ctx);
 int psx_gpu_hw_filter(const psx_gpu_hw_ctx *ctx);
 int psx_gpu_hw_dither(const psx_gpu_hw_ctx *ctx);

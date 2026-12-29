@@ -76,11 +76,21 @@ class Frame(unittest.TestCase):
         self.assertEqual(stream.read(), b"")
 
     def test_reject_invalid_truncated_oversized_or_extra_data(self):
-        for data in (b"", PPM[1:], PPM[:-1], PPM + b"\0", PPM.replace(b"255", b"127"),
-                     b"P6\n0 1\n255\n", b"P6\n1025 1\n255\n" + bytes(3075),
-                     b"P6\n1 513\n255\n" + bytes(1539)):
+        wide, tall = b"P6\n1025 1\n255\n" + bytes(3075), b"P6\n1 513\n255\n" + bytes(1539)
+        for data in (b"", PPM[1:], PPM[:-1], PPM + b"\0", PPM.replace(b"255", b"127"), b"P6\n0 1\n255\n", wide, tall):
             with self.subTest(header=data[:16]), self.assertRaises(ValueError):
                 mcp.frame_png(data)
+        self.assertEqual(mcp.frame_png(wide, mcp.WINDOW[True])[1:], (1025, 1))      # a window's picture is larger
+
+    def test_how_much_two_pictures_differ(self):
+        self.assertEqual(mcp.unlike(PPM, PPM), 0)
+        near, far = bytearray(PPM), bytearray(PPM)
+        near[-3] += 9                       # the console's 32 steps lie 8 or 9 of the 255 levels apart
+        far[-3] += 10
+        far[-1] += 200                      # in the same pixel
+        self.assertEqual((mcp.unlike(PPM, bytes(near)), mcp.unlike(bytes(far), PPM)), (0, 25))
+        with self.assertRaises(ValueError):
+            mcp.unlike(PPM, b"P6\n4 1\n255\n" + PIXELS)
 
 
 class Protocol(unittest.TestCase):
@@ -257,6 +267,102 @@ class Protocol(unittest.TestCase):
         self.assertEqual(image["mimeType"], "image/png")
         self.assertEqual(base64.b64decode(image["data"], validate=True), mcp.frame_png(PPM)[0])
         self.assertFalse(path.exists())
+        self.assertEqual(self.state(), before)
+
+    def graphics(self, frames=(PPM,), code=6, stderr=b"", report=None):
+        """A preset with a recorded run, and a player that ends with these pictures, one run after the other."""
+        self.session.presets["fight"] = {"target": "demo", "case": "fight-9"}
+        app = self.session.app
+        (app / "runs").mkdir()
+        (app / "runs/fight.txt").write_text("3 cross\n", encoding="ascii")
+        (app / "data/runs-us.json").write_text(
+            '{"cases":[{"name":"fight-9","input":"runs/fight.txt","frames":9}]}', encoding="ascii")
+        self.runs, pictures = [], list(frames)
+
+        def run(cmd, cwd, env, timeout, **_):
+            self.assertEqual((cwd / cmd[cmd.index("--input") + 1]).read_text(), "3 cross\n")
+            self.assertLessEqual(timeout, 120)
+            self.assertFalse([p for p in cwd.iterdir() if p.name != "input.txt"])       # nothing old is read again
+            self.runs.append(SimpleNamespace(cmd=cmd, env=env, cwd=cwd))
+            if code == 6:
+                (cwd / cmd[cmd.index("--frame") + 1]).write_bytes(pictures.pop(0))
+                (cwd / cmd[cmd.index("--report") + 1]).write_text(report or (
+                    "stop: budget used up at 80010000\n  9 frames run\nrenderer: SDL3 GPU (vulkan, 4x)\n"
+                    "graphics card: Card® 9 (1.2)\nsound: wasapi, Speakers, 48000 Hz\n"
+                    "real time: 1.00 s, 8.0 frames a second\nSPU: 9 samples\n"), encoding="utf-8")
+            return SimpleNamespace(returncode=code, stderr=stderr)
+
+        ctx = patch.object(mcp.subprocess, "run", run)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+
+    def test_graphics_check_is_offered_where_a_run_is_recorded(self):
+        self.graphics()
+        tool = self.rpc("tools/list")["result"]["tools"][-1]
+        schema = tool["inputSchema"]
+        self.assertEqual((tool["name"], schema["required"]), ("graphics", ["preset"]))
+        self.assertEqual(schema["properties"]["preset"]["enum"], ["fight"])
+        self.assertEqual(schema["properties"]["driver"]["enum"], list(mcp.DRIVERS))
+        self.assertFalse(schema["additionalProperties"])
+        for args in ({}, {"preset": "first"}, {"preset": ["fight"]}, {"preset": "fight", "driver": "metal"},
+                     {"preset": "fight", "scale": 3}, {"preset": "fight", "scale": True}, {"preset": "fight", "scale": "4"},
+                     {"preset": "fight", "widescreen": 1}, {"preset": "fight", "frames": 9}):
+            with self.subTest(args=args):
+                self.tool("graphics", args, error=True)
+        self.assertFalse(self.runs)
+
+    def test_graphics_check_plays_the_run_in_a_quiet_window(self):
+        self.graphics()
+        text, image = self.tool("graphics", {"preset": "fight", "driver": "vulkan", "scale": 8, "widescreen": True})
+        run, = self.runs
+        options = [str(part) for part in run.cmd]
+        self.assertNotIn("--agent", options)
+        self.assertLessEqual({"--unthrottled", "--no-focus"}, set(options))
+        for name, value in (("--frames", "9"), ("--renderer", "gpu"), ("--gpu-driver", "vulkan"), ("--res-scale", "8"),
+                            ("--aspect", "16:9-wide"), ("--frame-window", "1278x720"), ("--volume", "0")):
+            self.assertEqual(options[options.index(name) + 1], value)
+        self.assertFalse(run.cwd.exists())
+        self.assertEqual(self.state(), {"running": False})
+        self.assertEqual(json.loads(text["text"]), {
+            "project": "ExamplePort", "preset": "fight", "frames": 9, "renderer": "SDL3 GPU (vulkan, 4x)",
+            "graphics_card": "Card® 9 (1.2)", "sound": "wasapi, Speakers, 48000 Hz",
+            "real_time": "1.00 s, 8.0 frames a second", "width": 2, "height": 2,
+            "frame_sha256": hashlib.sha256(PPM).hexdigest()})
+        self.assertEqual(base64.b64decode(image["data"]), mcp.frame_png(PPM)[0])
+
+    def test_the_consoles_own_picture_is_compared_with_the_software_renderer(self):
+        other = bytearray(PPM)
+        other[-1] = 255
+        self.graphics([PPM, bytes(other)])
+        self.setup.picture_options = Mock(return_value=["--res-scale", "1", "--plain"])
+        text, image = self.tool("graphics", {"preset": "fight", "scale": 1})
+        self.setup.picture_options.assert_called_once_with(1, False)
+        shown, reference = self.runs
+        self.assertIn("--plain", shown.cmd)
+        self.assertNotIn("--frame-window", shown.cmd)           # as drawn, or there is nothing to compare
+        self.assertNotIn("--gpu-driver", shown.cmd)
+        self.assertEqual(reference.cmd[reference.cmd.index("--renderer") + 1], "cpu")
+        self.assertEqual(reference.env["SDL_VIDEO_DRIVER"], "dummy")
+        self.assertEqual(json.loads(text["text"])["unlike_software_renderer"], "25.0 % of the pixels")
+        self.assertEqual(base64.b64decode(image["data"]), mcp.frame_png(PPM)[0])
+
+    def test_graphics_check_says_why_there_is_no_picture(self):
+        self.graphics(code=70, stderr=b"no audio device: x\r\nSDL GPU backend failed: no card\r\n")
+        self.assertEqual(self.tool("graphics", {"preset": "fight"}, error=True)[0]["text"], "SDL GPU backend failed: no card")
+        for code, stderr, words in ((0, b"", "was closed"), (3, b"", "exit 3")):
+            with patch.object(mcp.subprocess, "run", return_value=SimpleNamespace(returncode=code, stderr=stderr)):
+                self.assertIn(words, self.tool("graphics", {"preset": "fight"}, error=True)[0]["text"])
+        with patch.object(mcp.subprocess, "run", side_effect=subprocess.TimeoutExpired("player", 120)):
+            self.assertIn("120 seconds", self.tool("graphics", {"preset": "fight"}, error=True)[0]["text"])
+        self.assertFalse(self.runs[0].cwd.exists())
+        self.assertFalse(list(self.runs[0].cwd.parent.glob("local-agent-*")))
+
+    def test_a_graphics_check_leaves_a_session_alone(self):
+        self.graphics()
+        self.player()
+        before = self.state("start")
+        self.tool("graphics", {"preset": "fight"}, error=True)
+        self.assertFalse(self.runs)
         self.assertEqual(self.state(), before)
 
     def test_bad_player_reply_or_eof_ends_only_this_session(self):

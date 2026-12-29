@@ -2,7 +2,8 @@
  *
  *     play GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] [--report FILE]
  *                   [--frame FILE.ppm] [--frame-window WxH] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]
- *                   [--scale N] [--fullscreen] [--title TEXT] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd]
+ *                   [--scale N] [--fullscreen] [--no-focus] [--title TEXT] [--mute] [--volume PERCENT] [--unthrottled]
+ *                   [--card FILE.mcd] [--card2 FILE.mcd]
  *
  * The guest runs on its own thread (the same load and start as headless.c); the SDL thread owns the
  * window and the pad. Each vblank the guest thread snapshots the display area for the window, takes
@@ -10,7 +11,9 @@
  * virtual time just as headless runs are: --frames with --frame (and SDL's dummy drivers) gives a
  * frame byte-identical to headless's. With --frame-window it is the picture a window of that size shows,
  * bars included (hardware renderer). The SPU mix goes to an SDL audio stream through
- * psx_spu_sink unless --mute. Closing the window ends the process, guest thread and all.
+ * psx_spu_sink unless --mute, which leaves the sound device alone; --volume 0 opens it and stays silent.
+ * The report names the graphics card and the sound device, and says how long the frames took on this computer.
+ * Closing the window ends the process, guest thread and all.
  *
  * Keyboard: arrows are the D-pad; Z Cross, X Circle, A Square, S Triangle, Q/E L1/R1, 1/3 L2/R2,
  * C/V L3/R3, right Shift Select, Enter Start. F11 fullscreen, Escape releases the mouse then quits.
@@ -23,6 +26,7 @@
  * that change nothing but the picture are allowed.
  * The window takes up to three quarters of the screen in whole steps of 320x240, and at least three
  * of them; --scale N sets the step. --fullscreen starts without a window. --title names it.
+ * --no-focus shows a window that never takes the keyboard, for a scripted run beside other work.
  * --agent and --agent-stdio control a paused offline player. See docs/agent.md for wire formats.
  */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
@@ -128,11 +132,15 @@ static int stick_dpad, first_pad_slot, local_p2;
 static SDL_AtomicInt guest_done;
 static SDL_AtomicInt want_quit;
 static SDL_AudioStream *audio;
+static char audio_error[160];                    /* why there is none */
 static psx_gpu_hw_ctx *gpu_hw;
 static psx_cpu guest_cpu;
 static psx_stop_kind guest_stop = PSX_STOP_NONE;
 static int scripted, scripted2, muted, unthrottled, p2_connect;
+static const uint64_t frame_ns = (uint64_t)PSX_CYCLES_PER_FRAME * 1000000000ull / 33868800u;
 static uint64_t pace_epoch;                      /* SDL ticks (ns) at frame 0 */
+/* What the frames took on this computer, for the report. Guest thread only. */
+static struct { uint64_t start, end, frames, from, longest, longest_at, late; } wall;
 static const char *arg_exe, *arg_disc, *arg_input, *arg_input2, *arg_mscript, *arg_trace, *arg_vram_in, *arg_vram_out;
 static const char *arg_cards[2];
 static const char *arg_title = "psyq-recomp play";
@@ -174,6 +182,31 @@ static void on_audio(const int16_t *stereo, unsigned pairs) {
     if (!audio) return;
     if (SDL_GetAudioStreamQueued(audio) > 44100 / 2 * 4) SDL_ClearAudioStream(audio);   /* a stall, not a queue */
     SDL_PutAudioStreamData(audio, stereo, (int)(pairs * 4));
+}
+
+/* A frame has gone to the renderer. What it took leaves out the wait for its turn. */
+static void time_frame(uint64_t frame) {
+    wall.end = SDL_GetTicksNS();
+    if (!wall.from) {
+        wall.start = wall.end;
+        return;
+    }
+    uint64_t took = wall.end - wall.from;
+    wall.frames++;
+    if (took > frame_ns) wall.late++;
+    if (took > wall.longest) {
+        wall.longest = took;
+        wall.longest_at = frame;
+    }
+}
+
+static void wait_for_turn(uint64_t frame) {
+    uint64_t now = SDL_GetTicksNS();
+    if (!pace_epoch) pace_epoch = now;
+    if (net_session && psx_net_ahead(net_session, frame) > 0.5) pace_epoch += 2500000ull; /* gentle time-sync */
+    uint64_t target = pace_epoch + (frame + 1) * frame_ns;
+    if (target > now) SDL_DelayPrecise(target - now);
+    else if (now - target > 250000000u) pace_epoch = now - frame * frame_ns;   /* too far behind: resync */
 }
 
 static void on_frame(uint64_t frame) {
@@ -267,14 +300,9 @@ static void on_frame(uint64_t frame) {
         SDL_UnlockMutex(lock);
     }
 
-    if (unthrottled) return;                    /* verification runs: as fast as the host goes */
-    const uint64_t frame_ns = (uint64_t)PSX_CYCLES_PER_FRAME * 1000000000ull / 33868800u;
-    uint64_t now = SDL_GetTicksNS();
-    if (!pace_epoch) pace_epoch = now;
-    if (net_session && psx_net_ahead(net_session, frame) > 0.5) pace_epoch += 2500000ull; /* gentle time-sync */
-    uint64_t target = pace_epoch + (frame + 1) * frame_ns;
-    if (target > now) SDL_DelayPrecise(target - now);
-    else if (now - target > 250000000u) pace_epoch = now - frame * frame_ns;   /* too far behind: resync */
+    time_frame(frame);
+    if (!unthrottled) wait_for_turn(frame);     /* verification runs go as fast as the host does */
+    wall.from = SDL_GetTicksNS();
 }
 
 static int run_guest(void) {
@@ -572,7 +600,7 @@ static void capture_mouse(SDL_Window *window, int enable) {
 static int usage(void) {
     fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--input2 FILE] [--poke FRAME:ADDRESS=VALUE] [--option NAME=VALUE] [--p2] [--gamepad-port 1|2] [--stick-dpad] [--mouse-script FILE] "
                     "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm [--frame-window WxH]] [--stack ADDR] "
-                    "[--waits N] [--frames N] [--budget CYCLES] [--scale N] [--fullscreen] [--title TEXT] [--mute] [--unthrottled] "
+                    "[--waits N] [--frames N] [--budget CYCLES] [--scale N] [--fullscreen] [--no-focus] [--title TEXT] [--mute] [--volume PERCENT] [--unthrottled] "
                     "[--card FILE.mcd] [--card2 FILE.mcd] [--disable-device NAMES] [--instant-cd] "
                     "[--host [ADDR:]PORT] [--join HOST[:PORT]] [--relay HOST[:PORT] --room CODE [--relay-host]] "
                     "[--input-delay N] [--net-log FILE] "
@@ -605,6 +633,29 @@ static int run_agent(int argc, char **argv, int json_mode) {
     return agent_end(setup_error, guest_stop);
 }
 
+/* What this computer brought to the run: its graphics card, its sound device and its speed. */
+static void report_host(FILE *out) {
+    char card[256];
+    psx_gpu_hw_card(gpu_hw, card, sizeof card);
+    if (card[0]) fprintf(out, "graphics card: %s\n", card);
+    if (audio) {
+        SDL_AudioDeviceID device = SDL_GetAudioStreamDevice(audio);
+        const char *name = SDL_GetAudioDeviceName(device);
+        SDL_AudioSpec spec = {0};
+        SDL_GetAudioDeviceFormat(device, &spec, NULL);
+        fprintf(out, "sound: %s, %s, %d Hz\n", SDL_GetCurrentAudioDriver(), name ? name : "a device without a name", spec.freq);
+    } else {
+        fprintf(out, "sound: none (%s)\n", muted ? "muted" : audio_error);
+    }
+    if (wall.frames && !net_session) {                  /* online, a frame also waits for the other player */
+        double seconds = (double)(wall.end - wall.start) / 1e9;
+        fprintf(out, "real time: %.2f s, %.1f frames a second; the slowest took %.1f ms (frame %llu), "
+                     "%llu of %llu more than the console's %.1f ms\n",
+                seconds, (double)wall.frames / seconds, (double)wall.longest / 1e6, (unsigned long long)wall.longest_at,
+                (unsigned long long)wall.late, (unsigned long long)wall.frames, (double)frame_ns / 1e6);
+    }
+}
+
 /* Three quarters of the screen in whole steps, but no less than three. */
 static int comfortable_scale(int unit_w) {
     SDL_Rect area;
@@ -627,7 +678,8 @@ int main(int argc, char **argv) {
     const char *audio_dirs[8], *dump_audio_dir = NULL;
     int scale = -1;                  /* -1 = as large as suits the screen */
     int req_renderer = -1;           /* -1 = not said, 0 = auto, 1 = gpu, 2 = cpu */
-    int fullscreen = 0;
+    int fullscreen = 0, no_focus = 0;
+    unsigned volume = 100;
     int res_scale = 0;               /* 0 = default (4 in gpu mode, 1 in cpu mode) */
     int filter_linear = 0;
     int dither_opt = -1;             /* -1 = auto (on at 1x, off at HD), 0 = off, 1 = on */
@@ -673,7 +725,12 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--title") && i + 1 < argc) arg_title = argv[++i];
         else if (!strcmp(argv[i], "--fullscreen")) fullscreen = 1;
+        else if (!strcmp(argv[i], "--no-focus")) no_focus = 1;
         else if (!strcmp(argv[i], "--mute")) muted = 1;
+        else if (!strcmp(argv[i], "--volume") && i + 1 < argc) {
+            volume = number(argv[++i]);
+            if (volume > 100) return usage();
+        }
         else if (!strcmp(argv[i], "--unthrottled")) unthrottled = 1;
         else if (!strcmp(argv[i], "--card") && i + 1 < argc) arg_cards[0] = argv[++i];
         else if (!strcmp(argv[i], "--card2") && i + 1 < argc) arg_cards[1] = argv[++i];
@@ -799,7 +856,8 @@ int main(int argc, char **argv) {
     int unit_w = (aspect == PSX_ASPECT_16_9 || aspect == PSX_ASPECT_16_9_WIDE) ? 426 : 320;
     if (scale < 1) scale = comfortable_scale(unit_w);
     SDL_Window *window = SDL_CreateWindow(arg_title, unit_w * scale, 240 * scale,
-                                          SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
+                                          SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0) |
+                                          (no_focus ? SDL_WINDOW_NOT_FOCUSABLE : 0));
     if (!window) {
         fprintf(stderr, "SDL window: %s\n", SDL_GetError());
         return PSX_RUN_ERROR;
@@ -853,8 +911,13 @@ int main(int argc, char **argv) {
     if (!muted) {
         SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 44100};
         audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-        if (audio) SDL_ResumeAudioStreamDevice(audio);
-        else fprintf(stderr, "no audio device: %s (continuing muted)\n", SDL_GetError());
+        if (audio) {
+            SDL_SetAudioStreamGain(audio, (float)volume / 100.0f);
+            SDL_ResumeAudioStreamDevice(audio);
+        } else {
+            snprintf(audio_error, sizeof audio_error, "%s", SDL_GetError());
+            fprintf(stderr, "no audio device: %s (continuing muted)\n", audio_error);
+        }
     }
     lock = SDL_CreateMutex();
     if (!lock) {
@@ -1057,6 +1120,7 @@ int main(int argc, char **argv) {
                 fprintf(out, "texture pack: %u PNGs indexed from %s (%u HD triangle hits)\n",
                         psx_gpu_hw_pack_count(gpu_hw), tex_pack_dir, psx_gpu_hw_pack_hits(gpu_hw));
         }
+        report_host(out);
         report_target(out);
         psx_overflow_report(out);
         psx_bios_report(out);

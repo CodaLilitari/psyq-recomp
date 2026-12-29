@@ -2303,6 +2303,23 @@ const char *psx_gpu_hw_driver_name(const psx_gpu_hw_ctx *ctx) {
     return (ctx && ctx->dev) ? SDL_GetGPUDeviceDriver(ctx->dev) : "none";
 }
 
+void psx_gpu_hw_card(const psx_gpu_hw_ctx *ctx, char *out, size_t size) {
+    const char *name = "", *version = "";
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+    SDL_PropertiesID props = ctx && ctx->dev ? SDL_GetGPUDeviceProperties(ctx->dev) : 0;
+    if (props) {
+        name = SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_NAME_STRING, "");
+        version = SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING, "");
+        if (!version[0]) version = SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING, "");
+    }
+#else
+    (void)ctx;
+#endif
+    snprintf(out, size, "%s%s%s%s", name, version[0] ? " (" : "", version, version[0] ? ")" : "");
+    for (char *c = out; *c; c++)
+        if (*c == '\n' || *c == '\r') *c = ' ';
+}
+
 int psx_gpu_hw_res_scale(const psx_gpu_hw_ctx *ctx) { return ctx ? ctx->cfg.res_scale : 1; }
 int psx_gpu_hw_filter(const psx_gpu_hw_ctx *ctx) { return ctx ? ctx->cfg.filter_linear : 0; }
 int psx_gpu_hw_dither(const psx_gpu_hw_ctx *ctx) { return ctx ? ctx->cfg.dither : 0; }
