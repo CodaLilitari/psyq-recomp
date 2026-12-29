@@ -241,6 +241,18 @@ def run(checker: Path, calls: Path, numbers: list[int], trials: int, seed: int, 
     return result.stdout
 
 
+def calls_of(watch, name: str, frames: str, out: Path) -> Path:
+    """every call in these frames of a recorded run that is played as `runs` does"""
+    arguments = next((a for n, a in watch.program.edition.runs() if n == name), None)
+    if arguments is None or not re.fullmatch(r"\d+-\d+", frames):
+        raise SystemExit(f"no recorded run is called {name}" if arguments is None else f"{frames}: expected FIRST-LAST")
+    done = subprocess.run([str(watch.capturer(free=True)), *arguments, "--report", f"{out}.report"], capture_output=True, text=True,
+                          env={**os.environ, "PORT_CAPTURE": str(out), "PORT_CAPTURE_FRAMES": frames})
+    if done.returncode not in range(8):
+        raise SystemExit(f"{name}: the run ended with {done.returncode}\n{done.stderr[-2000:]}")
+    return out
+
+
 def check(game, edition, argv) -> int:
     parser = argparse.ArgumentParser(prog=f"{game.script} check")
     parser.add_argument("--edition")
@@ -249,6 +261,9 @@ def check(game, edition, argv) -> int:
     parser.add_argument("-w", "--with", dest="wishes", action="append", default=[], metavar="PLACE=VALUE",
                         help="set this before each call, for a state that no recorded run was in: g_player->in_kombo=1, a0->health=0, "
                              "character->target=g_player->object. PLACE|=VALUE and PLACE&=VALUE too; may be given several times")
+    parser.add_argument("--run", help="compare every call in some --frames of this recorded run as `runs` plays it, and nothing else: "
+                                      "to find the function that makes a whole run differ")
+    parser.add_argument("--frames", metavar="FIRST-LAST")
     parser.add_argument("-v", "--verbose", action="store_true", help="every failure, not only the first three of a function")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("what", nargs="*", help="functions, or files of the port; all that is in C if there are none")
@@ -260,8 +275,11 @@ def check(game, edition, argv) -> int:
     symbols, folder = reader.symbols, folder_of(game, edition)
     glue.write(program, symbols, folder)
     checker = watch.checker(folder, game.root / game.port)
-    calls = game.work / edition.name / "calls-kept"
-    if not calls.with_name("calls-kept.calls").is_file():
+    if args.run:
+        calls, args.trials = calls_of(watch, args.run, args.frames or parser.error("--run needs --frames"), folder / "calls-of-run"), 0
+    else:
+        calls = game.work / edition.name / "calls-kept"
+    if not calls.with_name(f"{calls.name}.calls").is_file():
         raise SystemExit(f"no captured calls of {edition.name} yet: run `{game.script} capture` first")
     keys = []
     for text in args.what:
@@ -281,12 +299,26 @@ def check(game, edition, argv) -> int:
         for text in pool.map(lambda part: run(checker, calls, [watch.number[k] for k in part], args.trials, args.seed, wishes) if part else "",
                              parts):
             outcomes |= report.outcomes(text, args.verbose)
-        if not wishes:                              # what the port's CHECK_WITH lines ask for besides
+        if not wishes and not args.run:             # what the port's CHECK_WITH lines ask for besides
             states = [(k, state) for k in keys for state in symbols.states.get(symbols.functions[k].name, ())]
             texts = pool.map(lambda one: run(checker, calls, [watch.number[one[0]]], args.trials, args.seed,
                                              [Wishes(symbols, [one[0]]).read(text) for text in one[1]]), states)
             for (key, state), text in zip(states, texts):
                 outcomes[key].add(report.outcomes(text, args.verbose)[key], state)
+    if args.run:
+        keys = [k for k in keys if outcomes[k].compared]
+        print(f"{args.run}, frames {args.frames}: {sum(outcomes[k].same_calls for k in keys)} calls of {len(keys)} functions are the same")
+        bad = [k for k in keys if outcomes[k].differences]
+        for key in bad:
+            print(f"{reader.called(key)}  {program.show(key)}: DIFFERENT")
+            print("\n".join(outcomes[key].text))
+        if len(bad) > 1:
+            print("One of them may only differ because of another one that it calls.")
+        for key in keys:
+            if outcomes[key].leftovers:
+                print(f"{reader.called(key)}  {program.show(key)} leaves something that the original only has from leftovers: "
+                      + ", ".join(report.place(a, [], key >> 32) for a in sorted(outcomes[key].leftovers)))
+        return 1 if bad else 0
     note = folder / "checked.json"
     known = json.loads(note.read_text(encoding="utf-8")) if note.is_file() else {}
     bad = unproven = 0

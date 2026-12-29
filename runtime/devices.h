@@ -299,6 +299,7 @@ void psx_libmcrd_reset(void);
 enum { PSX_EXCEPTION_STACK = 0x8000EFF0u };            /* the kernel's own stack, for handlers and callbacks */
 void psx_bios_interrupt(psx_cpu *c, uint32_t pc);      /* an interrupt, as the BIOS handles it */
 int psx_bios_in_exception(void);
+uint32_t psx_bios_random(void);                       /* what the next random number is made of */
 int psx_bios_event_open(uint32_t cls);                 /* has the game opened an event of this class? */
 
 /* ---- native libetc (libetc.c): the game's callbacks, once ResetCallback has run natively -------- */

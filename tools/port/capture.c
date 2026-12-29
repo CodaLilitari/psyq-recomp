@@ -1,7 +1,10 @@
 /* Captures calls of a game's functions while a recorded run plays (spy.h). Built with the headless runner and the
  * recompiled game, in which every function of the game's own goes through spy_enter.
  *
- *     PORT_CAPTURE   where to write: FILE.calls, FILE.images and FILE.pages
+ *     PORT_CAPTURE          where to write: FILE.calls, FILE.images and FILE.pages
+ *     PORT_CAPTURE_FRAMES   FIRST-LAST: every call in these frames instead of a choice of all, and then it ends
+ *
+ * With PSX_FREE the game plays as in follow.c, which compares whole runs: a frame is the same one there.
  *
  * SPDX-License-Identifier: Apache-2.0 (with the project's AI Attribution Addendum)
  */
@@ -13,7 +16,7 @@
 #include "kernel.h"
 #include "spy.h"
 
-enum { MOST_STRETCHES = 40, MOST_WORDS = 400000, DEEPEST = 10, BUDGET = 1200000, IMAGE_FRAMES = 400 };
+enum { MOST_STRETCHES = 40, MOST_WORDS = 400000, DEEPEST = 10, DEEPEST_OF_ALL = 60, BUDGET = 1200000, IMAGE_FRAMES = 400 };
 
 typedef struct call {
     struct call *outer;                                 /* the call it was made from, on the same stack */
@@ -40,7 +43,16 @@ static FILE *calls_file, *images_file, *pages_file;
 static uint32_t images, page_count, chance = 0x9E3779B9u;
 static uint64_t image_frame;
 static const psx_overlay *image_overlays[4];
-static unsigned long kept, dropped;
+static unsigned long kept, dropped, first_frame, last_frame;     /* the frames of which every call is kept, if there are any */
+
+#ifdef PSX_FREE
+#include "free.h"
+static uint64_t event_after(void) { return active ? next_event : psx_next_event; }
+#else
+static void time_passes(psx_cpu *c) { (void)c; }
+static void forget(const psx_cpu *c, const spy_shape *s) { (void)c, (void)s; }
+static void make_fresh(const psx_cpu *c, const spy_shape *s, const uint32_t asked[4]) { (void)c, (void)s, (void)asked; }
+#endif
 
 static uint32_t random_below(uint32_t n) {
     chance ^= chance << 13; chance ^= chance >> 17; chance ^= chance << 5;
@@ -230,7 +242,12 @@ static void hold_events(const psx_cpu *c) {
 static void boundary(psx_cpu *c, uint32_t kind, uint32_t which, int switches, void (*run)(psx_cpu *, uint32_t, uint32_t),
                      uint32_t a, uint32_t b) {
     call *mine = active;
-    if (!mine) { run(c, a, b); return; }
+    if (kind != SPY_SYSCALL && !switches) time_passes(c);
+    if (!mine) {
+        if (c->cycles >= psx_next_event) psx_events(c, c->pc);
+        run(c, a, b);
+        return;
+    }
     for (call *s = mine; s; s = s->outer)
         if (!s->dead) push_bound(s, c, kind, which);
     active = NULL;
@@ -321,6 +338,8 @@ static int ready(void) {
             for (const char *p = name; *p; p++) chance = (chance ^ (uint8_t)*p) * 16777619u;
             if (!chance) chance = 1;
             atexit(finish);
+            const char *frames = getenv("PORT_CAPTURE_FRAMES");
+            if (frames && sscanf(frames, "%lu-%lu", &first_frame, &last_frame) != 2) exit(64);
         }
     }
     return state > 0;
@@ -339,11 +358,18 @@ static int worth_a_look(spy_function *f, const spy_shape *shape) {
 
 void spy_enter(psx_cpu *c, psx_func original, unsigned which) {
     spy_function *f = &spy_functions[which];
+    const uint32_t asked[4] = {c->r[4], c->r[5], c->r[6], c->r[7]};
+    forget(c, &spy_shapes[which]);
     if (f->hook) f->hook(c);
     int sampled = ++f->calls >= f->next, look = ready() && worth_a_look(f, &spy_shapes[which]);
-    if (!(sampled || look) || depth >= DEEPEST || !ready()) {
+    if (last_frame) {
+        if (psx_frames > last_frame && !active) exit(0);
+        sampled = look = psx_frames >= first_frame && psx_frames <= last_frame;
+    }
+    if (!(sampled || look) || depth >= (last_frame ? DEEPEST_OF_ALL : DEEPEST) || !ready()) {
         if (f->wrapper) f->wrapper(c, original, f->address);
         else original(c);
+        make_fresh(c, &spy_shapes[which], asked);
         return;
     }
     if (sampled) f->next = f->calls < 4 ? f->calls + 1 : f->calls + 1 + f->calls / 3 + random_below((uint32_t)(f->calls / 3));
@@ -394,6 +420,7 @@ void spy_enter(psx_cpu *c, psx_func original, unsigned which) {
         push_result(s, c, 1);
         write_call(s);
     }
+    make_fresh(c, &spy_shapes[which], asked);
     psx_spying = 0;
     for (call *o = active; o; o = o->outer) psx_spying |= !o->dead;
     if (!active) psx_next_event = next_event;

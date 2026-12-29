@@ -135,34 +135,23 @@ class Flow:
         return tuple(sorted(found))
 
     @functools.lru_cache(None)
-    def forgotten(self, key: int) -> tuple:
-        """the words of its own part of the stack that it may read before it has written anything there: how far each lies below
-        the stack pointer at the start. What a function that it calls may have put there is not known, so those count as well."""
-        p, blocks, entry, found = self.program, self.program.blocks(key), self.program.functions[key].entry, set()
-        saves, known = self._saves(key), p.constants(key)
-        before, todo = {entry: frozenset()}, [entry]
-        while todo:
-            start = todo.pop()
-            regs, written = dict(known.get(start, {})), set(before[start])
-            for insn in blocks[start][0]:
-                if insn.kind in (isa.STORE, isa.LOAD, isa.GTE_MEM) and isinstance(regs.get(insn.rs), int):
+    def own_stack(self, key: int) -> int:
+        """how many bytes below the stack pointer at the start it has variables of its own, as far down as it uses the place or
+        takes an address there. What lies still deeper it only keeps free, and in a small stack that may be somebody else's."""
+        p, deepest = self.program, 0
+        for start, (insns, _, _) in p.blocks(key).items():
+            regs = dict(p.constants(key).get(start, {}))
+            for insn in insns:
+                if isinstance(regs.get(insn.rs), int) and (insn.kind in (isa.STORE, isa.LOAD, isa.GTE_MEM) or
+                                                          insn.op == "addiu" and insn.rs == SP and insn.rt != SP):
                     below = STACK - regs[insn.rs] - insn.imm
-                    size = {"b": 1, "h": 2}.get(insn.op.rstrip("u")[-1], 4)
                     if 0 < below < 0x8000:
-                        mine = range(below, below - size, -1)
-                        if insn.kind == isa.STORE or insn.op == "swc2":
-                            written.update(mine)
-                        elif insn.address not in saves and not written.issuperset(mine):
-                            found.add(below + 3 & ~3)
+                        deepest = max(deepest, below + 3 & ~3)
                 if insn.links:
                     p.after_call(regs, p.call_names(key)[insn.address])
                 else:
                     p.step(insn, regs)
-            for n in blocks[start][2]:
-                if not isinstance(n, tuple) and (n not in before or not before[n] <= written):
-                    before[n] = frozenset(written) & before.get(n, frozenset(written))
-                    todo.append(n)
-        return tuple(sorted(found))
+        return deepest
 
     def wanted(self, key: int, at_the_end: frozenset, by_pointers: frozenset = frozenset()):
         """({block: what is read from its start on before it is written}, [(where a call goes, what is read of what it

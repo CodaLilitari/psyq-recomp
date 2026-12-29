@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import array
 import concurrent.futures
+import difflib
 import hashlib
 import os
 import re
@@ -22,37 +23,54 @@ from .program import MASK, Program
 
 GAME, CALLBACK = 0, 1
 WHERE = {GAME: "the game", CALLBACK: "a callback or an interrupt"}
+WORDS = 4                                                                   # of a note without `where`
 
 
 def notes(path: Path) -> dict[int, array.array]:
-    """{where: what, frame and hash of each note}"""
+    """{where: what, frame, hash and number of each note}"""
     words = array.array("I")
     with open(path, "rb") as f:
-        words.frombytes(f.read(path.stat().st_size // 16 * 16))
-    where, streams = words[0::4], {k: array.array("I") for k in WHERE}
+        words.frombytes(f.read(path.stat().st_size // (4 + 4 * WORDS) * (4 + 4 * WORDS)))
+    where, streams = words[0::1 + WORDS], {k: array.array("I") for k in WHERE}
     if set(where) <= set(WHERE):
-        what, frame, value = words[1::4], words[2::4], words[3::4]
-        for k, stream in streams.items():
-            for i in (i for i, w in enumerate(where) if w == k):
-                stream.extend((what[i], frame[i], value[i]))
+        for i, k in enumerate(where):
+            at = i * (1 + WORDS) + 1
+            streams[k].extend(words[at:at + WORDS])
         return streams
     raise SystemExit(f"{path}: damaged")
 
 
-def who(program: Path, arguments: list[str], out: Path, where: int, number: int, name: Callable[[str], str]) -> str:
-    """who makes that call in a run, and with what"""
+def said_of(program: Path, arguments: list[str], out: Path, wanted: dict[str, str], name: Callable[[str], str]) -> list[tuple[int, str]]:
+    """Of some calls in a run: which native function it is, who makes the call, with what, and what is there where its pointers
+    lead."""
     said = subprocess.run([str(program), *arguments], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                          env={**os.environ, "PORT_FOLLOW": str(out) + ".again", "PORT_FOLLOW_AT": f"{where}:{number}"}).stderr
+                          env={**os.environ, "PORT_FOLLOW": str(out) + ".again", **wanted}).stderr
     Path(str(out) + ".again").unlink(missing_ok=True)
-    m = re.search(r"^AT \w+((?: \w+)*)\n((?:.*\n?)*)", said, re.M)
-    if not m:
-        return "nobody knows"
-    places = re.findall(r"\((\w*)\+(0x[0-9a-f]+)\)", m[2])
-    tool, unnamed = shutil.which("addr2line"), [at for known, at in places if not known]
+    calls = [(m, re.findall(r"\((\w*)\+(0x[0-9a-f]+)\)", m[3])) for m in re.finditer(r"^AT (\w+)((?: \w+)*)\n((?:(?!AT ).*\n?)*)", said, re.M)]
+    tool, unnamed = shutil.which("addr2line"), sorted({at for _, places in calls for known, at in places if not known})
     found = subprocess.run([tool, "-f", "-e", str(program), *unnamed], capture_output=True, text=True).stdout.splitlines()[::2] if tool else []
-    lines = iter(found)
-    way = [n for n in map(name, (known or next(lines, "") for known, _ in places)) if n]
-    return f"{' < '.join(dict.fromkeys(way)) or 'somebody'}, with{m[1]}"
+    lines, told = dict(zip(unnamed, found)), []
+    for m, places in calls:
+        way = [n for n in map(name, (known or lines.get(at, "") for known, at in places)) if n]
+        what = "".join(f"\n      argument {n}: {text}" for n, text in re.findall(r"^GIVEN (\d+) (.*)", m[3], re.M))
+        told.append((int(m[1], 16), f"{' < '.join(dict.fromkeys(way)) or 'somebody'}, with{m[2]}{what}"))
+    return told
+
+
+def who(program: Path, arguments: list[str], out: Path, where: int, number: int, name: Callable[[str], str]) -> str:
+    told = said_of(program, arguments, out, {"PORT_FOLLOW_AT": f"{where}:{number}"}, name)
+    return told[0][1] if told else "nobody knows"
+
+
+def side_by_side(programs: tuple[Path, Path], arguments: list[str], out: Path, frame: int, show, name) -> str:
+    """every call of one frame, in the original and in ours"""
+    both = [[f"{show(what)}: {text}" for what, text in said_of(p, arguments, out, {"PORT_FOLLOW_FRAME": str(frame)}, name)] for p in programs]
+    plain = [[re.sub(r", with .*", "", line, flags=re.S) for line in lines] for lines in both]
+    text = []
+    for tag, a, b, c, d in difflib.SequenceMatcher(None, *plain, autojunk=False).get_opcodes():
+        text += [f"          {line}" for line in both[0][a:b]] if tag == "equal" else \
+            [f"original  {line}" for line in both[0][a:b]] + [f"ours      {line}" for line in both[1][c:d]]
+    return "\n".join(text)
 
 
 def play(program: Path, arguments: list[str], out: Path) -> None:
@@ -68,12 +86,12 @@ def play(program: Path, arguments: list[str], out: Path) -> None:
 
 def first_difference(a: array.array, b: array.array) -> int | None:
     """the first note that is not the same, by its number"""
-    low, high = 0, min(len(a), len(b)) // 3
-    if a[:3 * high] == b[:3 * high]:
+    low, high = 0, min(len(a), len(b)) // WORDS
+    if a[:WORDS * high] == b[:WORDS * high]:
         return None if len(a) == len(b) else high
     while low + 1 < high:
         middle = (low + high) // 2
-        low, high = (middle, high) if a[3 * low:3 * middle] == b[3 * low:3 * middle] else (low, middle)
+        low, high = (middle, high) if a[WORDS * low:WORDS * middle] == b[WORDS * low:WORDS * middle] else (low, middle)
     return low
 
 
@@ -83,15 +101,17 @@ def compare(name: str, original: Path, ours: Path, show, ask) -> tuple[bool, lis
         at = first_difference(a[where], b[where])
         if at is None:
             continue
-        x, y = a[where][3 * at:3 * at + 3], b[where][3 * at:3 * at + 3]
+        x, y = (z[where][WORDS * at:WORDS * (at + 1)] for z in (a, b))
         frame = min([z[1] for z in (x, y) if z], default=0)
         worst = frame if worst is None else min(worst, frame)
         say = lambda z: f"{show(z[0])} in frame {z[1]}" if z else "nothing more"           # noqa: E731
-        same = x and y and x[0] == y[0] and x[1] == y[1]
-        text.append(f"  {title}: native call {at + 1} is {say(x)} in the original, {say(y)} in ours"
-                    + ("; it is given something else" if same else ""))
+        text.append(f"  {title}: native call {at + 1} is {say(x)} in the original, {say(y)} in ours")
+        if x and y and x[:2] == y[:2]:
+            more = (y[3] - x[3] + 0x80000000 & MASK) - 0x80000000
+            text[-1] += f"; the one before it comes {abs(more)} times {'more' if more > 0 else 'less'} often there" if more else \
+                "; it is given something else"
         text += [f"    {title}: {ask(which, where, at)}" for title, which, z in (("the original", 0, x), ("ours", 1, y)) if z]
-    counts = f"{len(a[GAME]) // 3} native calls, {len(a[CALLBACK]) // 3} in callbacks"
+    counts = f"{len(a[GAME]) // WORDS} native calls, {len(a[CALLBACK]) // WORDS} in callbacks"
     if worst is None:
         return True, [f"{name}: the same; {counts}"]
     return False, [f"{name}: DIFFERENT from frame {worst} on; {counts}", *text]
@@ -101,6 +121,7 @@ def main(game, command, argv):
     parser = argparse.ArgumentParser(prog=f"{game.script} {command}")
     parser.add_argument("--edition")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
+    parser.add_argument("--frame", type=int, help="show every native call of this frame, in the original and in ours")
     parser.add_argument("what", nargs="*", help="recorded runs; all if there are none")
     args = parser.parse_args(argv)
     edition = game.edition(args.edition)
@@ -129,6 +150,11 @@ def main(game, command, argv):
         if key is not None:
             return symbols.functions[key].name if key in symbols.functions else text
         return text if text in symbols.by_name or text in symbols.defined else ""
+
+    if args.frame is not None:
+        for name, arguments in cases:
+            print(f"{name}, frame {args.frame}\n{side_by_side((original, ours), arguments, mine / name, args.frame, show, called)}")
+        return 0
 
     def one(case):
         name, arguments = case

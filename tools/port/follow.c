@@ -5,6 +5,7 @@
  *
  *     PORT_FOLLOW       where to write: records of struct note
  *     PORT_FOLLOW_AT    WHERE:NUMBER: say on stderr who makes that call and with what, and end there
+ *     PORT_FOLLOW_FRAME a frame: say that of every call in it, repeated ones too, and end after it
  *
  * SPDX-License-Identifier: Apache-2.0 (with the project's AI Attribution Addendum)
  */
@@ -17,21 +18,15 @@
 #include "port.h"
 #include "spy.h"
 
-enum { CALL_COST = 200 };                               /* cycles, besides what the native function takes itself */
+#include "free.h"
+
+static uint64_t event_after(void) { return psx_next_event; }
 
 /* `where`: 0 the game itself, 1 what an interrupt or a callback runs */
-typedef struct note { uint32_t where, what, frame, hash; } note;
+typedef struct note { uint32_t where, what, frame, hash, calls; } note;    /* calls: how many there were up to it, repeated ones too */
 
 static FILE *notes;
 static unsigned in_native, in_callback;
-uint32_t psx_idle_loops;
-
-/* For a loop that waits for an interrupt, in the recompiled code or in C (port_wait) */
-void psx_idle(psx_cpu *c, uint32_t pc) {
-    psx_idle_loops = 0;
-    if (c->cycles < psx_next_event) c->cycles = psx_next_event;
-    psx_events(c, pc);
-}
 
 static FILE *open_notes(void) {
     static int tried;
@@ -56,6 +51,9 @@ static uint32_t hash_bytes(uint32_t h, const uint8_t *p, uint32_t n, uint64_t pa
 }
 
 static const psx_cpu *caller;                           /* whose call is being written down */
+static int native_now = -1;                             /* and of which native function, if it is one of ours */
+static int telling;
+static uint32_t given(const psx_cpu *c, unsigned which);
 
 static void tell(uint32_t what) {
     void *way[64];
@@ -63,24 +61,42 @@ static void tell(uint32_t what) {
     for (int i = 4; caller && i < 8; i++) fprintf(stderr, " %08x", caller->r[i]);
     for (uint32_t i = 0; caller && i < 4; i++) fprintf(stderr, " %08x", *(const uint32_t *)(const void *)(psx_ram + ((caller->r[29] + 16 + 4 * i) & 0x1FFFFCu)));
     fputs("\n", stderr);
+    telling = 1;
+    if (caller && native_now >= 0) given(caller, (unsigned)native_now);
     fflush(stderr);
     backtrace_symbols_fd(way, backtrace(way, 64), 2);
-    exit(0);
+    telling = 0;
 }
 
-/* A call that is repeated, as while something is waited for, is written down once. */
+/* A call that is repeated, as while something is waited for, is written down once. How often it was shows at the next one that is
+ * something else, by its number and by the random numbers that were drawn. */
 static void put(uint32_t where, uint32_t what, uint32_t hash) {
+    enum { RAND = 0xA02F };
+    if (what != RAND) hash = mix(hash, psx_bios_random());
     static note last[2];
     static unsigned count[2], wanted, wanted_where = 2;
-    static const char *at;
+    static uint32_t calls[2];
+    static const char *at, *frame;
+    calls[where]++;
+    if (!frame) {
+        frame = getenv("PORT_FOLLOW_FRAME");
+        if (!frame) frame = "";
+    }
+    if (*frame && psx_frames >= strtoul(frame, NULL, 10)) {
+        if (psx_frames > strtoul(frame, NULL, 10)) exit(0);
+        tell(what);
+    }
     if (!open_notes() || (last[where].what == what && last[where].hash == hash)) return;
     if (!at) {
         at = getenv("PORT_FOLLOW_AT");
         if (!at) at = "";
         if (*at) sscanf(at, "%u:%u", &wanted_where, &wanted);
     }
-    if (where == wanted_where && count[where]++ == wanted) tell(what);
-    last[where] = (note){where, what, (uint32_t)psx_frames, hash};
+    if (where == wanted_where && count[where]++ == wanted) {
+        tell(what);
+        exit(0);
+    }
+    last[where] = (note){where, what, (uint32_t)psx_frames, hash, calls[where]};
     fwrite(&last[where], sizeof last[where], 1, notes);
 }
 
@@ -120,15 +136,20 @@ static uint32_t given(const psx_cpu *c, unsigned which) {
         if (!bytes || !a) h = mix(h, a);
         else if (s->bytes[i] & PORT_CONSTANT && (a & 0x1FFFFFu) + bytes <= 0x200000u) {
             const uint8_t *what = psx_ram + (a & 0x1FFFFFu);
-            h = hash_bytes(h, what, bytes, s->pads[i] | port_ignores(spy_natives[which].address, i, what));
+            const uint64_t pads = s->pads[i] | port_ignores(spy_natives[which].address, i, what);
+            h = hash_bytes(h, what, bytes, pads);
+            if (telling) {
+                fprintf(stderr, "GIVEN %u", i);
+                for (uint32_t b = 0; b < bytes; b++) fprintf(stderr, b < 64 && pads >> b & 1 ? "%s.." : "%s%02x", b % 4 ? "" : " ", what[b]);
+                fputs("\n", stderr);
+            }
         }
     }
     return h;
 }
 
 static void let_time_pass(psx_cpu *c) {
-    psx_idle_loops = 0;
-    c->cycles += CALL_COST;
+    time_passes(c);
     if (c->cycles >= psx_next_event) psx_events(c, c->pc);
 }
 
@@ -137,6 +158,7 @@ void spy_call_native(psx_cpu *c, unsigned which) {
     if (n->switches) { n->func(c); return; }
     let_time_pass(c);
     caller = c;
+    native_now = (int)which;
     uint32_t hash = given(c, which);
     if (n->shows) {
         uint64_t h = psx_gpu_vram_hash();
@@ -148,20 +170,15 @@ void spy_call_native(psx_cpu *c, unsigned which) {
     in_native--;
 }
 
-/* Around every function of the game's own, in the original's run. If one reads a variable that it has never set, it finds what
- * others have left there, and C cannot know what that is: it has 0. So the original finds 0 there, too. */
+/* Around every function of the game's own, in the original's run. */
 void spy_enter(psx_cpu *c, psx_func original, unsigned which) {
     const spy_function *f = &spy_functions[which];
     const spy_shape *s = &spy_shapes[which];
-    for (uint32_t i = 0; i < s->forgotten; i++) {
-        const uint32_t at = c->r[29] - spy_forgotten[s->first_forgotten + i];
-        memset((at & 0x1FFFFC00u) == 0x1F800000u ? psx_scratchpad + (at & 0x3FCu) : psx_ram + (at & 0x1FFFFCu), 0, 4);
-    }
-    const uint32_t bytes = s->gives_memory ? (c->r[3 + s->gives_memory] + 3) & ~3u : 0;
+    const uint32_t asked[4] = {c->r[4], c->r[5], c->r[6], c->r[7]};
+    forget(c, s);
     if (f->hook) f->hook(c);
     if (f->wrapper) f->wrapper(c, original, f->address); else original(c);
-    const uint32_t memory = c->r[2] & 0x1FFFFFu;
-    if (bytes && c->r[2] && memory + bytes <= PSX_RAM_SIZE) memset(psx_ram + memory, 0, bytes);
+    make_fresh(c, s, asked);
 }
 
 void __real_psx_events(psx_cpu *c, uint32_t pc);
@@ -182,6 +199,7 @@ void __wrap_psx_call(psx_cpu *c, uint32_t target, uint32_t pc) {
     if (physical < PSX_KERNEL_END) {
         let_time_pass(c);
         caller = c;
+        native_now = -1;
         put(in_callback != 0, physical << 8 | (c->r[9] & 0xFF), 0);
     }
     if (outer) in_callback++;

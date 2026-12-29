@@ -1394,7 +1394,7 @@ static void show_found(void) {
 static void check_function(unsigned which, unsigned long trials) {
     const spy_shape *s = &spy_shapes[which];
     psx_func original = original_of(which);
-    unsigned count = sample_count[which], borrowed = count >= 12 ? 6 : 30, strange = 0;
+    unsigned count = sample_count[which], borrowed = !trials ? 0 : count >= 12 ? 6 : 30, strange = 0;
     unsigned long compared = 0, senseless = 0, from_runs = 0, joined = 0;
     static plan seeds[SEEDS];
     const port_shape *types = shape_at(spy_functions[which].address, spy_functions[which].module);
@@ -1430,7 +1430,7 @@ static void check_function(unsigned which, unsigned long trials) {
                 continue;
             }
         }
-        unsigned long share = trials / (count + borrowed) + 1;
+        const unsigned long share = trials ? trials / (count + borrowed) + 1 : 0;
         for (unsigned long t = 0; t <= share && differences < MOST_SHOWN; t++) {
             plan p = seeds[t ? random_below(seed_count) : 0];
             if (t) for (unsigned k = 1 + random_below(3); k--;) change_something(&p, s, types);

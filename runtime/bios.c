@@ -252,6 +252,7 @@ static unsigned chain_used[4];
 static uint32_t custom_exit;
 static uint32_t clear_pad = 1, clear_rcnt[4] = {1, 1, 1, 1};
 static uint32_t rand_state = 1;
+uint32_t psx_bios_random(void) { return rand_state; }
 static uint32_t pad_buffers[4];
 static int pad_started;
 static uint32_t outdated_pad_dest;

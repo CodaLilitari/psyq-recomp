@@ -204,23 +204,19 @@ class Watch:
             hook, wrapper = (f"REAL({table[k]})" if k in table else "0" for table in (hooks, wrappers))
             out.append(f"    {{0x{k & MASK:08X}u, {k >> 32}, \"{p.show(k)}\", {hook}, {wrapper}, 0, 0, 0}},\n")
         out.append(f"    {{0}}\n}};\nconst unsigned spy_function_count = {len(self.functions)};\nconst spy_shape spy_shapes[] = {{\n")
-        constants, forgotten, (_, addresses, loads) = [], [], self.flow.addresses
+        constants, (_, addresses, loads) = [], self.flow.addresses
         memory = {address: 1 + argument for address, argument in p.edition.gives_memory}
         for k in self.functions:
             body, results, mine = p.functions[k].body, self.flow.results(k), self.constants(k)
             stacked = max((at + 4 for at in self.flow.given_on_stack(k)), default=16)
-            unset = self.flow.forgotten(k)
             gte = sum(1 << (r - DATA) for r in results if DATA <= r < CTRL)
             control = sum(1 << (r - CTRL) for r in results if CTRL <= r < CTRL + 31)
             out.append(f"    {{0x{min(body):08X}u, 0x{max(body) + 4:08X}u, 0x{self.takes(k):x}, 0x{addresses[k]:x}, {stacked}, "
                        f"{(1 + self.flow.only_pointed_at(k)) * (V0 in results)}, "
-                       f"0x{gte:x}u, 0x{control:x}u, {len(constants)}, {len(mine)}, {len(forgotten)}, {len(unset)}, {memory.get(k, 0)}}},\n")
+                       f"0x{gte:x}u, 0x{control:x}u, {len(constants)}, {len(mine)}, {self.flow.own_stack(k)}, {memory.get(k, 0)}}},\n")
             constants += mine
-            forgotten += unset
         out.append("    {0}\n};\nconst uint32_t spy_constants[] = {\n")
         out += ["    " + " ".join(f"{c}u," for c in constants[i:i + 12]) + "\n" for i in range(0, len(constants), 12)]
-        out.append("    0u};\nconst uint16_t spy_forgotten[] = {\n")
-        out += ["    " + " ".join(f"{b}u," for b in forgotten[i:i + 20]) + "\n" for i in range(0, len(forgotten), 20)]
         loads = sorted({a for _, a in loads})
         out.append("    0u};\nconst uint32_t spy_address_loads[] = {\n")
         out += ["    " + " ".join(f"0x{a:08X}u," for a in loads[i:i + 10]) + "\n" for i in range(0, len(loads), 10)]
@@ -229,10 +225,6 @@ class Watch:
         regions = sorted({base for _, _, base in p.overlay_files})
         out.append("const uint32_t spy_overlay_regions[] = {" + "".join(f"0x{r:08X}u, " for r in regions) + "0};\n")
         return "".join(out)
-
-    def recompile(self) -> Path:
-        """the C of the watched game"""
-        return self._recompiled(self.folder, self.config(), ["--blocks"])
 
     def _recompiled(self, folder: Path, settings: dict, options: list) -> Path:
         """the C that the recompiler writes with these settings, in `folder`/generated"""
@@ -266,28 +258,31 @@ class Watch:
             write_if_changed(path, self.table())
         return path
 
-    def objects(self) -> list[Path]:
-        """the watched game, compiled"""
-        generated, runtime = self.recompile(), KIT / "runtime"
-        flags = ["-DPSX_SPY", "-O1", "-w", "-I", runtime, "-I", generated]
-        jobs = [(s, self.folder / "obj" / f"{s.stem}.o", flags) for s in sorted(generated.glob("*.c"))]
+    def objects(self, free: bool = False) -> list[Path]:
+        """the watched game, compiled; `free`: its code takes no time"""
+        folder = self.folder / "free" if free else self.folder
+        generated = self._recompiled(folder, self.config(), ["--blocks", *(["--free"] if free else [])])
+        flags = ["-DPSX_SPY", *(["-DPSX_FREE"] if free else []), "-O1", "-w", "-I", KIT / "runtime", "-I", generated]
+        jobs = [(s, folder / "obj" / f"{s.stem}.o", flags) for s in sorted(generated.glob("*.c"))]
         compile_all(jobs)
         return [o for _, o, _ in jobs]
 
     # ---- the programs ----------------------------------------------------------------------------------------------
 
-    def capturer(self) -> Path:
-        """the headless runner that captures calls"""
-        return self._runner("capture", WRAPPED)
+    def capturer(self, free: bool = False) -> Path:
+        """the headless runner that captures calls; `free`: of a run as `runs` plays it"""
+        return self._runner("capture", WRAPPED, free)
 
     def seer(self) -> Path:
         """the one that only notes which parts of the game's code a run goes through"""
         return self._runner("seen", ())
 
-    def _runner(self, name: str, wrapped: tuple) -> Path:
-        runtime, build, shared = KIT / "runtime", self.programs / name, self.programs / "runner"
-        objects = self.objects()
-        flags = ["-O2", "-I", runtime, "-I", self.folder / "generated", "-I", HERE]
+    def _runner(self, name: str, wrapped: tuple, free: bool = False) -> Path:
+        kind = "-free" if free else ""
+        runtime, build, shared = KIT / "runtime", self.programs / f"{name}{kind}", self.programs / f"runner{kind}"
+        objects = self.objects(free)
+        flags = ["-O2", *(["-DPSX_FREE"] if free else []), "-I", runtime, "-I", HERE,
+                 "-I", (self.folder / "free" if free else self.folder) / "generated"]
         jobs = [(s, shared / f"{s.parent.name}_{s.stem}.o", flags) for s in self.program.game.sources()]
         jobs += [(s, build / f"{s.stem}.o", [*flags, "-Wall"]) for s in (HERE / f"{name}.c", self.written_table())]
         compile_all(jobs)

@@ -86,6 +86,14 @@ void port_room_end(const struct port_room *room);
  * often a stack, which C does not have there. So what a game forgets to set is at least the same every time. */
 void port_fresh(void *memory, uint32_t bytes);
 
+/* What stands for something that the original forgets to set, where C has a better answer than 0. When whole runs are compared, the
+ * original finds 0 in such a place, so there it is 0 in C, too (docs/port.md). */
+#ifdef PSX_FREE
+#define UNSET(better) 0
+#else
+#define UNSET(better) (better)
+#endif
+
 /* The game has just put the overlay of that name in its place. Where nothing is recompiled there is no other way to tell which of
  * those that share a place is there. */
 void port_overlay_loaded(const char *name);
