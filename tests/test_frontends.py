@@ -1,19 +1,27 @@
 """Run the actual command-line front ends with a synthetic guest and SDL dummy drivers."""
+import base64
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+import zlib
 
 from agent_cases import AgentCases
 from asm import Asm, V0
 from cc import CC, EXE, EXTRA_FLAGS, WINDOWS
 from keyboard_cases import KeyboardCases
 from test_emit import BASE, ROOT, RUNTIME
+
+sys.path.insert(0, str(ROOT / "tools"))
+import psxmcp  # noqa: E402
 
 
 # Queue events inside our own SDL process. No desktop input or real window is involved.
@@ -56,11 +64,18 @@ void psx_game_init(psx_cpu *c) {
         fflush(stdout);
         psx_game_frame_hook = agent_probe;
     }
+    if (getenv("TEST_SCENE")) {                  /* a grey field with a red square on a lit screen */
+        psx_gpu_gp1(0x03000000);
+        psx_gpu_gp0(0x02808080); psx_gpu_gp0(0); psx_gpu_gp0(0x00f00100);
+        psx_gpu_gp0(0xe1000500); psx_gpu_gp0(0xe407ffff);
+        psx_gpu_gp0(0x600000ff); psx_gpu_gp0(0x00100020); psx_gpu_gp0(0x00400040);
+    }
     if (getenv("TEST_WINDOW")) {
         int count = 0, w = 0, h = 0;
         SDL_Window **windows = SDL_GetWindows(&count);
         if (count != 1 || !SDL_GetWindowSize(windows[0], &w, &h)) abort();
-        printf("window %s %dx%d\n", SDL_GetWindowTitle(windows[0]), w, h);
+        printf("window %s %dx%d%s\n", SDL_GetWindowTitle(windows[0]), w, h,
+               SDL_GetWindowFlags(windows[0]) & SDL_WINDOW_NOT_FOCUSABLE ? " without focus" : "");
         printf("projection %s\n", psx_gte_widescreen_enabled() ? "wide" : "4:3");
         SDL_free(windows);
     }
@@ -69,7 +84,8 @@ void psx_game_init(psx_cpu *c) {
     const char *keys = getenv("TEST_MOUSE_KEYS");
     if (!keys) return;
     for (; *keys; keys++) {
-        SDL_Event e = {0};
+        SDL_Event e;
+        SDL_zero(e);
         e.type = SDL_EVENT_KEY_DOWN;
         e.key.scancode = *keys == 'C' ? SDL_SCANCODE_F5 : SDL_SCANCODE_ESCAPE;
         e.key.repeat = *keys == 'R';
@@ -209,7 +225,8 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
     def test_window_name_and_size(self):
         """SDL's dummy screen is 1024x768, too small for more than the least size."""
         for options, shown in (((), "psyq-recomp play 960x720"),
-                               (("--scale", "2", "--title", "A port", "--aspect", "16:9"), "A port 852x480")):
+                               (("--scale", "2", "--title", "A port", "--aspect", "16:9"), "A port 852x480"),
+                               (("--no-focus",), "psyq-recomp play 960x720 without focus")):
             result, _ = self.launch(self.play, "--frames", "3", *options, env={"TEST_WINDOW": "1"})
             self.assertEqual(result.returncode, 6, result.stderr)
             self.assertIn("window " + shown + "\n", result.stdout)
@@ -220,6 +237,61 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
         for renderer, code in (("auto", 6), ("gpu", 70)):
             result, _ = self.launch(self.play, "--renderer", renderer, *options)
             self.assertEqual(result.returncode, code, result.stderr)
+
+    def test_the_report_tells_what_this_computer_brought(self):
+        """The graphics check in psxmcp.py reads these lines."""
+        result, report = self.launch(self.play, "--frames", "30")
+        self.assertEqual(result.returncode, 6, result.stderr)
+        host = re.search(r"\nsound: none \(muted\)\nreal time: ([\d.]+) s, [\d.]+ frames a second; the slowest took [\d.]+ ms "
+                         r"\(frame \d+\), (\d+) of 29 more than the console's 16\.7 ms\n", report.read_text())
+        self.assertTrue(host, report.read_text())
+        self.assertGreater(float(host[1]), 0.45)            # 29 turns of 16.7 ms
+        self.assertLess(int(host[2]), 15)                   # the wait for its turn is not a frame's own time
+        self.assertNotIn("graphics card: ", report.read_text())     # the processor drew
+
+    def test_graphics_check_with_a_player(self):
+        """What the MCP adapter asks for and reads, with a real player. Its own tests use a stand-in."""
+        if self.play is None:
+            self.skipTest("SDL3 development files unavailable")
+        app = self.work / "app"
+        app.mkdir()
+        for name, text in (("edition.txt", "ExamplePort"), ("version.txt", "1"), ("buttons.txt", "3 cross\n"),
+                           ("agent.json", '{"scene": {"target": "loop", "input": "buttons.txt", "frames": 9}}')):
+            (app / name).write_text(text, encoding="ascii")
+        (app / "data").mkdir()
+        (app / "data/disc-us.json").write_text("{}", encoding="ascii")
+        (self.work / "game").mkdir()
+        setup = SimpleNamespace(PROJECT="ExamplePort", home=lambda: self.work,
+                                agent_command=lambda *_: [self.play, "../loop.exe", "--agent"])
+        env = dict(SDL_VIDEO_DRIVER="dummy" if WINDOWS else "offscreen", SDL_AUDIO_DRIVER="dummy", TEST_SCENE="1")
+        with patch.dict(os.environ, env), patch.dict(sys.modules, setup_game=setup):
+            for scale, size in ((1, (256, 240)), (4, psxmcp.WINDOW[False])):
+                reply = psxmcp.dispatch(psxmcp.Session(app), {
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "graphics", "arguments": {"preset": "scene", "scale": scale}}})["result"]
+                text = reply["content"][0]["text"]
+                if reply["isError"] and text.startswith("SDL GPU backend failed"):
+                    self.skipTest(text)
+                self.assertFalse(reply["isError"], text)
+                got = json.loads(text)
+                self.assertEqual((got["width"], got["height"]), size)
+                self.assertIn(f"{scale}x internal scale, 4:3", got["renderer"])
+                self.assertRegex(got["sound"], r"^dummy, .+ Hz$")
+                self.assertRegex(got["real_time"], r"^[\d.]+ s, .+ of 8 more than")
+                self.assertEqual(got.get("unlike_software_renderer"), "0.0 % of the pixels" if scale == 1 else None)
+                # The PNG's only data block starts at byte 41. Each row begins with the number of its filter, none.
+                rows = zlib.decompress(base64.b64decode(reply["content"][1]["data"])[41:])
+                for x, y, low, high in ((64, 48, (240, 0, 0), (255, 0, 0)), (200, 200, (125, 125, 125), (135, 135, 135))):
+                    i = (y * size[1] // 240) * (3 * size[0] + 1) + 1 + 3 * (x * size[0] // 256)
+                    self.assertTrue(all(a <= c <= b for a, c, b in zip(low, rows[i:i + 3], high)), (scale, x, y, rows[i:i + 3]))
+
+    def test_volume_leaves_the_sound_device_open(self):
+        command, env = self.command(self.play, "--frames", "3", "--volume", "0", "--report", "sound.txt")
+        command.remove("--mute")
+        result = subprocess.run(command, cwd=self.work, env=env, timeout=12, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 6, result.stderr)
+        self.assertRegex((self.work / "sound.txt").read_text(), r"\nsound: dummy, .+, \d+ Hz\n")
+        self.assertEqual(self.launch(self.play, "--volume", "101")[0].returncode, 64)
 
     def test_no_wide_projection_without_the_renderer_that_shows_it(self):
         """The software renderer shows 4:3 only. A wide projection would squeeze everything in 3D."""

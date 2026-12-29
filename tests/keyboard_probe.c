@@ -33,7 +33,8 @@ static const unsigned bits[] = {
 };
 
 static void send_event(Uint32 type, SDL_Scancode sc) {
-    SDL_Event e = {0};
+    SDL_Event e;
+    SDL_zero(e);                     /* not {0}: that clears a union's first member, and GCC 15 leaves the rest as it was */
     e.type = type;
     if (type == SDL_EVENT_KEY_DOWN || type == SDL_EVENT_KEY_UP) {
         e.key.scancode = sc;

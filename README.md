@@ -177,7 +177,7 @@ Netplay peers must use the same widescreen projection. The handshake checks it b
 
 [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz/blob/main/docs/windows-launcher.md) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/windows-launcher.md) use the [shared packagers](docs/packaging.md) for [Windows](tools/psxpackage.py) and [Linux](tools/psxpackage_linux.py). Each project selects its own native source files, reference inputs, setup logic and artwork. Create the packages without mounting a game disc. The owner's first run verifies the selected media and builds the game locally. [Update checks](tools/psxupdate.py) are optional and installation is a separate decision.
 
-For those two games, the [MCP adapter](tools/psxmcp.py) uses `--agent` after setup. The [protocol and tests](docs/agent.md) describe how to start a separate player, advance either controller and inspect a rendered frame from a local stdio client.
+For those two games, the [MCP adapter](tools/psxmcp.py) uses `--agent` after setup. The [protocol and tests](docs/agent.md) describe how to start a separate player, advance either controller and inspect a rendered frame from a local stdio client. It can also [try the computer's graphics card](docs/agent.md#check-a-graphics-card) with a recorded run.
 
 OpenMKSF uses them too since v0.2.0, with [one launcher of its own](docs/packaging.md#one-launcher-of-the-ports-own) for both systems and a [single-player MCP adapter](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/agent.md). That one uses the [`--agent-stdio` interface](docs/agent.md#single-player-json-protocol). Update checks are opt-in, and each download needs the player's approval.
 

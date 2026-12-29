@@ -24,4 +24,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
+      - name: SDL, for the player's tests
+        if: runner.os == 'Windows'
+        run: |
+          python -B tools/get_build_tools.py windows "$env:RUNNER_TEMP"
+          Expand-Archive "$env:RUNNER_TEMP/SDL3-devel-*-VC.zip" "$env:RUNNER_TEMP/sdl"
+          "SDL3_DIR=$((Get-Item "$env:RUNNER_TEMP/sdl/SDL3-*").FullName)" >> $env:GITHUB_ENV
       - run: python -B -m unittest discover tests
