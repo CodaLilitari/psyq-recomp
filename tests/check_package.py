@@ -6,7 +6,8 @@
 It runs with the package's own Python. A small PlayStation program written here takes the way a game takes in the
 one-time setup: the package's recompiler translates it, its compiler builds it together with the engine of each of the
 port's programs, and the player runs it. Then the launcher draws its pages, answers without an installed game, and
-the updater reaches GitHub. The packages' release workflows run this on Windows and on several Linux distributions.
+the updater reaches GitHub. On Windows the launcher's window is opened too. The packages' release workflows run this
+on Windows and on several Linux distributions.
 
 The graphics card's renderer is tried as well where there is a screen and a driver, if only in software. Without one
 the player falls back to its own renderer, so that part is reported and not required, unless --gpu asks for it.
@@ -20,6 +21,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 
 GREEN, SHOWN = 0x0000C000, (0, 0xC6, 0)                      # 5 bits for each colour in video memory
@@ -129,6 +131,69 @@ def check_launcher(launcher: Path, pictures: Path, work: Path, pages, editions=(
     print(f"{launcher.name}: {len(pages) + len(editions)} pages drawn, asks for local media", flush=True)
 
 
+def check_window(launcher: Path, work: Path):
+    """Windows only. The window belongs in the middle of the screen at every display scale, where all of it can be
+    reached, and its buttons take a click while another window is on top, as programs that control the screen send it."""
+    import ctypes
+    from ctypes import wintypes as win
+    user = ctypes.WinDLL("user32")
+    user.SetProcessDPIAware()
+    each = ctypes.WINFUNCTYPE(win.BOOL, win.HWND, win.LPARAM)
+
+    class Monitor(ctypes.Structure):
+        _fields_ = [("size", win.DWORD), ("all", win.RECT), ("free", win.RECT), ("flags", win.DWORD)]
+
+    def search(enumerate_windows, fits):
+        found = []
+        enumerate_windows(each(lambda window, _: bool(fits(window) and found.append(window)) or True), 0)
+        return found
+
+    def ours(window):
+        owner = win.DWORD()
+        user.GetWindowThreadProcessId(win.HWND(window), ctypes.byref(owner))
+        return owner.value == process.pid and user.IsWindowVisible(win.HWND(window))
+
+    def titled(window):
+        text = ctypes.create_unicode_buffer(16)
+        user.GetWindowTextW(win.HWND(window), text, 16)
+        return text.value == "\u2212"                         # the button that minimizes the window
+
+    def wait(what, answer):
+        for _ in range(150):
+            if value := answer():
+                return value
+            time.sleep(.1)
+        raise SystemExit(f"{launcher.name}: {what}")
+
+    process = subprocess.Popen([launcher], cwd=work, env=dict(os.environ, LOCALAPPDATA=str(work / "empty")))
+    try:
+        window = win.HWND(wait("no window", lambda: search(user.EnumWindows, ours))[0])
+        time.sleep(1)
+        box, monitor = win.RECT(), Monitor(ctypes.sizeof(Monitor))
+        user.GetWindowRect(window, ctypes.byref(box))
+        user.MonitorFromWindow.restype = win.HMONITOR
+        user.GetMonitorInfoW(win.HMONITOR(user.MonitorFromWindow(window, 2)), ctypes.byref(monitor))
+        free = monitor.free
+        off = [(a + b - c - d) / 2 for a, b, c, d in ((box.left, box.right, free.left, free.right),
+                                                      (box.top, box.bottom, free.top, free.bottom))]
+        if max(map(abs, off)) > 2:
+            raise SystemExit(f"{launcher.name} opens {off[0]:g} pixels to the right of the middle and {off[1]:g} below it.")
+        buttons = search(lambda *call: user.EnumChildWindows(window, *call), titled)
+        if buttons:                                          # launchers drawn with SDL have no windows for their buttons
+            cover = user.CreateWindowExW(0x08000088, "BUTTON", "", 0x90000000, box.left, box.top, box.right - box.left,
+                                         box.bottom - box.top, None, None, None, None)
+            for message, held in ((0x201, 1), (0x202, 0)):   # the left button, pressed and released
+                user.PostMessageW(win.HWND(buttons[0]), message, held, 10 << 16 | 10)
+            wait("a button did not take a click", lambda: user.IsIconic(window))
+            user.DestroyWindow(win.HWND(cover))
+        user.PostMessageW(window, 0x10, 0, 0)
+        process.wait(15)
+    finally:
+        process.kill()
+        process.wait()
+    print(f"{launcher.name}: opens in the middle of the screen" + ", takes clicks" * bool(buttons), flush=True)
+
+
 def check_updater(app: Path):
     import psxupdate
     if psxupdate.installed() != (app / "release.txt").read_text(encoding="ascii").strip():
@@ -160,6 +225,8 @@ def main():
         check_players(app, setup_game, psxhost, work, args.gpu)
         check_launcher(folder / psxhost.program(setup_game.PROJECT), (args.pictures or work / "pictures").resolve(), work,
                        getattr(setup_game, "PAGES", PAGES), getattr(setup_game, "EDITION_PAGES", ()))
+        if os.name == "nt":
+            check_window(folder / psxhost.program(setup_game.PROJECT), work)
         check_updater(app)
     print("The package works here.")
 
