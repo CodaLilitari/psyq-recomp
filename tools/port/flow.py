@@ -310,6 +310,18 @@ class Flow:
         found = self.by_pointer if self.only_pointed_at(key) else self.read.get(key, frozenset())
         return found & (self._written[key] | ({V0} if key in self._own else {V0, V1}))
 
+    @functools.cached_property
+    def readers(self) -> dict[int, list[int]]:
+        """{function: those who call it and go on with what it leaves in v0}"""
+        def work_out():
+            found: dict[int, list[int]] = {}
+            for k in self.program.entries:
+                for to, what in self.wanted(k, self.read[k])[1]:
+                    if to is not None and V0 in what and k not in found.setdefault(to, []):
+                        found[to].append(k)
+            return found
+        return self.program.keep("readers", ("flow.py",), work_out)
+
     def only_pointed_at(self, key: int) -> bool:
         return key in self.program.pointed_at and not self.program.callers.get(key)
 

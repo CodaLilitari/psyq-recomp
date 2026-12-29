@@ -512,6 +512,7 @@ static void prepare(const stretch *s, unsigned number, int both) {
     for (uint32_t i = 0; s && i < s->count; i++) {
         uint32_t w = s->reads[2 * i] & 0xFFFFFFu, v = s->reads[2 * i + 1];
         if (number && is_stack(w) && ((who == OURS && !littered) || !was_handed(w))) continue;
+        if (number && port_may_differ(address_of(w))) continue;         /* the original's own, which C keeps somewhere else */
         if (number && who == THEIRS && !now->count) by_native[s->first + i] = *live(w) != v;
         if (by_native[s->first + i]) put(w, v, both);
     }
@@ -887,7 +888,7 @@ static unsigned takes_of(unsigned which) {
 /* Is its result anybody's business? What calls through pointers read is not known one by one, so there the prototype counts. */
 static int gives_result(unsigned which) {
     const port_shape *s = shape_at(spy_functions[which].address, spy_functions[which].module);
-    return s && s->gives ? 1 : s ? spy_shapes[which].gives == 1 : spy_shapes[which].gives != 0;
+    return s ? s->gives : spy_shapes[which].gives != 0;
 }
 
 static int run_theirs(psx_func original, unsigned which) {
