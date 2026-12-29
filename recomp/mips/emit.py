@@ -76,6 +76,7 @@ class Options:
     prefix: str = ""                                          # C name prefix, for an overlay's functions
     wrappers: dict[int, str] = field(default_factory=dict)    # native C receives a callable reference body
     blocks: bool = False                                      # say which basic block runs (PSX_BLOCK in psx.h)
+    free: bool = False                                        # code costs no virtual time
 
 
 class FunctionEmitter:
@@ -348,7 +349,10 @@ class FunctionEmitter:
         entry = func.entry
         header = f"void {self.fname(entry)}(psx_cpu *c) {{\n"
         if entry in self.options.overrides:
-            return header + f"    {self.options.overrides[entry]}(c);\n}}\n\n"
+            native, hook, wrapper = (table.get(entry) for table in (self.options.overrides, self.options.hooks, self.options.wrappers))
+            body = (f"    {hook}(c);\n" if hook else "") + \
+                (f"    {wrapper}(c, {native}, {imm32(entry)});\n" if wrapper else f"    {native}(c);\n")
+            return header + body + "}\n\n"
         if entry in self.options.wrappers:
             # Keep one public dispatch point for direct, indirect and tail calls. The callback
             # points to the translated body only, so a comparison will not re-enter the wrapper.
@@ -411,7 +415,8 @@ class FunctionEmitter:
                 count += units[m][3]
                 m += 1
             seen = f" PSX_BLOCK({imm32(units[n][0])});" if self.options.blocks else ""
-            units[n][1].insert(0, f"c->cycles += {count};{seen}")
+            if seen or not self.options.free:
+                units[n][1].insert(0, (seen.strip() if self.options.free else f"c->cycles += {count};{seen}"))
         out = io.StringIO()
         out.write(header)
         if not units:

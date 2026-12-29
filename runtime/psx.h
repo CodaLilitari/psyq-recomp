@@ -332,8 +332,13 @@ void psx_libspu_get_all_keys_status(psx_cpu *c, uint32_t pc);
 void psx_libspu_set_voice_attr(psx_cpu *c, uint32_t pc);
 void psx_libspu_set_common_attr(psx_cpu *c, uint32_t pc);
 
-/* At every backward branch: run what is due (device events, interrupts, the wait detectors). */
+/* At every backward branch: run what is due (device events, interrupts, the wait detectors). In a build whose code costs no
+ * time (psxrecomp.py --free) a loop still has to come to an end if it waits for one of them. */
+#ifdef PSX_FREE
+#define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY(++(c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
+#else
 #define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY((c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
+#endif
 
 #ifdef __cplusplus
 }

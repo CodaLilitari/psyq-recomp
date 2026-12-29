@@ -39,7 +39,7 @@ typedef uint32_t ref;                       /* an address in the game's memory, 
 #define SIZE(bytes) uint8_t all_bytes[bytes];
 #define FIELD(offset, ...) struct { uint8_t before_##offset[offset]; __VA_ARGS__; };
 
-extern psx_cpu *port_cpu;                   /* the registers, for what is not in C yet */
+extern psx_cpu *port_cpu;                   /* the registers, for what is not in C yet: a game sets it in psx_game_init */
 
 /* The game's memory at an address that is known to be in it */
 static inline void *port_ram(uint32_t address) { return psx_ram + (address & 0x1FFFFFu); }

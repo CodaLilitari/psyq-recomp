@@ -154,6 +154,43 @@ def analyse_together(image: analysis.Image, roots: set[int], switches: dict[int,
         roots |= more
 
 
+class Ported:
+    """The functions of the game that a port has in C (tools/port/glue.py reads which)."""
+
+    def __init__(self, folder: Path, overlays: list[str]):
+        from types import SimpleNamespace
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+        from port import glue
+        edition = SimpleNamespace(name="")
+        self.glue = glue
+        self.symbols = glue.Symbols(SimpleNamespace(root=folder.parent, port=folder.name, editions=[edition]), edition, overlays)
+        self.modules = ["", *map(emit.overlay_id, overlays)]
+
+    def take(self, module: int, overrides: dict[int, str]) -> None:
+        """Send calls of what is in C to it. A hook or a wrapper of the config stays around it for them, but the port's own C
+        does not come by there."""
+        for key in sorted(self.symbols.ported):
+            if key >> 32 != module:
+                continue
+            address, name = key & 0xFFFFFFFF, self.symbols.functions[key].name
+            if address in overrides:
+                raise SystemExit(f"{name} ({address:#010x}) is in the port, and the config has {overrides[address]} for it")
+            overrides[address] = f"port_{name}"
+
+    def files(self, programs: dict[int, analysis.Program]) -> dict[str, str]:
+        """what the port is built with"""
+        def symbol(key: int) -> str | None:
+            module, address = key >> 32, key & 0xFFFFFFFF
+            if module not in programs or address not in programs[module].functions:
+                return None
+            return emit.fname(address, self.modules[module] + "_" if module else "")
+        return {"port_names.h": self.glue.names_header(self.symbols), "port_glue.c": self.glue.glue(self.symbols, symbol)}
+
+
+def ported(args) -> Ported:
+    return Ported(Path(args.port).resolve(), [spec.partition("=")[0] for spec in args.overlay])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("binary", help="PS-X EXE, raw overlay or System 12 program ROM")
@@ -165,6 +202,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-comments", action="store_true", help="leave out the disassembly comments")
     parser.add_argument("--blocks", action="store_true", help="let the C say which basic block runs, for builds that watch the "
                                                               "program (PSX_SPY in runtime/psx.h)")
+    parser.add_argument("--port", metavar="FOLDER", help="the game's own functions that are in C already, and the headers that say "
+                                                         "where each belongs (docs/port.md): calls go to them, and port_glue.c and "
+                                                         "port_names.h are written for them")
+    parser.add_argument("--free", action="store_true", help="the C takes no virtual time, to compare with a port (docs/port.md); "
+                                                            "compile it with PSX_FREE")
     parser.add_argument("--overlay", action="append", default=[], metavar="NAME=FILE@BASE",
                         help="also recompile an overlay: its name, the file as the game loads it, its load address")
     args = parser.parse_args(argv)
@@ -186,8 +228,11 @@ def main(argv: list[str] | None = None) -> int:
     overrides = natives(config, "overrides")
     hooks = natives(config, "hooks", overrides)
     wrappers = natives(config, "wrappers", {**overrides, **hooks})
-    options = emit.Options(overrides=overrides, hooks=hooks, wrappers=wrappers, comments=not args.no_comments,
-                           blocks=args.blocks)
+    port = ported(args) if args.port else None
+    if port:
+        port.take(0, overrides)
+    how = dict(comments=not args.no_comments, blocks=args.blocks, free=args.free)
+    options = emit.Options(overrides=overrides, hooks=hooks, wrappers=wrappers, **how)
     switches = {parse_address(k): [parse_address(t) for t in v]
                 for k, v in config.get("switches", {}).items()}
     overlays: list[Overlay] = []
@@ -208,10 +253,11 @@ def main(argv: list[str] | None = None) -> int:
         ov_overrides = natives(config.get("overlay_overrides", {}), name)
         ov_hooks = natives(config.get("overlay_hooks", {}), name, ov_overrides)
         ov_wrappers = natives(config.get("overlay_wrappers", {}), name, {**ov_overrides, **ov_hooks})
+        if port:
+            port.take(port.modules.index(emit.overlay_id(name)), ov_overrides)
         overlays.append(Overlay(
             name, blob, analysis.Image(base, blob, tables=image), {parse_address(r) for r in ov_roots_cfg.get(name, [])},
-            emit.Options(overrides=ov_overrides, hooks=ov_hooks, wrappers=ov_wrappers, comments=not args.no_comments,
-                         blocks=args.blocks),
+            emit.Options(overrides=ov_overrides, hooks=ov_hooks, wrappers=ov_wrappers, **how),
             {parse_address(k): [parse_address(t) for t in v]
              for k, v in config.get("overlay_switches", {}).get(name, {}).items()},
             name in ov_roots_cfg))
@@ -238,12 +284,15 @@ def main(argv: list[str] | None = None) -> int:
                             f"{len(ov_program.entries)} functions")
         overlay_text += ["  " + line for line in ov_report.splitlines()[1:]]
     files["recomp_overlays.c"] = emit.emit_overlay_list(overlay_names)
+    if port:
+        found = {0: program, **{port.modules.index(emit.overlay_id(o.name)): p for o, p in zip(overlays, overlay_programs)}}
+        files.update(port.files(found))
     if overlay_text:
         text += "overlays:\n" + "\n".join("  " + line for line in overlay_text) + "\n"
 
     out = Path(args.out)
     # A neighbouring ovl_*.bin may be an input to this or another build.
-    generated = re.compile(r"(?:recomp|ovl_\w+)_(?:[0-9]{3,}\.c|table\.c|funcs\.h|notes\.txt)")
+    generated = re.compile(r"(?:recomp|ovl_\w+)_(?:[0-9]{3,}\.c|table\.c|funcs\.h|notes\.txt)|port_(?:names\.h|glue\.c)")
     old_files = [p for p in out.glob("*") if generated.fullmatch(p.name) and p.is_file()]
     if args.target == "system12":
         image_path = out / system12.LOAD_FILE

@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from .program import MASK, Program
@@ -142,10 +143,11 @@ def definitions(text: str) -> dict[str, int]:
 
 
 class Symbols:
-    """The names in the port's headers, for one edition."""
+    """The names in the port's headers, for one edition. `overlays` are the names of the overlays in their order, if they are
+    known: asking the edition for them may need the player's disc."""
 
-    def __init__(self, game, edition):
-        self.game, self.edition = game, edition
+    def __init__(self, game, edition, overlays: list[str] | None = None):
+        self.game, self.edition, self.overlays = game, edition, overlays
         self.functions: dict[int, Function] = {}
         self.by_name: dict[str, int] = {}
         self.data: dict[int, Datum] = {}
@@ -282,7 +284,8 @@ class Symbols:
         from recomp.mips import emit
         module, _, address = text.rpartition(":")
         if not self.modules:
-            self.modules = ["", *(emit.overlay_id(name) for name, _, _ in self.game.editions[0].overlays())]
+            names = self.overlays if self.overlays is not None else [name for name, _, _ in self.game.editions[0].overlays()]
+            self.modules = ["", *map(emit.overlay_id, names)]
         if module not in self.modules:
             raise HeaderError(f"{text}: no overlay {module}")
         return self.modules.index(module) << 32 | int(address, 16)
@@ -369,8 +372,9 @@ def entry(f: Function) -> str:
     return f"void port_{f.name}(psx_cpu *c) {{ (void)c; {body} }}\n"
 
 
-def glue(symbols: Symbols, program: Program) -> str:
-    """port_glue.c: the entries of what is in C, the bridges to what is not, and a table of both"""
+def glue(symbols: Symbols, symbol: Callable[[int], str | None]) -> str:
+    """port_glue.c: the entries of what is in C, the bridges to what is not, and a table of both. `symbol` gives the name of a
+    recompiled function, or None if there is none."""
     headers = sorted(p.name for p in symbols.folder.glob("*.h"))
     out = [HEAD + "#include \"port.h\"\n" + "".join(f'#include "{h}"\n' for h in headers) + "\n"]
     for name, fields in symbols.structs.items():
@@ -380,20 +384,21 @@ def glue(symbols: Symbols, program: Program) -> str:
             out.append(f'_Static_assert(sizeof(struct {name}) == {symbols.sizes[name]}, "the size of struct {name}");\n')
     rows = []
     for key, f in sorted(symbols.functions.items()):
-        if key not in program.functions:
-            raise HeaderError(f"{f.header}: nothing begins at {program.show(key)}, where {f.name} should be")
+        name = symbol(key)
+        if not name:
+            raise HeaderError(f"{f.header}: nothing begins at {key & MASK:08x}, where {f.name} should be")
         if key in symbols.ported:
             out.append(entry(f))
             rows.append(f'    {{0x{key & MASK:08X}u, {key >> 32}u, "{f.name}", port_{f.name}}},\n')
         else:
-            out.append(bridge(f, program.symbol(key)))
+            out.append(bridge(f, name))
     out.append("const port_entry port_entries[] = {\n" + "".join(rows) + "    {0, 0, 0, 0}\n};\n"
                f"const unsigned port_entry_count = {len(rows)};\n")
     return "".join(out)
 
 
-def shapes(symbols: Symbols) -> str:
-    """port_shapes.c: what the checker has to know of the prototypes"""
+def shapes(symbols: Symbols, only: set[int] | None = None) -> str:
+    """port_shapes.c: what the checker has to know of the prototypes, or of some of them"""
     numbers: dict[str, int] = {}
 
     def number(kind: str) -> int:
@@ -401,9 +406,10 @@ def shapes(symbols: Symbols) -> str:
         inner = lent[1] if lent else kind[:-1] if kind.endswith("*") else ""
         inner = re.sub(r"\bconst\b", "", inner).strip()
         return numbers.setdefault(inner, len(numbers) + 1) if inner else 0
-    headers = sorted(p.name for p in symbols.folder.glob("*.h"))
+    chosen = [(key, f) for key, f in sorted(symbols.functions.items()) if only is None or key in only]
+    headers = sorted({f.header for _, f in chosen} if only is not None else {p.name for p in symbols.folder.glob("*.h")})
     rows = []
-    for key, f in sorted(symbols.functions.items()):
+    for key, f in chosen:
         types, sizes = [], []
         for p in f.parameters:
             pointee = p.pointee if p.pointer else ""
@@ -434,7 +440,7 @@ def write_if_changed(path: Path, text: str) -> bool:
 
 def write(program: Program, symbols: Symbols, folder: Path) -> None:
     write_if_changed(folder / "port_names.h", names_header(symbols))
-    write_if_changed(folder / "port_glue.c", glue(symbols, program))
+    write_if_changed(folder / "port_glue.c", glue(symbols, lambda key: program.symbol(key) if key in program.functions else None))
     write_if_changed(folder / "port_shapes.c", shapes(symbols))
 
 

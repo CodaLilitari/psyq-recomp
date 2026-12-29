@@ -119,8 +119,11 @@ __attribute__((weak)) int port_may_differ(uint32_t address) { (void)address; ret
 static int is_stack(uint32_t w) { return (w >= stack_low && w < stack_top) || port_is_stack(address_of(w)); }
 static int counts(uint32_t w) { return !is_stack(w) && 4 * w >= PSX_KERNEL_END && !port_may_differ(address_of(w)); }
 static void see_stack(const psx_cpu *c) {
+    enum { DEEP = 12 * 1024 / 4 };
     uint32_t sp = word_at(c->r[29]);
-    if (sp < stack_low && sp + 0x1000 > stack_top && (sp < SPY_RAM_WORDS) == (stack_low < SPY_RAM_WORDS)) stack_low = sp;
+    if (sp >= stack_low || (sp < SPY_RAM_WORDS) != (stack_low < SPY_RAM_WORDS)) return;
+    if (sp + DEEP > stack_top) stack_low = sp;
+    else if (who == THEIRS && !plain_trial && sp + 2 * DEEP > stack_top) leave(NONSENSE, "a stack without an end", c->r[29]);
 }
 
 /* ---- what a call gets from outside, as far as it is seen ------------------------------------------------------------------ */
@@ -842,6 +845,7 @@ static sample borrow(unsigned which) {
     uint32_t *r = made_up + SPY_HEAD, *p = r + SPY_REGISTERS, *count = p++;
     unsigned takes = spy_shapes[which].takes | (s ? (1u << s->count) - 1u : 0);
     *count = 0;
+    r[29] -= 64;                                    /* room for arguments, even if it was at the very end of the memory */
     for (unsigned i = 0; i < 12; i++) {
         if (!(takes >> i & 1)) continue;
         unsigned type = s && i < s->count ? s->types[i] : 0;
