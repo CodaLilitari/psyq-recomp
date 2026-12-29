@@ -11,6 +11,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,10 @@ WRAPPED = ("psx_call", "psx_syscall", "psx_events", "psx_read_slow", "psx_write_
 MOST_CONSTANTS = 96
 
 
+def digest(files: list[Path]) -> str:
+    return hashlib.sha256(b"".join(hashlib.sha256(f.read_bytes()).digest() for f in sorted(files))).hexdigest()[:10]
+
+
 def compiler() -> str:
     cc = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
     if not cc:
@@ -39,26 +44,38 @@ def compiler() -> str:
 def run(command: list) -> None:
     result = subprocess.run([str(c) for c in command], capture_output=True, text=True)
     if result.returncode:
-        raise SystemExit(f"{' '.join(str(c) for c in command[:6])} ...\n{result.stdout[-3000:]}{result.stderr[-6000:]}")
+        raise SystemExit(f"{' '.join(str(c) for c in command[:6])} ...\n{result.stdout[:2000]}{result.stderr[:4000]}")
     if result.stderr.strip():
         print(result.stderr, file=sys.stderr)
 
 
-def compile_all(jobs: list[tuple[Path, Path, list]], headers: list[Path]) -> None:
+def out_of_date(target: Path) -> bool:
+    """is an object older than anything it was made from?"""
+    note = target.with_suffix(".d")
+    if not target.is_file() or not note.is_file():
+        return True
+    made, parts = target.stat().st_mtime, note.read_text(encoding="utf-8").replace("\\\n", " ").partition(":")[2]
+    for name in re.split(r"(?<!\\)\s+", parts.strip()):
+        source = Path(name.replace("\\ ", " "))
+        if not source.is_file() or source.stat().st_mtime > made:
+            return True
+    return False
+
+
+def compile_all(jobs: list[tuple[Path, Path, list]]) -> None:
     """[(source, object, flags)], those that are out of date"""
     cc = compiler()
-    newest = max((h.stat().st_mtime for h in headers), default=0)
-    late = [(s, o, f) for s, o, f in jobs if not o.is_file() or o.stat().st_mtime < max(s.stat().st_mtime, newest)]
-    for _, o, _ in late:
-        o.parent.mkdir(parents=True, exist_ok=True)
 
     def one(job):
         source, target, flags = job
-        part = target.with_name(f"{target.name}.{os.getpid()}")         # another process may be at the same
-        run([cc, *FLAGS, *flags, "-c", source, "-o", part])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        mine = f"{target.name}.{os.getpid()}"                           # another process may be at the same
+        part, note = target.with_name(mine), target.with_name(mine + ".d")
+        run([cc, *FLAGS, *flags, "-MMD", "-MF", note, "-c", source, "-o", part])
+        os.replace(note, target.with_suffix(".d"))
         os.replace(part, target)
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
-        list(pool.map(one, late))
+        list(pool.map(one, [job for job in jobs if out_of_date(job[1])]))
 
 
 class Watch:
@@ -72,7 +89,10 @@ class Watch:
         kept = set(self.natives)
         self.functions = [k for k in program.own if k not in kept]
         self.number = {k: i for i, k in enumerate(self.functions)}
-        self.folder = program.game.work / edition.name / "watched"
+        # By content: checkouts of the toolkit that differ can work in the same folder without rebuilding all the time.
+        runtime = KIT / "runtime"
+        self.folder = program.game.work / edition.name / f"watched-{digest([runtime / 'psx.h', *(KIT / 'recomp').rglob('*.py')])}"
+        self.programs = self.folder / f"programs-{digest([*HERE.glob('*.[ch]'), *runtime.glob('*.[ch]'), *program.game.sources()])}"
 
     # ---- the recompiled code ------------------------------------------------------------------------------------
 
@@ -179,27 +199,36 @@ class Watch:
                 command += ["--overlay", f"{name}={path}@{base:#x}"]
             run(command)
             note.write_text(stamp)
-        write_if_changed(self.folder / "spy_table.c", self.table())
         return generated
+
+    def written_table(self) -> Path:
+        """spy_table.c, which only changes with the game, its settings and the tools"""
+        p, edition = self.program, self.program.edition
+        parts = [digest([*HERE.glob("*.py"), *(KIT / "recomp").rglob("*.py")]), json.dumps(p.config, sort_keys=True),
+                 edition.exe_sha256, repr(edition.code), repr(edition.switches)]
+        path = self.programs / f"spy_table-{hashlib.sha256(''.join(parts).encode()).hexdigest()[:10]}.c"
+        if not path.is_file():
+            write_if_changed(path, self.table())
+        return path
 
     def objects(self) -> list[Path]:
         """the watched game, compiled"""
         generated, runtime = self.recompile(), KIT / "runtime"
         flags = ["-DPSX_SPY", "-O1", "-w", "-I", runtime, "-I", generated]
         jobs = [(s, self.folder / "obj" / f"{s.stem}.o", flags) for s in sorted(generated.glob("*.c"))]
-        compile_all(jobs, [runtime / "psx.h", *generated.glob("*.h")])
+        compile_all(jobs)
         return [o for _, o, _ in jobs]
 
     # ---- the two programs -----------------------------------------------------------------------------------------
 
     def capturer(self) -> Path:
         """the headless runner that captures calls"""
-        runtime, build = KIT / "runtime", self.folder / "capture"
+        runtime, build = KIT / "runtime", self.programs / "capture"
         objects = self.objects()
         flags = ["-O2", "-I", runtime, "-I", self.folder / "generated", "-I", HERE]
         jobs = [(s, build / f"{s.parent.name}_{s.stem}.o", flags) for s in self.program.game.sources()]
-        jobs += [(s, build / f"{s.stem}.o", [*flags, "-Wall"]) for s in (HERE / "capture.c", self.folder / "spy_table.c")]
-        compile_all(jobs, [*runtime.glob("*.h"), HERE / "spy.h"])
+        jobs += [(s, build / f"{s.stem}.o", [*flags, "-Wall"]) for s in (HERE / "capture.c", self.written_table())]
+        compile_all(jobs)
         program = build / "capture"
         link(program, [*objects, *(o for _, o, _ in jobs)],
              ["-rdynamic", *(f"-Wl,--wrap={name}" for name in WRAPPED)])
@@ -207,15 +236,16 @@ class Watch:
 
     def checker(self, folder: Path | None = None, port: Path | None = None) -> Path:
         """The program that replays calls, with the C of `port` and the glue in `folder`, or without any."""
-        runtime, build = KIT / "runtime", self.folder / "check"
+        runtime, build = KIT / "runtime", self.programs / "check"
         objects = self.objects()
+        table = self.written_table()
         flags = ["-O2", "-DSPY_REPLAY", "-I", runtime, "-I", HERE]
         jobs = [(HERE / "check.c", build / "check.o", [*flags, "-Wall"]), (runtime / "gte.c", build / "gte.o", flags),
-                (runtime / "port.c", build / "port.o", [*flags, "-Wall"]), (self.folder / "spy_table.c", build / "spy_table.o", flags)]
-        compile_all(jobs, [runtime / "psx.h", runtime / "runtime.h", runtime / "devices.h", runtime / "port.h", HERE / "spy.h"])
+                (runtime / "port.c", build / "port.o", [*flags, "-Wall"]), (table, build / f"{table.stem}.o", flags)]
+        compile_all(jobs)
         objects += [o for _, o, _ in jobs]
         if port is None:
-            none = self.folder / "none.c"
+            none = build / "none.c"
             write_if_changed(none, '#include "port.h"\n#include "spy.h"\nconst port_entry port_entries[] = {{0, 0, 0, 0}};\n'
                                    "const port_shape port_shapes[] = {{0}};\n"
                                    "const unsigned port_entry_count = 0, port_shape_count = 0, port_type_count = 1;\n")
@@ -225,8 +255,7 @@ class Watch:
             jobs = [(s, folder / "obj" / f"{s.stem}.o", flags)
                     for s in (*sorted(port.glob("*.c")), folder / "port_glue.c", folder / "port_shapes.c")]
             program = folder / "check"
-        compile_all(jobs, [runtime / "psx.h", runtime / "port.h", *(port.glob("*.h") if port else ()),
-                           *(folder.glob("*.h") if folder else ()), HERE / "spy.h"])
+        compile_all(jobs)
         link(program, [*objects, *(o for _, o, _ in jobs)], [])
         return program
 

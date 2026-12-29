@@ -41,7 +41,7 @@ LIMIT = re.compile(r"\b(\w+): (-?\w+) to (-?\w+)")
 DATA_LINE = re.compile(r"^DATA\(((?:\w+:)?[0-9a-fA-F]{8}), (.+)\)[ \t]*(?://.*|/\*.*\*/)?$", re.M)
 GONE_LINE = re.compile(r"^GONE\(((?:\w+:)?[0-9a-fA-F]{8}), \"(.+)\"\)", re.M)
 HOST_LINE = re.compile(r"^HOST\(((?:\w+:)?[0-9a-fA-F]{8}), (\w+)\)", re.M)
-STRUCTURE = re.compile(r"^struct (\w+) \{(.*?)^\};", re.M | re.S)
+STRUCTURE = re.compile(r"^struct (\w+) \{(?:([^\n]*)\};|(.*?)^\};)", re.M | re.S)
 FIELD_LINE = re.compile(r"^\s*FIELD\((0x[0-9a-fA-F]+), (.+)\)[ \t]*(?://.*|/\*.*)?$", re.M)
 SIZE_LINE = re.compile(r"^\s*SIZE\((\w+)\)", re.M)
 DECLARATION = re.compile(r"^(.*?)(\w+)((?:\[[^\]]*\])*)$")
@@ -155,6 +155,7 @@ class Symbols:
         self.host: dict[int, str] = {}
         self.structs: dict[str, dict[int, tuple[str, str, str]]] = {}       # {name: {offset: (type, name, dimensions)}}
         self.sizes: dict[str, str] = {}
+        self.plain: dict[str, str] = {}                                     # structures written the usual way
         self.folder = game.root / game.port
         self.modules: list[str] = []
         twins = self._twins()
@@ -193,12 +194,16 @@ class Symbols:
             for m in STRUCTURE.finditer(text):
                 if m[1] in self.structs:
                     raise HeaderError(f"{where(m)}: struct {m[1]} is there twice")
+                body = m[2] or m[3] or ""
                 fields = self.structs[m[1]] = {}
-                for f in FIELD_LINE.finditer(m[2]):
+                size = SIZE_LINE.search(body)
+                if "FIELD(" not in body and not size:
+                    self.plain[m[1]] = body
+                    continue
+                for f in FIELD_LINE.finditer(body):
                     d = DECLARATION.match(re.sub(r"^.*\}\s*(\w+)", r"struct \1", f[2].strip()))
                     if d:
                         fields.setdefault(int(f[1], 16), (re.sub(r"\s*\*$", " *", d[1].strip()), d[2], d[3]))
-                size = SIZE_LINE.search(m[2])
                 if size:
                     self.sizes[m[1]] = size[1]
             for m in DATA_LINE.finditer(text):
@@ -215,6 +220,7 @@ class Symbols:
                 if datum.name in self.data_by_name:
                     raise HeaderError(f"{where(m)}: {datum.name} is declared twice")
                 self.data[key] = self.data_by_name[datum.name] = datum
+        self._lay_out()
         for path in self.sources():
             for name, line in definitions(path.read_text(encoding="utf-8")).items():
                 if name in self.defined and name in self.by_name:
@@ -225,6 +231,49 @@ class Symbols:
         for key in self.gone:
             if key in self.functions:
                 raise HeaderError(f"{self.functions[key].header}: {self.functions[key].name} is gone and has a prototype")
+
+    def _lay_out(self) -> None:
+        """where the parts of the structures are that are written the usual way, as the compiler puts them"""
+        def measure(kind: str) -> tuple[int, int] | None:                   # size, alignment
+            inner = re.fullmatch(r"struct (\w+)", kind)
+            if not inner:
+                n = 1 if re.search(r"\bchar|int8_t", kind) else 2 if re.search(r"\bshort|int16_t", kind) else 4
+                return n, n
+            if inner[1] in self.plain:
+                place(inner[1])
+            text = self.sizes.get(inner[1], "")
+            return (int(text, 0), aligned.get(inner[1], 4)) if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", text) else None
+
+        def place(name: str) -> None:
+            body, at, widest = without_comments(self.plain.pop(name)), 0, 1
+            for statement in body.split(";"):
+                parts = statement.strip()
+                m = re.match(r"((?:const |unsigned |signed )*(?:struct \w+|REF\([^()]*\)|\w+))\s+(.+)$", parts, re.S)
+                if not parts:
+                    continue
+                size = measure(m[1]) if m else None
+                if not size or "{" in parts or "(" in m[2] or ":" in m[2]:
+                    self.structs[name].clear()
+                    return
+                for declared in m[2].split(","):
+                    d = re.fullmatch(r"(\w+)((?:\[\w+\])*)", declared.strip())
+                    counts = [int(c, 0) for c in re.findall(r"\[(\d\w*)\]", d[2])] if d else []
+                    if not d or len(counts) != d[2].count("["):
+                        self.structs[name].clear()
+                        return
+                    at = -(-at // size[1]) * size[1]
+                    self.structs[name][at] = m[1], d[1], d[2]
+                    for c in counts:
+                        size = size[0] * c, size[1]
+                    at += size[0]
+                    size = measure(m[1])
+                    widest = max(widest, size[1])
+            aligned[name] = widest
+            self.sizes[name] = str(-(-at // widest) * widest)
+        aligned: dict[str, int] = {}
+        for name in list(self.plain):
+            if name in self.plain:
+                place(name)
 
     def sources(self) -> list[Path]:
         return sorted(self.folder.glob("*.c"))
