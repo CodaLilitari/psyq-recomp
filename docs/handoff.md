@@ -15,7 +15,7 @@ On the main branch, after Preview 6. [OpenTerasKasi](https://github.com/CodaLili
 - **Builds from before this change are refused online.** Their function tables are the same, so they used to connect, and the first check found another picture in video memory. The handshake now includes [a number for the runtime's own behavior](architecture.md#4-what-exists).
 - **`--frame-window WxH`** next to `--frame` writes the window as it looks, bars included. In full screen the mouse pointer is hidden.
 
-**Not done.** A window with a picture has only been looked at with Vulkan; Direct3D 12 runs in the tests on GitHub. The texture cache and the older GPU's coarser colors are not modelled. The `tests/gpu/raster` folder of [nugget](https://github.com/pcsx-redux/nugget) (MIT) has many more values measured on a console, among them blended and dithered polygons and steep edges. They have not been compared with this renderer.
+**Not done.** The new shaders have only run in Vulkan. They are compiled for Direct3D 12 as well, but the tests here have no SDL3 on Windows. The games' `Packages` workflows draw with Direct3D 12 on GitHub. The texture cache and the older GPU's coarser colors are not modelled. The `tests/gpu/raster` folder of [nugget](https://github.com/pcsx-redux/nugget) (MIT) has many more values measured on a console, among them blended and dithered polygons and steep edges. They have not been compared with this renderer.
 
 ### OpenMKSF's launcher
 
