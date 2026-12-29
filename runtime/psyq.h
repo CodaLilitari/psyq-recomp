@@ -118,6 +118,16 @@ void psyq_set_draw_area(void *packet, const psyq_rect *area);
 void psyq_set_draw_offset(void *packet, const int16_t offset[2]);
 void psyq_set_draw_tpage(void *packet, int32_t draw_shown, int32_t dither, uint32_t texture_page);
 
+/* ---- libspu (psyq_spu.c) ---------------------------------------------------------------------------------------------- */
+
+/* Begins a list of what is free in the sound chip's memory, for a number of blocks: a first entry of two words, which are where
+ * it begins, with bit 30 set, and how many bytes there are. It answers with the number, or 0 and no list if that is not above 0.
+ * The library also notes where the list is. This does not: there is no function here that would take something from it. */
+int32_t psyq_spu_init_malloc(int32_t blocks, uint32_t *list);
+/* The answer to how sound shall get to the chip: 1 for 1, which is without the DMA, and 0, with it, for all else. It does not
+ * matter to libspu.c, where all sound that is sent has arrived at once. */
+int32_t psyq_spu_set_transfer_mode(int32_t mode);
+
 /* ---- libapi (psyq_api.c) ---------------------------------------------------------------------------------------------- */
 
 /* No interrupts from here on: gives 1 if there were any before. And on again, whatever was before. */

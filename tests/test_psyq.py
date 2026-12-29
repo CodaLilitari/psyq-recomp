@@ -25,6 +25,7 @@ LIBRARY = {
     "settings": "99242b0fb3a84153", "fog": "887a34a273d39017",          # settings: to and from the GTE, and a point through it
     "divide_f4": "07328bf90ab05aa4",
     "packets": "0f58e24da4c20634", "default_settings": "1b73392646589c18",
+    "sound": "0b726b403fcd16c4",
 }
 
 

@@ -4,8 +4,8 @@
  *     psyq_probe numbers         or vectors, or start: some of what they give, to read
  *
  * test_psyq.py knows the checksums. They are those of the library itself: this program printed them when it was built with
- * -DANOTHER_LIBRARY and linked, instead of runtime/psyq_*.c, with functions of the same names that call the recompiled libgte
- * and libgpu of a game (SLUS_008.24). So calls that stop the library, such as a division by 0, are left out here.
+ * -DANOTHER_LIBRARY and linked, instead of runtime/psyq_*.c, with functions of the same names that call the recompiled libraries
+ * of a game (SLUS_008.24). So calls that stop the library, such as a division by 0, are left out here.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -269,6 +269,18 @@ static void of_default_settings(void) {
         }
 }
 
+/* Lists of free sound memory for any number of blocks, where something else was before, and ways to send sound */
+static void of_sound(void) {
+    for (int i = 0; i < 4096; i++) {
+        uint32_t list[4];
+        fill(list, sizeof list);
+        int32_t blocks = i < 64 ? i - 32 : any_size(), mode = i < 64 ? i - 32 : any_size();
+        add((uint32_t)psyq_spu_init_malloc(blocks, list));
+        add_all(list, sizeof list);
+        add((uint32_t)psyq_spu_set_transfer_mode(mode));
+    }
+}
+
 static void print_numbers(void) {
     for (int32_t a = 0; a < 4096; a++) printf("rsin %d %d\nrcos %d %d\n", a, psyq_rsin(a), a, psyq_rcos(a));
     for (int32_t n = 0; n < 70000; n += 1 + n / 200)
@@ -373,6 +385,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(name, "divide_f4")) of_surfaces();
     else if (!strcmp(name, "packets")) of_packets();
     else if (!strcmp(name, "default_settings")) of_default_settings();
+    else if (!strcmp(name, "sound")) of_sound();
     else known = 0;
     for (int i = 0; i < TURNS; i++) if (!strcmp(name, turns[i].name)) known = 1, of_angles(turns[i].function);
     for (int i = 0; i < 3; i++) if (!strcmp(name, vectors[i])) known = 1, of_vectors(i);
