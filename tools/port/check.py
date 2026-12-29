@@ -311,6 +311,12 @@ def check(game, edition, argv) -> int:
                   + ", ".join(report.place(a, [], key >> 32) for a in sorted(o.leftovers)))
         unproven += len(seen) < len(blocks)
     note.write_text(json.dumps(known, indent=1, sort_keys=True), encoding="utf-8")
+    returns = {k: f.returns for k, f in symbols.functions.items()}
+    for key in keys:                                                        # a result that the headers do not know of?
+        readers = [k for k in watch.flow.readers.get(key, ()) if returns.get(k, "void") != "void"] if returns[key] == "void" else []
+        if readers:
+            print(f"{reader.called(key)} is void in its header, but {', '.join(reader.called(k) for k in readers)} "
+                  "goes on with what it leaves in v0")
     print(f"{len(keys) - bad} of {len(keys)} functions do the same as the original; "
           f"{unproven} have parts that no comparison went through (`read --missing` shows them)")
     return 1 if bad else 0
