@@ -908,7 +908,7 @@ int main(int argc, char **argv) {
                 set_fullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
             else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) {
                 int s = psx_gpu_hw_res_scale(gpu_hw);
-                psx_gpu_hw_set_res_scale(gpu_hw, s < 2 ? 2 : s < 4 ? 4 : s < 6 ? 6 : 1);
+                psx_gpu_hw_set_res_scale(gpu_hw, s < 2 ? 2 : s < 4 ? 4 : s < 8 ? 8 : 1);        /* as the launchers offer */
                 update_gpu_title(window);
             } else if (gpu_hw && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F2) {
                 psx_gpu_hw_set_filter(gpu_hw, !psx_gpu_hw_filter(gpu_hw));
