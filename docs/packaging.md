@@ -70,6 +70,6 @@ The player runs at a fixed address. Position-independent code, or the game's cod
 
 ## Checking a package
 
-[check_package.py](../tests/check_package.py) tries an unpacked package without a disc. A small PlayStation program of our own takes the way a game takes, once for each program of the port; the launcher draws its pages; the updater reaches GitHub. On Windows it also opens the launcher. The window has to come up in the middle of the screen, and a button has to take a click while another window covers it. The games' `Packages` workflow does this on Windows and on Ubuntu, Debian, Fedora, Arch Linux and openSUSE.
+[check_package.py](../tests/check_package.py) tries an unpacked package without a disc. A small PlayStation program of our own takes the way a game takes, once for each program of the port; the launcher draws its pages; the updater reaches GitHub. On Windows it also opens the launcher. The window has to come up in the middle of the screen, and a button has to take a click while another window covers it. A message box in its place, for example about a missing font, fails the check with its text. The games' `Packages` workflow does this on Windows and on Ubuntu, Debian, Fedora, Arch Linux and openSUSE.
 
 That leaves the game itself: a release still needs a setup from the real disc and the recorded runs, on both systems, before it goes out. The games' `docs/releasing.md` has the steps.

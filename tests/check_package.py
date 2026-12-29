@@ -153,10 +153,10 @@ def check_window(launcher: Path, work: Path):
         user.GetWindowThreadProcessId(win.HWND(window), ctypes.byref(owner))
         return owner.value == process.pid and user.IsWindowVisible(win.HWND(window))
 
-    def titled(window):
-        text = ctypes.create_unicode_buffer(16)
-        user.GetWindowTextW(win.HWND(window), text, 16)
-        return text.value == "\u2212"                         # the button that minimizes the window
+    def words(window):
+        text = ctypes.create_unicode_buffer(300)
+        user.SendMessageW(win.HWND(window), 0xD, 300, text)
+        return text.value
 
     def wait(what, answer):
         for _ in range(150):
@@ -169,6 +169,11 @@ def check_window(launcher: Path, work: Path):
     try:
         window = win.HWND(wait("no window", lambda: search(user.EnumWindows, ours))[0])
         time.sleep(1)
+        inside = search(lambda *call: user.EnumChildWindows(window, *call), words)
+        kind = ctypes.create_unicode_buffer(16)
+        user.GetClassNameW(window, kind, 16)
+        if kind.value == "#32770":                           # a message box, for example about something missing
+            raise SystemExit(f"{launcher.name} opens with a message: {' '.join(map(words, inside))}")
         box, monitor = win.RECT(), Monitor(ctypes.sizeof(Monitor))
         user.GetWindowRect(window, ctypes.byref(box))
         user.MonitorFromWindow.restype = win.HMONITOR
@@ -178,7 +183,7 @@ def check_window(launcher: Path, work: Path):
                                                       (box.top, box.bottom, free.top, free.bottom))]
         if max(map(abs, off)) > 2:
             raise SystemExit(f"{launcher.name} opens {off[0]:g} pixels to the right of the middle and {off[1]:g} below it.")
-        buttons = search(lambda *call: user.EnumChildWindows(window, *call), titled)
+        buttons = [button for button in inside if words(button) == "\u2212"]                 # minimizes the window
         if buttons:                                          # launchers drawn with SDL have no windows for their buttons
             cover = user.CreateWindowExW(0x08000088, "BUTTON", "", 0x90000000, box.left, box.top, box.right - box.left,
                                          box.bottom - box.top, None, None, None, None)
