@@ -14,8 +14,11 @@ On the main branch, after Preview 6. [OpenTerasKasi v0.4.0](https://github.com/C
 - **Widescreen needs the hardware renderer.** With the software renderer, chosen or for want of a driver, the projection now stays the console's and the player says so. It used to stay wide, and everything in 3D was squeezed.
 - **Builds from before this change are refused online.** Their function tables are the same, so they used to connect, and the first check found another picture in video memory. The handshake now includes [a number for the runtime's own behavior](architecture.md#4-what-exists).
 - **`--frame-window WxH`** next to `--frame` writes the window as it looks, bars included. In full screen the mouse pointer is hidden.
+- **F1 goes through 1×, 2×, 4× and 8×,** the steps the launchers offer. It used to stop at 6×.
 
-**Not done.** The new shaders have drawn a whole game in Vulkan, and in Direct3D 12 only the small program of OpenTerasKasi's `Packages` workflow. Both were software drivers. Nobody has reported from a graphics card yet. The texture cache and the older GPU's coarser colors are not modelled. The `tests/gpu/raster` folder of [nugget](https://github.com/pcsx-redux/nugget) (MIT) has many more values measured on a console, among them blended and dithered polygons and steep edges. They have not been compared with this renderer.
+**On a graphics card,** the new shaders have drawn OpenTerasKasi v0.4.0 in Direct3D 12 on a Windows PC: movies, menus and fights, in 4:3 and in widescreen, from 1× to 8×. At 8× the game still ran at full speed.
+
+**Not done.** Vulkan has drawn a whole game with a software driver, and has not been tried on a graphics card. The texture cache and the older GPU's coarser colors are not modelled. The `tests/gpu/raster` folder of [nugget](https://github.com/pcsx-redux/nugget) (MIT) has many more values measured on a console, among them blended and dithered polygons and steep edges. They have not been compared with this renderer.
 
 ### OpenMKSF's launcher
 
