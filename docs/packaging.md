@@ -44,6 +44,20 @@ The game can export *EDITION_PAGES* and *BOARD_TARGETS* from its setup module fo
 
 A port can also pass `programs=[("example-tool", ["main.c", "draw.c"], "EXAMPLE_SDL")]` to both packagers for an independent C11 application. Each entry names the executable, its sources under `src/` and the definition enabling the window. The builders link only those sources, SDL3 and host system libraries. They add the program to `app/engine` before calculating the package digest. On Linux it finds SDL3 in the same directory. On Windows the build uses three additional headers from the checked compiler archive in temporary storage. See [the source checks](../tests/test_psxpackage.py) and the two packagers above.
 
+## The Picture page
+
+The Linux launcher has a page for the picture if the game's launcher header defines `GAME_PICTURE`, a sentence of its own about these options. The Windows launcher of [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/launcher/Launcher.cs) has the same page. It offers:
+
+| Setting | What the setup script gets |
+| --- | --- |
+| 4:3 or widescreen | `--widescreen` |
+| Sharpness 1×, 2×, 4× or 8× | `--res-scale N` |
+| Steady 3D | `--plain-3d` if it is off |
+| Smooth textures | `--smooth-textures` |
+| Full screen | `--fullscreen` |
+
+The script translates them for the player, because only the port knows what "steady" means for its game: OpenTerasKasi passes `--option smooth=1`. Both launchers keep the choice in the same line of `launcher.ini`. Online, both players need the same screen shape. The rest is up to each of them.
+
 ## The Linux player
 
 Linking a program normally needs a distribution's development packages. Setup must not ask for those, so the package brings the three things that linking would take from them:
