@@ -59,6 +59,7 @@ class Game:
     work: Path                                      # folder for everything made from the game
     port: str = "port"                              # the folder with the port's C
     sources: Callable[[], list] = list              # the C files of the headless runner, the game's own native code too
+    added: Callable[[], list] = list                # those of what the project adds to the game, for a build with its C
 
     def edition(self, name: str | None) -> Edition:
         return next(e for e in self.editions if e.name == name) if name else self.editions[0]

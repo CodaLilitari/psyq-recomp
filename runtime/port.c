@@ -3,6 +3,7 @@
 #include <stdlib.h>
 
 #include "port.h"
+#include "runtime.h"
 
 psx_cpu *port_cpu;
 
@@ -70,6 +71,8 @@ void *port_room_for(struct port_room *room, uint32_t bytes) {
     port_cpu->r[29] = (port_cpu->r[29] - bytes) & ~7u;
     return port_at(port_cpu->r[29]);
 }
+
+void port_overlay_loaded(const char *name) { psx_overlay_is_loaded(name); }
 
 uint32_t port_call(ref function, unsigned count, const uint32_t *arguments) {
     struct port_frame frame;

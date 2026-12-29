@@ -3,10 +3,12 @@
  * runs"). Built with the headless runner. Only native functions take time here, always the same for a call, so interrupts
  * come at the same moments whatever the code between them is made of.
  *
- *     PORT_FOLLOW    where to write: records of struct note
+ *     PORT_FOLLOW       where to write: records of struct note
+ *     PORT_FOLLOW_AT    WHERE:NUMBER: say on stderr who makes that call and with what, and end there
  *
  * SPDX-License-Identifier: Apache-2.0 (with the project's AI Attribution Addendum)
  */
+#include <execinfo.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -53,10 +55,31 @@ static uint32_t hash_bytes(uint32_t h, const uint8_t *p, uint32_t n, uint64_t pa
     return h;
 }
 
+static const psx_cpu *caller;                           /* whose call is being written down */
+
+static void tell(uint32_t what) {
+    void *way[64];
+    fprintf(stderr, "AT %08x", what);
+    for (int i = 4; caller && i < 8; i++) fprintf(stderr, " %08x", caller->r[i]);
+    for (uint32_t i = 0; caller && i < 4; i++) fprintf(stderr, " %08x", *(const uint32_t *)(const void *)(psx_ram + ((caller->r[29] + 16 + 4 * i) & 0x1FFFFCu)));
+    fputs("\n", stderr);
+    fflush(stderr);
+    backtrace_symbols_fd(way, backtrace(way, 64), 2);
+    exit(0);
+}
+
 /* A call that is repeated, as while something is waited for, is written down once. */
 static void put(uint32_t where, uint32_t what, uint32_t hash) {
     static note last[2];
+    static unsigned count[2], wanted, wanted_where = 2;
+    static const char *at;
     if (!open_notes() || (last[where].what == what && last[where].hash == hash)) return;
+    if (!at) {
+        at = getenv("PORT_FOLLOW_AT");
+        if (!at) at = "";
+        if (*at) sscanf(at, "%u:%u", &wanted_where, &wanted);
+    }
+    if (where == wanted_where && count[where]++ == wanted) tell(what);
     last[where] = (note){where, what, (uint32_t)psx_frames, hash};
     fwrite(&last[where], sizeof last[where], 1, notes);
 }
@@ -113,6 +136,7 @@ void spy_call_native(psx_cpu *c, unsigned which) {
     const spy_native *n = &spy_natives[which];
     if (n->switches) { n->func(c); return; }
     let_time_pass(c);
+    caller = c;
     uint32_t hash = given(c, which);
     if (n->shows) {
         uint64_t h = psx_gpu_vram_hash();
@@ -124,8 +148,18 @@ void spy_call_native(psx_cpu *c, unsigned which) {
     in_native--;
 }
 
-/* Functions of the game's own are not of interest here. */
-void spy_enter(psx_cpu *c, psx_func original, unsigned which) { (void)which; original(c); }
+/* Around every function of the game's own, in the original's run. If one reads a variable that it has never set, it finds what
+ * others have left there, and C cannot know what that is: it has 0. So the original finds 0 there, too. */
+void spy_enter(psx_cpu *c, psx_func original, unsigned which) {
+    const spy_function *f = &spy_functions[which];
+    const spy_shape *s = &spy_shapes[which];
+    for (uint32_t i = 0; i < s->forgotten; i++) {
+        const uint32_t at = c->r[29] - spy_forgotten[s->first_forgotten + i];
+        memset((at & 0x1FFFFC00u) == 0x1F800000u ? psx_scratchpad + (at & 0x3FCu) : psx_ram + (at & 0x1FFFFCu), 0, 4);
+    }
+    if (f->hook) f->hook(c);
+    if (f->wrapper) f->wrapper(c, original, f->address); else original(c);
+}
 
 void __real_psx_events(psx_cpu *c, uint32_t pc);
 void __wrap_psx_events(psx_cpu *c, uint32_t pc);
@@ -144,6 +178,7 @@ void __wrap_psx_call(psx_cpu *c, uint32_t target, uint32_t pc) {
     if (physical == 0xA0 && kernel_memory(c, c->r[9])) return;              /* C has memcpy and the like itself */
     if (physical < PSX_KERNEL_END) {
         let_time_pass(c);
+        caller = c;
         put(in_callback != 0, physical << 8 | (c->r[9] & 0xFF), 0);
     }
     if (outer) in_callback++;

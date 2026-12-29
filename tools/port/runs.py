@@ -9,8 +9,11 @@ import array
 import concurrent.futures
 import hashlib
 import os
+import re
+import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from . import build, glue
@@ -36,6 +39,22 @@ def notes(path: Path) -> dict[int, array.array]:
     raise SystemExit(f"{path}: damaged")
 
 
+def who(program: Path, arguments: list[str], out: Path, where: int, number: int, name: Callable[[str], str]) -> str:
+    """who makes that call in a run, and with what"""
+    said = subprocess.run([str(program), *arguments], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                          env={**os.environ, "PORT_FOLLOW": str(out) + ".again", "PORT_FOLLOW_AT": f"{where}:{number}"}).stderr
+    Path(str(out) + ".again").unlink(missing_ok=True)
+    m = re.search(r"^AT \w+((?: \w+)*)\n((?:.*\n?)*)", said, re.M)
+    if not m:
+        return "nobody knows"
+    places = re.findall(r"\((\w*)\+(0x[0-9a-f]+)\)", m[2])
+    tool, unnamed = shutil.which("addr2line"), [at for known, at in places if not known]
+    found = subprocess.run([tool, "-f", "-e", str(program), *unnamed], capture_output=True, text=True).stdout.splitlines()[::2] if tool else []
+    lines = iter(found)
+    way = [n for n in map(name, (known or next(lines, "") for known, _ in places)) if n]
+    return f"{' < '.join(dict.fromkeys(way)) or 'somebody'}, with{m[1]}"
+
+
 def play(program: Path, arguments: list[str], out: Path) -> None:
     part = out.with_name(out.name + ".part")
     log = out.with_name(out.name + ".log")
@@ -58,7 +77,7 @@ def first_difference(a: array.array, b: array.array) -> int | None:
     return low
 
 
-def compare(name: str, original: Path, ours: Path, show) -> tuple[bool, list[str]]:
+def compare(name: str, original: Path, ours: Path, show, ask) -> tuple[bool, list[str]]:
     a, b, text, worst = notes(original), notes(ours), [], None
     for where, title in WHERE.items():
         at = first_difference(a[where], b[where])
@@ -71,6 +90,7 @@ def compare(name: str, original: Path, ours: Path, show) -> tuple[bool, list[str
         same = x and y and x[0] == y[0] and x[1] == y[1]
         text.append(f"  {title}: native call {at + 1} is {say(x)} in the original, {say(y)} in ours"
                     + ("; it is given something else" if same else ""))
+        text += [f"    {title}: {ask(which, where, at)}" for title, which, z in (("the original", 0, x), ("ours", 1, y)) if z]
     counts = f"{len(a[GAME]) // 3} native calls, {len(a[CALLBACK]) // 3} in callbacks"
     if worst is None:
         return True, [f"{name}: the same; {counts}"]
@@ -102,13 +122,22 @@ def main(game, command, argv):
         key = next((k for k in watch.natives if k & MASK == address), address)
         return symbols.functions[key].name if key in symbols.functions else f"{address:08x}"
 
+    def called(text: str) -> str:
+        """a function of the program that ran, by its name in the game, or nothing for the tools' own"""
+        m = re.search(r"([0-9a-fA-F]{8})$", text)
+        key = next((k for k in watch.functions if m and k & MASK == int(m[1], 16)), None)
+        if key is not None:
+            return symbols.functions[key].name if key in symbols.functions else text
+        return text if text in symbols.by_name or text in symbols.defined else ""
+
     def one(case):
         name, arguments = case
         began, reference = time.time(), kept / f"{name}-{stamp}"
         if not reference.is_file():
             play(original, arguments, reference)
         play(ours, arguments, mine / name)
-        good, text = compare(name, reference, mine / name, show)
+        good, text = compare(name, reference, mine / name, show,
+                             lambda which, where, number: who((original, ours)[which], arguments, mine / name, where, number, called))
         print("\n".join(text) + f" ({time.time() - began:.0f} s)", flush=True)
         return good
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:

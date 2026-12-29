@@ -816,6 +816,7 @@ void psx_mtc0(psx_cpu *c, int reg, uint32_t value, uint32_t pc) { (void)pc; c->c
 void psx_rfe(psx_cpu *c, uint32_t pc) { (void)c; (void)pc; }
 void psx_stop(psx_stop_kind kind, uint32_t pc, const char *fmt, ...) { (void)kind; (void)fmt; wrong("a stop at", pc); }
 void psx_trace_event(uint32_t pc, const char *fmt, ...) { (void)pc; (void)fmt; }
+void psx_overlay_is_loaded(const char *name) { (void)name; }    /* The memory that a call was captured with has its overlay. */
 uint32_t psx_function_owner(uint32_t address) { return address; }
 
 /* The scratchpad, and the first 64 KB, which are the BIOS's: a game that follows a pointer that is 0 reads there, and
@@ -958,7 +959,8 @@ static int makes_no_sense(unsigned which) {
     if (half_over(which)) return 1;
     for (unsigned i = 0; i < now->count; i++) if (now->at[i].size == 4 && not_there_yet(now->at[i].value)) return 1;
     for (unsigned i = 0, takes = takes_of(which); i < 4; i++) if (takes >> i & 1 && not_there_yet(changed(ARGUMENT + 4 + i, registers[4 + i]))) return 1;
-    return 0;
+    for (uint32_t i = 0; registers == made_up_registers && i < stretches[0].count; i++) if (not_there_yet(stretches[0].reads[2 * i + 1])) return 1;
+    return 0;                                       /* those were the arguments on the stack */
 }
 
 /* Ours, or, if it is given, the original once more, with other leftovers. 0, or -1 if the memory has to be made again. */

@@ -83,6 +83,10 @@ struct port_room port_room_begin(void);
 void *port_room_for(struct port_room *room, uint32_t bytes);
 void port_room_end(const struct port_room *room);
 
+/* The game has just put the overlay of that name in its place. Where nothing is recompiled there is no other way to tell which of
+ * those that share a place is there. */
+void port_overlay_loaded(const char *name);
+
 /* In a loop that only waits for something that an interrupt or a callback changes: lets time go on until there is one. */
 void port_wait(void);
 
