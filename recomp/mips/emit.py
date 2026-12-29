@@ -20,7 +20,7 @@ Each generated line carries the address and disassembly of its instruction.
 from __future__ import annotations
 
 import io
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from . import isa
 from .analysis import Function, Program, _constant
@@ -75,6 +75,7 @@ class Options:
     comments: bool = True
     prefix: str = ""                                          # C name prefix, for an overlay's functions
     wrappers: dict[int, str] = field(default_factory=dict)    # native C receives a callable reference body
+    blocks: bool = False                                      # say which basic block runs (PSX_BLOCK in psx.h)
 
 
 class FunctionEmitter:
@@ -409,7 +410,8 @@ class FunctionEmitter:
             while m < len(units) and not block_start[m]:
                 count += units[m][3]
                 m += 1
-            units[n][1].insert(0, f"c->cycles += {count};")
+            seen = f" PSX_BLOCK({imm32(units[n][0])});" if self.options.blocks else ""
+            units[n][1].insert(0, f"c->cycles += {count};{seen}")
         out = io.StringIO()
         out.write(header)
         if not units:
@@ -452,8 +454,7 @@ def emit_program(program: Program, options: Options | None = None, per_file: int
     options = options or Options()
     ident = overlay_id(overlay) if overlay else ""
     if overlay:
-        options = Options(overrides=options.overrides, hooks=options.hooks, comments=options.comments, prefix=ident + "_",
-                          wrappers=options.wrappers)
+        options = replace(options, prefix=ident + "_")
     stem = f"ovl_{ident}" if overlay else "recomp"
     name = lambda address: fname(address, options.prefix)  # noqa: E731
     files: dict[str, str] = {}

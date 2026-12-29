@@ -1,0 +1,234 @@
+"""Compares the functions of the port with the original (check.c), and counts them.
+
+SPDX-License-Identifier: Apache-2.0 (with the project's AI Attribution Addendum)
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import concurrent.futures
+import dataclasses
+import hashlib
+import json
+import os
+import subprocess
+from pathlib import Path
+
+from . import build, glue
+from .program import GTE_CTRL, GTE_DATA, MASK
+
+ARGUMENT, RESULT = 0x1000000, 0x2000000
+KINDS = {1: "a native function", 2: "the BIOS", 3: "a system call", 4: "the end"}
+
+
+def folder_of(game, edition) -> Path:
+    """where this checkout's objects are: several may work with the same calls"""
+    root = str(Path(game.root).resolve())
+    return game.work / edition.name / "built" / f"{Path(root).name}-{hashlib.sha256(root.encode()).hexdigest()[:8]}"
+
+
+@dataclasses.dataclass
+class Outcome:
+    calls: int = 0                                  # captured ones
+    same_calls: int = 0                             # of them, those the original goes through again
+    compared: int = 0
+    differences: int = 0
+    covered: tuple[int, ...] = ()
+    text: list[str] = dataclasses.field(default_factory=list)
+
+
+class Report:
+    """What check.c says, for a person to read."""
+
+    def __init__(self, watch, symbols, reader):
+        self.watch, self.symbols, self.reader, self.program = watch, symbols, reader, watch.program
+
+    def bound(self, value: int) -> str:
+        kind, which = value >> 24, value & 0xFFFFFF
+        if kind == 1:
+            return self.reader.called(self.watch.natives[which])
+        if kind == 2:
+            return f"BIOS function {which >> 8:X}:{which & 0xFF:02X}"
+        return KINDS.get(kind, "nothing more")
+
+    def place(self, address: int, arguments: list[int], module: int) -> str:
+        """an address by a name of the port's, or by what an argument points to"""
+        for i, a in enumerate(arguments):
+            if a >> 21 == 0x400 and 0 <= address - a < 0x400:
+                return f"a{i}[{address - a:X}] ({address:08x})"
+        near = [d for d in self.symbols.data.values() if 0 <= address - (d.key & MASK) < 0x1000]
+        if near:
+            d = max(near, key=lambda d: d.key & MASK)
+            offset = address - (d.key & MASK)
+            return f"{d.name}{f' + {offset:X}h' if offset else ''} ({address:08x})"
+        return f"{address:08x}"
+
+    def explain(self, lines: list[list[str]], module: int, verbose: bool) -> list[str]:
+        """the lines D, X, I, M, P of a function's failures"""
+        out, failure, shown = [], [], 0
+        for line in lines:
+            if line[0] in "DX":
+                failure.append(line)
+                continue
+            if line[0] == "I":
+                shown += 1
+                arguments = [int(x, 16) for x in line[3:7]]
+                if shown > 3 and not verbose:
+                    failure = []
+                    continue
+                out.append(f"    call {int(line[1]) + 1}, frame {line[2]}, with {' '.join(line[3:7])}:")
+                for d in failure:
+                    out.append(f"      {self.difference(d, arguments, module)}")
+                failure = []
+            elif line[0] == "M" and (shown <= 3 or verbose):
+                at, value = int(line[2], 16), int(line[5], 16)
+                what = f"a{at - ARGUMENT - 4}" if ARGUMENT <= at < RESULT else f"the result of native call {at - RESULT + 1}" \
+                    if at >= RESULT and at < 0x4000000 else self.place(at + int(line[4]), arguments, module)
+                when = f", from native call {line[1]} on" if line[1] != "0" and at >= 0x4000000 else ""
+                size = {"1": "byte ", "2": "halfword "}.get(line[3], "")
+                out.append(f"      changed for this trial: {size}{what} is {value:x}{when}")
+            elif line[0] == "P" and (shown <= 3 or verbose):
+                steps = line[1:]
+                out.append("      the original went " + " ".join(s[-5:] for s in steps[:40]) + (" ..." if len(steps) > 40 else ""))
+        for d in failure:
+            out.append(f"      {self.difference(d, [], module)}")
+        return out
+
+    def difference(self, line: list[str], arguments: list[int], module: int) -> str:
+        bound = int(line[3])
+        when = f"by native call {bound + 1}: "
+        if line[0] == "X":
+            return f"{when}ours: {' '.join(line[4:])}"
+        what, place, theirs, mine = line[4], int(line[5], 16), int(line[6], 16), int(line[7], 16)
+        values = f"{theirs:x} in the original, {mine:x} in ours"
+        if what == "memory":
+            return f"{when}{self.place(place, arguments, module)}: {values}"
+        if what == "untouched":
+            return f"{when}{self.place(place, arguments, module)}: the original leaves {theirs:x} there, ours writes {mine:x}"
+        if what == "call":
+            return f"call {bound + 1}: {self.bound(theirs)} in the original, {self.bound(mine)} in ours"
+        if what == "argument":
+            return f"call {bound + 1}, argument {place}: {values}"
+        if what == "argument-to":
+            return f"call {bound + 1}, what argument {place >> 16} points to, at {place & 0xFFFF:X}h: {values}"
+        if what == "result":
+            return f"result: {values}"
+        return f"{when}GTE {'control' if what == 'control' else 'data'} {(GTE_CTRL if what == 'control' else GTE_DATA)[place]}: {values}"
+
+    def outcomes(self, text: str, verbose: bool) -> dict[int, Outcome]:
+        found: dict[int, Outcome] = {}
+        pending: list[list[str]] = []
+        for line in (line.split() for line in text.splitlines()):
+            if not line:
+                continue
+            if line[0] == "N":
+                found[self.watch.functions[int(line[1])]] = Outcome(text=["    it is not in C"])
+            elif line[0] == "F":
+                key = self.watch.functions[int(line[1])]
+                o = Outcome(int(line[2]), int(line[3]), int(line[4]), int(line[7]))
+                o.text = self.explain(pending, key >> 32, verbose)
+                found[key], pending = o, []
+                last = o
+            elif line[0] == "C":
+                last.covered = tuple(int(x, 16) for x in line[2:])
+            elif line[0] in "DXIMP":
+                pending.append(line)
+        return found
+
+
+def run(checker: Path, calls: Path, numbers: list[int], trials: int, seed: int) -> str:
+    result = subprocess.run([str(checker), "-n", str(trials), "-s", str(seed), str(calls), *map(str, numbers)],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit(f"the checker ended with {result.returncode}: {result.stderr[-1000:]}\n{result.stdout[-1000:]}")
+    return result.stdout
+
+
+def check(game, edition, argv) -> int:
+    parser = argparse.ArgumentParser(prog=f"{game.script} check")
+    parser.add_argument("--edition")
+    parser.add_argument("-n", "--trials", type=int, default=600, help="trials for each function (default 600)")
+    parser.add_argument("-s", "--seed", type=int, default=1)
+    parser.add_argument("-v", "--verbose", action="store_true", help="every failure, not only the first three of a function")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
+    parser.add_argument("what", nargs="*", help="functions, or files of the port; all that is in C if there are none")
+    args = parser.parse_args(argv)
+    from . import read
+    watch = build.watch(game, edition)
+    program = watch.program
+    reader = read.Reader(program, watch.flow)
+    symbols, folder = reader.symbols, folder_of(game, edition)
+    glue.write(program, symbols, folder)
+    checker = watch.checker(folder, game.root / game.port)
+    calls = game.work / edition.name / "calls-kept"
+    if not calls.with_name("calls-kept.calls").is_file():
+        raise SystemExit(f"no captured calls of {edition.name} yet: run `{game.script} capture` first")
+    keys = []
+    for text in args.what:
+        if text.endswith(".c"):
+            name = Path(text).name
+            keys += [k for k, f in symbols.functions.items() if f.name in symbols.defined and symbols.defined[f.name][0].name == name]
+        else:
+            keys += read.select(program, symbols, text)
+    keys = [k for k in dict.fromkeys(keys or sorted(symbols.ported)) if k in watch.number]
+    if not keys:
+        print("nothing to compare: no such function of the game's own is in C")
+        return 1
+    parts = [keys[i::args.jobs * 4] for i in range(args.jobs * 4)]
+    report, outcomes = Report(watch, symbols, reader), {}
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        for text in pool.map(lambda part: run(checker, calls, [watch.number[k] for k in part], args.trials, args.seed) if part else "",
+                             parts):
+            outcomes |= report.outcomes(text, args.verbose)
+    note = folder / "checked.json"
+    known = json.loads(note.read_text(encoding="utf-8")) if note.is_file() else {}
+    bad = unproven = 0
+    for key in keys:
+        o = outcomes[key]
+        blocks = set(program.blocks(key))
+        seen = {b for b in blocks if b & 0x1FFFFF in set(o.covered)}
+        known[program.show(key)] = {"same": not o.differences and o.compared > 0, "compared": o.compared, "calls": o.calls,
+                                    "missing": sorted(blocks - seen)}
+        said = f"{o.compared} comparisons, {o.same_calls} of them captured calls; {len(seen)} of {len(blocks)} blocks"
+        if o.differences or not o.compared:
+            bad += 1
+            print(f"{reader.called(key)}  {program.show(key)}: {'DIFFERENT' if o.differences else 'NOT COMPARED'}; {said}")
+            print("\n".join(o.text))
+        elif len(seen) < len(blocks) or len(keys) < 40:
+            print(f"{reader.called(key)}  {program.show(key)}: the same; {said}")
+        unproven += len(seen) < len(blocks)
+    note.write_text(json.dumps(known, indent=1, sort_keys=True), encoding="utf-8")
+    print(f"{len(keys) - bad} of {len(keys)} functions do the same as the original; "
+          f"{unproven} have parts that no comparison went through (`read --missing` shows them)")
+    return 1 if bad else 0
+
+
+def coverage(game, edition, argv) -> int:
+    from .program import Program
+    parser = argparse.ArgumentParser(prog=f"{game.script} coverage")
+    parser.add_argument("--edition")
+    parser.add_argument("--files", action="store_true", help="by file of the port")
+    args = parser.parse_args(argv)
+    program = Program(game, edition)
+    symbols = glue.Symbols(game, edition)
+    own = [k for k in program.own if k not in edition.switches]
+    ported = [k for k in own if k in symbols.ported]
+    gone = [k for k in own if k in symbols.gone]
+    own = [k for k in own if k not in symbols.gone]
+    size = sum(program.size(k) for k in own)
+    done = sum(program.size(k) for k in ported)
+    print(f"{edition.name}: {len(ported)} of {len(own)} functions of the game's own are in C "
+          f"({len(ported) / len(own):.1%}), {done / size:.1%} of its {size} instructions"
+          + (f"; {len(gone)} more have nothing left to do" if gone else ""))
+    if args.files:
+        by = collections.Counter(symbols.defined[symbols.functions[k].name][0].name for k in ported)
+        for name, n in sorted(by.items()):
+            print(f"  {n:5} {name}")
+    return 0
+
+
+def main(game, command, argv):
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--edition")
+    edition = game.edition(parser.parse_known_args(argv)[0].edition)
+    return {"check": check, "coverage": coverage}[command](game, edition, argv)

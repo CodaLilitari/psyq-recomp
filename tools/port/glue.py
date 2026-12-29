@@ -1,0 +1,403 @@
+"""What the port's headers say about the game, and the C that ties the port to the recompiled game.
+
+A function of the game has a prototype in one of the port's headers, with its address in front, in one line:
+
+    /* 80016894 */ void process_sleep(int32_t frames);
+    /* level1:80122708 */ void crane_swing(struct thing *crane);
+
+It is in C once one of the port's .c files defines it. Until then a call of it goes to the recompiled one, without a change
+to whoever calls. Data of the game that has a name:
+
+    DATA(800b4c0c, REF(struct process) g_running)       // the process that has the CPU
+
+A structure is written with SIZE and FIELD (runtime/port.h), one field in a line, and a function for which the C has nothing
+left to do, such as one that saves registers, is named with the reason:
+
+    GONE(800166cc, "gives its caller's return address")
+
+and one of a library for which the C calls its own function of that name:
+
+    HOST(8008d5dc, sprintf)
+
+What a comment behind a prototype says about the numbers an argument can be counts for `check`, which tries no others:
+
+    /* 80016894 */ void process_sleep(int32_t frames);     // frames: 0 to 1000
+
+Addresses are those of the game's first edition. port/twins-EDITION.tsv has those of another one beside them.
+
+SPDX-License-Identifier: Apache-2.0 (with the project's AI Attribution Addendum)
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import re
+from pathlib import Path
+
+from .program import MASK, Program
+
+PROTOTYPE = re.compile(r"^/\* ((?:\w+:)?[0-9a-fA-F]{8})\b[^*]*\*/ (.+?)\b(\w+)\((.*)\);[ \t]*(//.*|/\*.*)?$", re.M)
+LIMIT = re.compile(r"\b(\w+): (-?\w+) to (-?\w+)")
+DATA_LINE = re.compile(r"^DATA\(((?:\w+:)?[0-9a-fA-F]{8}), (.+)\)[ \t]*(?://.*|/\*.*\*/)?$", re.M)
+GONE_LINE = re.compile(r"^GONE\(((?:\w+:)?[0-9a-fA-F]{8}), \"(.+)\"\)", re.M)
+HOST_LINE = re.compile(r"^HOST\(((?:\w+:)?[0-9a-fA-F]{8}), (\w+)\)", re.M)
+STRUCTURE = re.compile(r"^struct (\w+) \{(.*?)^\};", re.M | re.S)
+FIELD_LINE = re.compile(r"^\s*FIELD\((0x[0-9a-fA-F]+), (.+)\)[ \t]*(?://.*|/\*.*)?$", re.M)
+SIZE_LINE = re.compile(r"^\s*SIZE\((\w+)\)", re.M)
+DECLARATION = re.compile(r"^(.*?)(\w+)((?:\[[^\]]*\])*)$")
+INTEGER = re.compile(r"^(?:const )?(u?int(?:8|16|32)_t|int|unsigned|unsigned int|char|signed char|unsigned char|short|"
+                     r"unsigned short|ref|REF\(.*\)|enum \w+)$")
+
+
+class HeaderError(SystemExit):
+    pass
+
+
+@dataclasses.dataclass
+class Parameter:
+    type: str                                       # as written, without the name
+    name: str
+    count: str = ""                                 # of an array, as written
+
+    @property
+    def pointer(self) -> bool:
+        return self.type.endswith("*") or bool(self.count)
+
+    @property
+    def pointee(self) -> str:
+        return self.type if self.count else self.type[:-1].strip()
+
+    @property
+    def text(self) -> str:
+        return f"{self.type}{'' if self.type.endswith('*') else ' '}{self.name}{self.count}"
+
+
+@dataclasses.dataclass
+class Function:
+    name: str
+    key: int
+    returns: str
+    parameters: list[Parameter]
+    header: str
+    limits: dict[str, tuple[int, int]] = dataclasses.field(default_factory=dict)       # {parameter: what it can be}
+
+    @property
+    def prototype(self) -> str:
+        return f"{self.returns}{'' if self.returns.endswith('*') else ' '}{self.name}" \
+               f"({', '.join(p.text for p in self.parameters) or 'void'})"
+
+
+@dataclasses.dataclass
+class Datum:
+    name: str
+    key: int
+    type: str
+    dimensions: str
+    header: str
+
+
+def parse_parameters(text: str, where: str) -> list[Parameter]:
+    if text.strip() in ("void", ""):
+        return []
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(text + ","):
+        depth += (ch in "([") - (ch in ")]")
+        if ch == "," and not depth:
+            parts.append(text[start:i].strip())
+            start = i + 1
+    found = []
+    for part in parts:
+        m = re.match(r"^(.*?[\s*])(\w+)((?:\[[^\]]*\])*)$", part)
+        if not m or part == "...":
+            raise HeaderError(f"{where}: cannot read the parameter `{part}`")
+        type_, name, count = re.sub(r"\s*\*$", " *", m[1].strip()), m[2], m[3]
+        if not count and not type_.endswith("*") and not INTEGER.match(type_):
+            raise HeaderError(f"{where}: `{part}`: a parameter is a pointer or an integer of up to 32 bits")
+        found.append(Parameter(type_, name, count))
+    return found
+
+
+def without_comments(text: str) -> str:
+    """the same text with comments and strings blanked, so that places stay where they are"""
+    def blank(m):
+        return re.sub(r"[^\n]", " ", m[0])
+    return re.sub(r"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])+'", blank, text, flags=re.S)
+
+
+def definitions(text: str) -> dict[str, int]:
+    """{name of a function that a C file defines: line}"""
+    plain, found, depth = without_comments(text), {}, 0
+    plain = re.sub(r"^[ \t]*#(?:[^\n]*\\\n)*[^\n]*", lambda m: re.sub(r"[^\n]", " ", m[0]), plain, flags=re.M)
+    for m in re.finditer(r"[{}]|\b(\w+)\s*\(", plain):
+        if m[0] in "{}":
+            depth += 1 if m[0] == "{" else -1
+        elif depth == 0:
+            i, level = m.end(), 1
+            while i < len(plain) and level:
+                level += (plain[i] == "(") - (plain[i] == ")")
+                i += 1
+            if re.match(r"\s*\{", plain[i:i + 200]):
+                found[m[1]] = plain.count("\n", 0, m.start()) + 1
+    return found
+
+
+class Symbols:
+    """The names in the port's headers, for one edition."""
+
+    def __init__(self, game, edition):
+        self.game, self.edition = game, edition
+        self.functions: dict[int, Function] = {}
+        self.by_name: dict[str, int] = {}
+        self.data: dict[int, Datum] = {}
+        self.data_by_name: dict[str, Datum] = {}
+        self.defined: dict[str, tuple[Path, int]] = {}
+        self.gone: dict[int, str] = {}
+        self.host: dict[int, str] = {}
+        self.structs: dict[str, dict[int, tuple[str, str, str]]] = {}       # {name: {offset: (type, name, dimensions)}}
+        self.sizes: dict[str, str] = {}
+        self.folder = game.root / game.port
+        self.modules: list[str] = []
+        twins = self._twins()
+        first = edition.name == game.editions[0].name
+        self.missing: list[str] = []
+        for path in sorted(self.folder.glob("*.h")):
+            text = path.read_text(encoding="utf-8")
+            where = lambda m, path=path, text=text: f"{path.name}:{text.count(chr(10), 0, m.start()) + 1}"    # noqa: E731
+            for m in PROTOTYPE.finditer(text):
+                key = self._key(m[1])
+                f = Function(m[3], key, re.sub(r"\s*\*$", " *", m[2].strip()), parse_parameters(m[4], where(m)), path.name)
+                f.limits = {name: (int(low, 0), int(high, 0)) for name, low, high in LIMIT.findall(m[5] or "")}
+                strays = set(f.limits) - {p.name for p in f.parameters}
+                if strays:
+                    raise HeaderError(f"{where(m)}: {f.name} has no parameter {', '.join(strays)}")
+                if f.returns != "void" and not f.returns.endswith("*") and not INTEGER.match(f.returns):
+                    raise HeaderError(f"{where(m)}: {f.name} returns `{f.returns}`, which is no integer of up to 32 bits")
+                if f.name in self.by_name:
+                    raise HeaderError(f"{where(m)}: {f.name} is declared twice")
+                if not first:
+                    if key not in twins:
+                        self.missing.append(f.name)
+                        continue
+                    f.key = twins[key]
+                if f.key in self.functions:
+                    raise HeaderError(f"{where(m)}: {f.name} and {self.functions[f.key].name} have the same address")
+                self.functions[f.key], self.by_name[f.name] = f, f.key
+            for m in GONE_LINE.finditer(text):
+                key = self._key(m[1])
+                if first or key in twins:
+                    self.gone[key if first else twins[key]] = m[2]
+            for m in HOST_LINE.finditer(text):
+                key = self._key(m[1])
+                if first or key in twins:
+                    self.host[key if first else twins[key]] = m[2]
+            for m in STRUCTURE.finditer(text):
+                if m[1] in self.structs:
+                    raise HeaderError(f"{where(m)}: struct {m[1]} is there twice")
+                fields = self.structs[m[1]] = {}
+                for f in FIELD_LINE.finditer(m[2]):
+                    d = DECLARATION.match(re.sub(r"^.*\}\s*(\w+)", r"struct \1", f[2].strip()))
+                    if d:
+                        fields.setdefault(int(f[1], 16), (re.sub(r"\s*\*$", " *", d[1].strip()), d[2], d[3]))
+                size = SIZE_LINE.search(m[2])
+                if size:
+                    self.sizes[m[1]] = size[1]
+            for m in DATA_LINE.finditer(text):
+                d = DECLARATION.match(m[2].strip())
+                if not d:
+                    raise HeaderError(f"{where(m)}: cannot read `{m[2]}`")
+                key = self._key(m[1])
+                if not first:
+                    if key not in twins:
+                        self.missing.append(d[2])
+                        continue
+                    key = twins[key]
+                datum = Datum(d[2], key, d[1].strip(), d[3], path.name)
+                if datum.name in self.data_by_name:
+                    raise HeaderError(f"{where(m)}: {datum.name} is declared twice")
+                self.data[key] = self.data_by_name[datum.name] = datum
+        for path in self.sources():
+            for name, line in definitions(path.read_text(encoding="utf-8")).items():
+                if name in self.defined and name in self.by_name:
+                    other = self.defined[name]
+                    raise HeaderError(f"{path.name}:{line}: {name} is in {other[0].name}:{other[1]} already")
+                self.defined[name] = path, line
+        self.ported = {key for key, f in self.functions.items() if f.name in self.defined}
+        for key in self.gone:
+            if key in self.functions:
+                raise HeaderError(f"{self.functions[key].header}: {self.functions[key].name} is gone and has a prototype")
+
+    def sources(self) -> list[Path]:
+        return sorted(self.folder.glob("*.c"))
+
+    def _key(self, text: str) -> int:
+        from recomp.mips import emit
+        module, _, address = text.rpartition(":")
+        if not self.modules:
+            self.modules = ["", *(emit.overlay_id(name) for name, _, _ in self.game.editions[0].overlays())]
+        if module not in self.modules:
+            raise HeaderError(f"{text}: no overlay {module}")
+        return self.modules.index(module) << 32 | int(address, 16)
+
+    def _twins(self) -> dict[int, int]:
+        path = self.folder / f"twins-{self.edition.name}.tsv"
+        found = {}
+        if path.is_file():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line and not line.startswith("#"):
+                    ours, theirs = line.split("\t")[:2]
+                    found[self._key(ours)] = int(theirs.rpartition(":")[2], 16)
+        return found
+
+    def at(self, address: int, module: int = 0) -> str | None:
+        """the name of data at an address"""
+        for key in (module << 32 | address, address):
+            if key in self.data:
+                d = self.data[key]
+                return d.name + "[0]" * d.dimensions.count("[")
+        return None
+
+    def address_of(self, name: str) -> int | None:
+        return self.data_by_name[name].key & MASK if name in self.data_by_name else None
+
+
+HEAD = "/* Written by tools/port/glue.py from the port's headers: do not edit, and never commit. */\n"
+
+
+def names_header(symbols: Symbols) -> str:
+    """port_names.h: where the game's data and functions are in this edition"""
+    lines = [HEAD + "#ifndef PORT_NAMES_H\n#define PORT_NAMES_H\n"]
+    for d in sorted(symbols.data.values(), key=lambda d: d.key):
+        kind = f"{d.type} (*){d.dimensions}" if d.dimensions else f"{d.type} *"
+        lines.append(f"#define {d.name} (*({kind})port_ram(0x{d.key & MASK:08X}u))\n")
+    for f in sorted(symbols.functions.values(), key=lambda f: f.key):
+        lines.append(f"#define FUNCTION_{f.name} 0x{f.key & MASK:08X}u\n")
+    return "".join(lines) + "#endif\n"
+
+
+def bridge(f: Function, symbol: str) -> str:
+    """a C function that calls the recompiled one of the game"""
+    f = dataclasses.replace(f, parameters=[dataclasses.replace(p, name=f"given_{i}") for i, p in enumerate(f.parameters)])
+    out = [f"void {symbol}(psx_cpu *c);\n{f.prototype} {{\n    struct port_frame frame;\n"
+           f"    port_begin(&frame);\n"]
+    after = []
+    for i, p in enumerate(f.parameters):
+        if not p.pointer:
+            out.append(f"    port_argument(&frame, {i}, (uint32_t){p.name});\n")
+        elif p.pointee == "const char" and not p.count:
+            out.append(f"    port_string(&frame, {i}, {p.name});\n")
+        elif p.pointee.removeprefix("const ").strip() == "void":
+            out.append(f"    port_argument(&frame, {i}, port_address({p.name}));\n")
+        else:
+            count = p.count[1:p.count.index("]")] if p.count else ""
+            size = f"sizeof(*{p.name})" + (f" * ({count})" if count else "")
+            out.append(f"    port_pointer(&frame, {i}, {p.name}, {size});\n")
+            if not p.pointee.startswith("const "):
+                after.append(f"    port_give_back(&frame, {i}, {p.name}, {size});\n")
+    out.append(f"    port_go(&frame, {len(f.parameters)});\n    {symbol}(port_cpu);\n" + "".join(after))
+    if f.returns == "void":
+        out.append("    port_end(&frame);\n")
+    elif f.returns.endswith("*"):
+        out.append(f"    uint32_t result = port_cpu->r[2];\n    port_end(&frame);\n    return ({f.returns})port_at(result);\n")
+    else:
+        out.append(f"    uint32_t result = port_cpu->r[2];\n    port_end(&frame);\n    return ({f.returns})result;\n")
+    return "".join(out) + "}\n"
+
+
+def entry(f: Function) -> str:
+    """what the recompiled game calls when the function is in C"""
+    values = []
+    for i, p in enumerate(f.parameters):
+        value = f"c->r[{4 + i}]" if i < 4 else f"port_stacked(c, {i})"
+        kind = f"{p.pointee} *" if p.count else p.type
+        values.append(f"({kind})port_at({value})" if p.pointer else f"({p.type.removeprefix('const ')}){value}")
+    call = f"{f.name}({', '.join(values)})"
+    if f.returns == "void":
+        body = f"{call};"
+    elif f.returns.endswith("*"):
+        body = f"c->r[2] = port_address({call});"
+    else:
+        body = f"c->r[2] = (uint32_t)(int32_t){call};" if not f.returns.startswith("u") else f"c->r[2] = {call};"
+    return f"void port_{f.name}(psx_cpu *c) {{ (void)c; {body} }}\n"
+
+
+def glue(symbols: Symbols, program: Program) -> str:
+    """port_glue.c: the entries of what is in C, the bridges to what is not, and a table of both"""
+    headers = sorted(p.name for p in symbols.folder.glob("*.h"))
+    out = [HEAD + "#include \"port.h\"\n" + "".join(f'#include "{h}"\n' for h in headers) + "\n"]
+    for name, fields in symbols.structs.items():
+        if name in symbols.sizes:
+            out += [f'_Static_assert(offsetof(struct {name}, {field}) == {offset:#x}, "{name}.{field}");\n'
+                    for offset, (_, field, _) in sorted(fields.items())]
+            out.append(f'_Static_assert(sizeof(struct {name}) == {symbols.sizes[name]}, "the size of struct {name}");\n')
+    rows = []
+    for key, f in sorted(symbols.functions.items()):
+        if key not in program.functions:
+            raise HeaderError(f"{f.header}: nothing begins at {program.show(key)}, where {f.name} should be")
+        if key in symbols.ported:
+            out.append(entry(f))
+            rows.append(f'    {{0x{key & MASK:08X}u, {key >> 32}u, "{f.name}", port_{f.name}}},\n')
+        else:
+            out.append(bridge(f, program.symbol(key)))
+    out.append("const port_entry port_entries[] = {\n" + "".join(rows) + "    {0, 0, 0, 0}\n};\n"
+               f"const unsigned port_entry_count = {len(rows)};\n")
+    return "".join(out)
+
+
+def shapes(symbols: Symbols) -> str:
+    """port_shapes.c: what the checker has to know of the prototypes"""
+    numbers: dict[str, int] = {}
+
+    def number(kind: str) -> int:
+        lent = re.match(r"REF\((.*)\)$", kind)
+        inner = lent[1] if lent else kind[:-1] if kind.endswith("*") else ""
+        inner = re.sub(r"\bconst\b", "", inner).strip()
+        return numbers.setdefault(inner, len(numbers) + 1) if inner else 0
+    headers = sorted(p.name for p in symbols.folder.glob("*.h"))
+    rows = []
+    for key, f in sorted(symbols.functions.items()):
+        types, sizes = [], []
+        for p in f.parameters:
+            pointee = p.pointee if p.pointer else ""
+            types.append(str(number(f"{pointee}*" if p.pointer else p.type)))
+            if not p.pointer or re.sub(r"\bconst\b", "", pointee).strip() == "void":
+                sizes.append("0")
+                continue
+            count = p.count[1:p.count.index("]")] if p.count else ""
+            constant = " | PORT_CONSTANT" if pointee.startswith("const ") else ""
+            constant += " | PORT_STRING" if pointee == "const char" and not count else ""
+            sizes.append(f"sizeof(*({pointee} *)0){f' * ({count})' if count else ''}{constant}")
+        limits = [f.limits.get(p.name, (0, 0)) for p in f.parameters] or [(0, 0)]
+        rows.append(f"    {{0x{key & MASK:08X}u, {key >> 32}, {len(types)}, {number(f.returns)}, {{{', '.join(types) or '0'}}}, "
+                    f"{{{', '.join(sizes) or '0'}}}, {{{', '.join(str(low) for low, _ in limits)}}}, "
+                    f"{{{', '.join(str(high) for _, high in limits)}}}}},\n")
+    return HEAD + '#include "spy.h"\n#include "port.h"\n' + "".join(f'#include "{h}"\n' for h in headers) + \
+        "\nconst port_shape port_shapes[] = {\n" + "".join(rows) + "    {0}\n};\n" \
+        f"const unsigned port_shape_count = {len(rows)}, port_type_count = {len(numbers) + 1};\n"
+
+
+def write_if_changed(path: Path, text: str) -> bool:
+    if path.is_file() and path.read_text(encoding="utf-8") == text:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return True
+
+
+def write(program: Program, symbols: Symbols, folder: Path) -> None:
+    write_if_changed(folder / "port_names.h", names_header(symbols))
+    write_if_changed(folder / "port_glue.c", glue(symbols, program))
+    write_if_changed(folder / "port_shapes.c", shapes(symbols))
+
+
+def main(game, command, argv):
+    parser = argparse.ArgumentParser(prog=f"{game.script} {command}")
+    parser.add_argument("--edition")
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args(argv)
+    edition = game.edition(args.edition)
+    program, symbols = Program(game, edition), Symbols(game, edition)
+    folder = args.out or game.work / "glue" / edition.name
+    write(program, symbols, folder)
+    print(f"{folder}: {len(symbols.functions)} functions with a prototype, {len(symbols.ported)} of them in C, "
+          f"{len(symbols.data)} names of data")
+    return 0

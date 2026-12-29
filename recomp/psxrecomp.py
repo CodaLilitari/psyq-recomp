@@ -163,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base", type=lambda s: int(s, 0), help="load address of a raw overlay")
     parser.add_argument("--per-file", type=int, default=120, help="functions per generated C file")
     parser.add_argument("--no-comments", action="store_true", help="leave out the disassembly comments")
+    parser.add_argument("--blocks", action="store_true", help="let the C say which basic block runs, for builds that watch the "
+                                                              "program (PSX_SPY in runtime/psx.h)")
     parser.add_argument("--overlay", action="append", default=[], metavar="NAME=FILE@BASE",
                         help="also recompile an overlay: its name, the file as the game loads it, its load address")
     args = parser.parse_args(argv)
@@ -184,7 +186,8 @@ def main(argv: list[str] | None = None) -> int:
     overrides = natives(config, "overrides")
     hooks = natives(config, "hooks", overrides)
     wrappers = natives(config, "wrappers", {**overrides, **hooks})
-    options = emit.Options(overrides=overrides, hooks=hooks, wrappers=wrappers, comments=not args.no_comments)
+    options = emit.Options(overrides=overrides, hooks=hooks, wrappers=wrappers, comments=not args.no_comments,
+                           blocks=args.blocks)
     switches = {parse_address(k): [parse_address(t) for t in v]
                 for k, v in config.get("switches", {}).items()}
     overlays: list[Overlay] = []
@@ -207,7 +210,8 @@ def main(argv: list[str] | None = None) -> int:
         ov_wrappers = natives(config.get("overlay_wrappers", {}), name, {**ov_overrides, **ov_hooks})
         overlays.append(Overlay(
             name, blob, analysis.Image(base, blob, tables=image), {parse_address(r) for r in ov_roots_cfg.get(name, [])},
-            emit.Options(overrides=ov_overrides, hooks=ov_hooks, wrappers=ov_wrappers, comments=not args.no_comments),
+            emit.Options(overrides=ov_overrides, hooks=ov_hooks, wrappers=ov_wrappers, comments=not args.no_comments,
+                         blocks=args.blocks),
             {parse_address(k): [parse_address(t) for t in v]
              for k, v in config.get("overlay_switches", {}).get(name, {}).items()},
             name in ov_roots_cfg))

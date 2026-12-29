@@ -15,7 +15,7 @@ uint8_t psx_ram[PSX_RAM_MAX_SIZE];
 uint32_t psx_ram_mask = PSX_RAM_SIZE - 1u;
 psx_ext_bus_read_fn psx_ext_bus_read;
 psx_ext_bus_write_fn psx_ext_bus_write;
-static uint8_t scratchpad[PSX_SCRATCH_SIZE];
+uint8_t psx_scratchpad[PSX_SCRATCH_SIZE];
 static uint8_t io_bytes[0x2000];          /* 1F801000..1F802FFF */
 int psx_cache_isolated;
 uint32_t psx_cache_control;
@@ -277,7 +277,7 @@ void psx_memory_report(FILE *out) {
 
 void psx_memory_reset(void) {
     memset(psx_ram, 0, sizeof psx_ram);
-    memset(scratchpad, 0, sizeof scratchpad);
+    memset(psx_scratchpad, 0, sizeof psx_scratchpad);
     memset(io_bytes, 0, sizeof io_bytes);
     psx_cache_isolated = 0;
     psx_cache_control = 0;
@@ -352,7 +352,7 @@ uint32_t psx_read_slow(psx_cpu *c, uint32_t address, int size, uint32_t pc) {
         return value;
     }
     if (physical >= 0x1F800000u && physical < 0x1F800400u && address < 0xA0000000u)
-        return read_bytes(scratchpad + (physical & 0x3FF), size);
+        return read_bytes(psx_scratchpad + (physical & 0x3FF), size);
     if (physical >= 0x1F801000u && physical < 0x1F803000u) {
         const io_register *r = find_register(physical);
         uint32_t hit = device_mask_for(physical) & disabled_devices;
@@ -413,7 +413,7 @@ void psx_write_slow(psx_cpu *c, uint32_t address, uint32_t value, int size, uint
         return;
     }
     if (physical >= 0x1F800000u && physical < 0x1F800400u && address < 0xA0000000u) {
-        write_bytes(scratchpad + (physical & 0x3FF), value, size);
+        write_bytes(psx_scratchpad + (physical & 0x3FF), value, size);
         return;
     }
     if (physical >= 0x1F801000u && physical < 0x1F803000u) {
@@ -452,7 +452,7 @@ static uint8_t *guest_pointer(uint32_t address, uint32_t size) {
         uint32_t offset = physical & psx_ram_mask;
         if (offset + size <= psx_ram_size()) return psx_ram + offset;
     }
-    if (physical >= 0x1F800000u && physical + size <= 0x1F800400u) return scratchpad + (physical & 0x3FF);
+    if (physical >= 0x1F800000u && physical + size <= 0x1F800400u) return psx_scratchpad + (physical & 0x3FF);
     return NULL;
 }
 
