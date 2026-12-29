@@ -20,6 +20,15 @@ On the main branch, after Preview 6. [OpenTerasKasi v0.4.0](https://github.com/C
 
 **Not done.** Vulkan has drawn a whole game with a software driver, and has not been tried on a graphics card. The texture cache and the older GPU's coarser colors are not modelled. The `tests/gpu/raster` folder of [nugget](https://github.com/pcsx-redux/nugget) (MIT) has many more values measured on a console, among them blended and dithered polygons and steep edges. They have not been compared with this renderer.
 
+### Tools for a port
+
+A game that runs can now go on to a port: each of its own functions written in C, until nothing recompiled is left ([port.md](port.md)). [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/port.md) is the first to use the tools, and most of them were made better by what its functions asked for.
+
+- **[tools/port](../tools/port)** reads the port's headers, shows a function as pseudo-code with the names in them, captures calls while recorded runs play, compares the C with the original on those calls and on many that are made from them, plays whole runs with the C and without it, and says which functions no run reaches.
+- **[runtime/port.h](../runtime/port.h)** is what the C is written with. A build takes the C with `psxrecomp.py --port FOLDER`: every call of such a function, from recompiled code too, goes to the C then.
+- **Tried** with a small made-up game in [the tests](../tests/test_port.py), and with 1,300 functions of OpenMKSF. Only on Linux. Not tried with a System 12 game, nor with one that keeps its own code in more than one overlay at a time.
+- **Two things of the runtime changed with it.** Lines of the trace are no longer written when nobody traces, which took half of a headless run. And a loop that has gone round for long without a native call lets time go on to the next event (`PSX_LOOP`, `psx_idle`), so that one that waits for an interrupt gets it even where code takes no time.
+
 ### A check for graphics cards
 
 Until now only a person could tell how a build does on a real card: everything the tools drew came from the processor.
