@@ -65,7 +65,7 @@ PSX_NORETURN static void leave(int code, const char *what, uint32_t address) {
     siglongjmp(out_of_it, code);
 }
 
-static uint32_t chance = 88172645u;
+static uint32_t chance = 88172645u, seed = 1;
 static uint32_t random_word(void) { chance ^= chance << 13; chance ^= chance >> 17; chance ^= chance << 5; return chance; }
 static uint32_t random_below(uint32_t n) { return n ? random_word() % n : 0; }
 
@@ -159,6 +159,21 @@ static void meet(uint32_t address, unsigned type) {
     if (typed_count < MOST_TYPED) { typed[typed_count].address = address; typed[typed_count++].type = type; }
 }
 
+static unsigned module_now;                         /* the overlay that the memory has, by its number, or 0 */
+
+/* The data with a name that the address is in, or NULL */
+static const port_datum *datum_at(uint32_t address) {
+    unsigned module = module_now && address - recomp_overlays[module_now - 1]->base < recomp_overlays[module_now - 1]->size ? module_now : 0;
+    unsigned lo = 0, hi = port_datum_count;
+    while (lo < hi) {                               /* the last one that begins at or before the address */
+        unsigned mid = (lo + hi) / 2;
+        const port_datum *d = &port_data[mid];
+        if (d->module < module || (d->module == module && d->address <= address)) lo = mid + 1; else hi = mid;
+    }
+    const port_datum *d = lo ? &port_data[lo - 1] : NULL;
+    return d && d->module == module && address - d->address < d->step * d->count ? d : NULL;
+}
+
 /* What the address leads to that is `offset` bytes into something */
 static unsigned leads_from(unsigned type, uint32_t offset) {
     const port_type *t = &port_types[type];
@@ -177,18 +192,21 @@ static unsigned leads_at(uint32_t w, unsigned *field) {
         unsigned leads = leads_from(typed[i].type, offset);
         if (leads) return leads;
     }
-    unsigned lo = 0, hi = port_datum_count;
-    while (lo < hi) {                               /* the last one of the main program that begins at or before the address */
-        unsigned mid = (lo + hi) / 2;
-        if (!port_data[mid].module && port_data[mid].address <= address) lo = mid + 1; else hi = mid;
-    }
-    if (!lo) return 0;
-    const port_datum *d = &port_data[lo - 1];
+    const port_datum *d = datum_at(address);
+    if (!d) return 0;
     uint32_t offset = address - d->address;
-    if (offset >= d->step * d->count) return 0;
     if (!d->type) return offset % 4 ? 0 : d->leads;
     *field = d->type << 16 | offset % d->step;
     return leads_from(d->type, offset % d->step);
+}
+
+/* A text of the program's that no name covers is one between quotes in C. */
+static int is_text(uint32_t w) {
+    uint32_t address = address_of(w), v = *live(w);
+    const psx_overlay *o = module_now ? recomp_overlays[module_now - 1] : NULL;
+    if ((address < spy_image[0] || address >= spy_image[1]) && !(o && address - o->base < o->size)) return 0;
+    for (int i = 0; i < 4; i++, v >>= 8) if ((v & 0xFF) && (v & 0xFF) != '\n' && ((v & 0xFF) < ' ' || (v & 0xFF) > '~')) return 0;
+    return !datum_at(address) && !datum_at(address + 3);
 }
 
 static int loads_address(uint32_t pc) {
@@ -200,10 +218,15 @@ static int loads_address(uint32_t pc) {
     return lo < spy_address_load_count && spy_address_loads[lo] == pc;
 }
 
+/* What a function's callees read for themselves is mostly their business, and each has trials of its own: so a trial leaves
+ * alone what is read three calls down, and addresses from the second on. Else half of them would only show how the list of
+ * free memory looks when it makes no sense. */
+static unsigned depth;
+
 static void add_spot(uint32_t word, unsigned stretch, unsigned size, unsigned part, uint32_t value, int address) {
     unsigned field = 0, leads = size == 4 && word < SPY_WORDS ? leads_at(word, &field) : 0;
     meet(value, leads);
-    if (spot_count == SPOTS) return;
+    if (spot_count == SPOTS || depth >= 3 || (depth == 2 && (address || leads))) return;
     uint32_t h = (word * 2654435761u ^ (stretch * 64 + size * 4 + part) * 40503u) >> 7;
     for (;; h++) {
         uint16_t *slot = &spot_slots[h % (4 * SPOTS)];
@@ -229,11 +252,33 @@ static void look_at(uint32_t address) {
     if (!short_addresses || address < PSX_KERNEL_END || address >= 0x200000u) leave(NONSENSE, "an access to", address);
 }
 
+/* The place where a function goes on after a call: only what puts it back into its register has any business with it. Whoever
+ * reads it as data has got off the end of something, into the stack. */
+static int is_way_back(uint32_t v) {
+    if (v % 4 || v < spy_image[0] + 8 || v >= spy_image[1]) return 0;
+    uint32_t call = *live(word_at(v - 8));
+    return call >> 26 == 3 || (!(call >> 26) && (call & 0x3F) == 9);        /* jal, jalr */
+}
+static int in_gone;                                 /* a function that C has no use for runs: some are there to look at just that */
+static int is_gone(uint32_t address) {
+    for (unsigned i = 0; i < port_gone_count; i++) if (port_gone[i] == address) return 1;
+    return 0;
+}
+static int loads_way_back(uint32_t pc) {
+    uint32_t insn = *live(word_at(pc));
+    return insn >> 26 == 0x23 && (insn >> 16 & 31) == 31;
+}
+
 void psx_spy_read(uint32_t address, uint32_t offset, int size, uint32_t pc) {
     if (who != THEIRS) return;
     look_at(address);
     uint32_t w = offset >> 2, part = offset & 3;
-    if (wrote_in[w] == stretch_mark || is_stack(w)) return;
+    if (is_stack(w)) {
+        if (!plain_trial && w >= stack_low && w < stack_top && is_way_back(*live(w)) && !loads_way_back(pc) && !in_gone)
+            leave(NONSENSE, "data from its own stack at", address);
+        return;
+    }
+    if (wrote_in[w] == stretch_mark) return;
     uint8_t bit = (uint8_t)(1u << (size == 4 ? 6 : size == 2 ? 4 + part / 2 : part));
     /* What the function has seen before, only a native function can have changed since: C may keep it in a variable. */
     int same = seen_in[w] == seen_mark && read_in[w] != stretch_mark && changed_in[w] != trial_mark;
@@ -243,7 +288,7 @@ void psx_spy_read(uint32_t address, uint32_t offset, int size, uint32_t pc) {
     int is_address = size == 4 && loads_address(pc);
     if (read_parts[w] & bit && !is_address) return;
     read_parts[w] |= bit;
-    if (port_never_changes(address_of(w))) return;
+    if (port_never_changes(address_of(w)) || is_text(w)) return;
     add_spot(w, bound_count, (unsigned)size, part, *live(w), is_address);
 }
 void psx_spy_write(psx_cpu *c, uint32_t address, uint32_t offset, int size) {
@@ -307,6 +352,22 @@ static void open_corpus(const char *name) {
     f->pages = map(name, "pages", &n);
 }
 
+/* The overlay that the memory of an image has, by its number, or 0 */
+static unsigned module_of(const corpus *f, uint32_t number) {
+    const uint32_t *pages = (const uint32_t *)(const void *)(f->images + (size_t)number * IMAGE_BYTES);
+    for (unsigned i = 0; i < recomp_overlay_count; i++) {
+        const psx_overlay *o = recomp_overlays[i];
+        unsigned k = 0;
+        for (; k < o->sample_count; k++) {
+            uint32_t at = o->samples[2 * k] & 0x1FFFFFu, there;
+            memcpy(&there, f->pages + (size_t)pages[at / SPY_PAGE] * SPY_PAGE + at % SPY_PAGE, 4);
+            if (there != o->samples[2 * k + 1]) break;
+        }
+        if (o->sample_count && k == o->sample_count) return i + 1;
+    }
+    return 0;
+}
+
 static void load_image(const corpus *f, uint32_t number) {
     static const corpus *had;
     static uint32_t had_number;
@@ -314,6 +375,7 @@ static void load_image(const corpus *f, uint32_t number) {
         const uint32_t *pages = (const uint32_t *)(const void *)(f->images + (size_t)number * IMAGE_BYTES);
         for (unsigned p = 0; p < SPY_PAGES; p++) memcpy(image_now + p * SPY_PAGE, f->pages + (size_t)pages[p] * SPY_PAGE, SPY_PAGE);
         memcpy(image_now + 4 * SPY_RAM_WORDS, pages + SPY_PAGES, PSX_SCRATCH_SIZE);
+        module_now = module_of(f, number);
         had = f;
         had_number = number;
     }
@@ -683,8 +745,13 @@ void spy_enter(psx_cpu *c, psx_func original, unsigned which) {
     see_stack(c);
     if (littered)                                   /* what a function finds there may be from one before it in the same call */
         for (uint32_t w = stack_low, top = word_at(c->r[29]); w < top; w++) put(w, litter_word(), 1);
+    int before = in_gone;
+    depth++;
+    in_gone = who == THEIRS && !plain_trial && is_gone(spy_functions[which].address);
     if (who == OURS && !littered && port_of[which]) port_of[which](c);
     else original(c);
+    in_gone = before;
+    depth--;
     if (who == THEIRS && bound_count && port_never_returns(spy_functions[which].address)) {
         cut_at = bound_count;                       /* in the game its last native call was the end */
         leave(DONE, "cut", 0);
@@ -766,8 +833,8 @@ static volatile sig_atomic_t ticks;
 static void on_signal(int number, siginfo_t *info, void *context) {
     (void)context;
     if (number == SIGSEGV && who == OURS && open_page(info->si_addr)) return;
-    if (number == SIGALRM) {
-        if (who == IDLE || ++ticks < 6) return;
+    if (number == SIGPROF) {
+        if (who == IDLE || ++ticks < 10) return;
         leave(CRASHED, "it goes on for ever", 0);
     }
     if (who == IDLE) { signal(number, SIG_DFL); raise(number); return; }
@@ -817,6 +884,8 @@ static int run_theirs(psx_func original, unsigned which) {
     trial_mark++;
     stretch_mark++;
     seen_mark++;
+    depth = 0;
+    in_gone = is_gone(spy_functions[which].address);
     touched.count = wrote.count = 0;
     stretch_start = bound_count = block_count = cut_at = 0;
     pointed_count = 4;
@@ -1019,6 +1088,7 @@ static int change_something(plan *p, const spy_shape *s, const port_shape *types
 /* ---- captured calls by function, and what others were called with --------------------------------------------------------------------- */
 static sample *samples;
 static unsigned *first_sample, *sample_count, sample_total;
+static uint32_t highest_stack;                      /* where the main program's stack is nearly empty */
 
 static unsigned number_of(uint32_t address, unsigned module) {
     unsigned lo = 0, hi = spy_function_count;
@@ -1043,7 +1113,12 @@ static void sort_samples(void) {
                 }
                 unsigned which = number_of(w[2], w[3]);
                 if (which == UINT32_MAX) continue;                      /* none of the game's own any more */
-                if (!pass) { sample_count[which]++; sample_total++; continue; }
+                if (!pass) {
+                    sample_count[which]++;
+                    sample_total++;
+                    if (is_pointer(w[SPY_HEAD + 29]) && w[SPY_HEAD + 29] > highest_stack) highest_stack = w[SPY_HEAD + 29];
+                    continue;
+                }
                 samples[first_sample[which] + sample_count[which]++] = (sample){w, &files[f]};
             }
         if (!pass) {
@@ -1081,19 +1156,44 @@ static void collect_lent(void) {
     }
 }
 
-/* A call that no run made: the memory and registers of another one, with arguments that calls had there */
+/* The calls whose memory has this overlay */
+static unsigned *with_module, with_module_count;
+static int has_module(const sample *s, unsigned module) { return !module || module_of(s->from, s->words[4]) == module; }
+static void find_module(unsigned module) {
+    static unsigned had;
+    if (had == module) return;
+    had = module;
+    if (!with_module) with_module = calloc(sample_total + 1, sizeof *with_module);
+    with_module_count = 0;
+    const corpus *file = NULL;
+    uint32_t image = 0;
+    for (unsigned i = 0, fits = 0; i < sample_total && module; i++) {
+        if (samples[i].from != file || samples[i].words[4] != image || !i) fits = (unsigned)has_module(&samples[i], module);
+        file = samples[i].from;
+        image = samples[i].words[4];
+        if (fits) with_module[with_module_count++] = i;
+    }
+}
+
+/* A call that no run made: the memory and registers of another one, with arguments that calls had there. It gets the stack of
+ * the main program: that of a process may be only as large as that process needs it. */
 static sample borrow(unsigned which) {
     const port_shape *s = shape_at(spy_functions[which].address, spy_functions[which].module);
-    const sample *base = &samples[random_below(sample_total)];
-    for (unsigned i = 0, n = 0; s && i < s->count; i++)
-        if (lent_of[s->types[i]].count && !random_below(++n)) base = lent_of[s->types[i]].at[random_below(lent_of[s->types[i]].count)].from;
+    const unsigned module = spy_functions[which].module;
+    find_module(module);
+    const sample *base = &samples[with_module_count ? with_module[random_below(with_module_count)] : random_below(sample_total)];
+    for (unsigned i = 0, n = 0; s && i < s->count; i++) {
+        if (!lent_of[s->types[i]].count || random_below(++n)) continue;
+        const sample *other = lent_of[s->types[i]].at[random_below(lent_of[s->types[i]].count)].from;
+        if (!with_module_count || has_module(other, module)) base = other;
+    }
     memcpy(made_up, base->words, (SPY_HEAD + SPY_REGISTERS) * 4);
     made_up[2] = spy_functions[which].address;
     made_up[3] = spy_functions[which].module;
     uint32_t *r = made_up + SPY_HEAD, *p = r + SPY_REGISTERS, *count = p++;
     unsigned takes = takes_of(which);
     *count = 0;
-    r[29] -= 64;                                    /* room for arguments, even if it was at the very end of the memory */
+    r[29] = highest_stack - 64;                     /* room for arguments, even if it was at the very end of the memory */
     for (unsigned i = 0; i < 12; i++) {
         if (!(takes >> i & 1)) continue;
         unsigned type = s && i < s->count ? s->types[i] : 0;
@@ -1233,6 +1333,7 @@ static void check_function(unsigned which, unsigned long trials) {
     const port_shape *types = shape_at(spy_functions[which].address, spy_functions[which].module);
     memset(covered, 0, sizeof covered);
     differences = leftover_count = 0;
+    chance = (seed * 2654435761u ^ spy_functions[which].address * 40503u ^ spy_functions[which].module) | 1u;      /* not what others left */
     short_addresses = 0;
     for (unsigned i = 0; i < s->constants; i++) short_addresses |= spy_constants[s->first_constant + i] == 0xFF0000u;
     if (!port_of[which] || !original) { printf("N %u\n", which); return; }
@@ -1394,7 +1495,7 @@ int main(int argc, char **argv) {
     int i = 1;
     for (; i + 1 < argc && argv[i][0] == '-'; i += 2) {
         if (argv[i][1] == 'n') trials = strtoul(argv[i + 1], NULL, 10);
-        else if (argv[i][1] == 's') chance = (uint32_t)strtoul(argv[i + 1], NULL, 10) * 2u + 1u;
+        else if (argv[i][1] == 's') seed = (uint32_t)strtoul(argv[i + 1], NULL, 10);
         else if (argv[i][1] == 'd') out = argv[i + 1];
         else if (argv[i][1] == 'w' && wish_count < sizeof wishes / sizeof wishes[0]) wishes[wish_count++] = argv[i + 1];
     }
@@ -1404,10 +1505,10 @@ int main(int argc, char **argv) {
     stack_t alternative = {.ss_sp = malloc(1 << 16), .ss_size = 1 << 16};
     sigaltstack(&alternative, NULL);
     struct sigaction act = {.sa_sigaction = on_signal, .sa_flags = SA_ONSTACK | SA_NODEFER | SA_SIGINFO};
-    static const int caught[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGALRM};
+    static const int caught[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGPROF};
     for (unsigned k = 0; k < sizeof caught / sizeof caught[0]; k++) sigaction(caught[k], &act, NULL);
     struct itimerval tick = {{0, 100000}, {0, 100000}};
-    setitimer(ITIMER_REAL, &tick, NULL);
+    setitimer(ITIMER_PROF, &tick, NULL);
     port_of = calloc(spy_function_count + 1, sizeof *port_of);
     for (unsigned e = 0; e < port_entry_count; e++)
         for (unsigned k = 0; k < spy_function_count; k++)

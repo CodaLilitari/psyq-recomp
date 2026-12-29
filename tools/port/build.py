@@ -182,6 +182,7 @@ class Watch:
         out.append("    0u};\nconst uint32_t spy_address_loads[] = {\n")
         out += ["    " + " ".join(f"0x{a:08X}u," for a in loads[i:i + 10]) + "\n" for i in range(0, len(loads), 10)]
         out.append("    0u};\n" f"const unsigned spy_address_load_count = {len(loads)};\n")
+        out.append(f"const uint32_t spy_image[2] = {{0x{p.image(0).base:08X}u, 0x{p.image(0).end:08X}u}};\n")
         regions = sorted({base for _, _, base in p.overlay_files})
         out.append("const uint32_t spy_overlay_regions[] = {" + "".join(f"0x{r:08X}u, " for r in regions) + "0};\n")
         return "".join(out)
@@ -267,7 +268,7 @@ class Watch:
             write_if_changed(none, '#include "port.h"\n#include "spy.h"\nconst port_entry port_entries[] = {{0, 0, 0, 0}};\n'
                                    "const port_shape port_shapes[] = {{0}};\n"
                                    "const port_type port_types[] = {{0}};\nconst port_field port_fields[] = {{0}};\n"
-                                   "const port_datum port_data[] = {{0}};\n"
+                                   "const port_datum port_data[] = {{0}};\nconst uint32_t port_gone[] = {0};\nconst unsigned port_gone_count = 0;\n"
                                    "const unsigned port_entry_count = 0, port_shape_count = 0, port_type_count = 1, port_datum_count = 0;\n")
             jobs, program = [(none, build / "none.o", flags)], build / "distill"
         else:

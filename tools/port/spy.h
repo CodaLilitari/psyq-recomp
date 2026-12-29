@@ -63,6 +63,7 @@ extern const spy_shape spy_shapes[];
 extern const uint32_t spy_constants[];
 extern const uint32_t spy_address_loads[];              /* the loads whose value is used as an address, by their own */
 extern const unsigned spy_address_load_count;
+extern const uint32_t spy_image[2];                     /* where the program file lies in memory, and where it ends */
 
 /* What the port's headers say of a function (port_shapes.c, from glue.py). A type has a number of its own if it is a
  * pointer, and 0 if not. */
@@ -88,6 +89,8 @@ extern const port_type port_types[];
 typedef struct port_datum { uint32_t address; unsigned module, step, count, type, leads; } port_datum;
 extern const port_datum port_data[];                    /* by module and address */
 extern const unsigned port_datum_count;
+extern const uint32_t port_gone[];                      /* the functions that C has no use for (GONE) */
+extern const unsigned port_gone_count;
 
 /* What ends a stretch */
 enum { SPY_NATIVE = 1, SPY_KERNEL, SPY_SYSCALL, SPY_END, SPY_CUT };

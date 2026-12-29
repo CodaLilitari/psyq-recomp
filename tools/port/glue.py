@@ -516,6 +516,9 @@ def shapes(symbols: Symbols, only: set[int] | None = None) -> str:
             "\nconst port_shape port_shapes[] = {\n", *rows, f"    {{0}}\n}};\nconst unsigned port_shape_count = {len(rows)};\n"]
     if only is None:
         text += _types(symbols, numbers, number)
+        gone = sorted(key & MASK for key in symbols.gone)
+        text.append("const uint32_t port_gone[] = {" + "".join(f"0x{a:08X}u, " for a in gone) + f"0}};\n"
+                    f"const unsigned port_gone_count = {len(gone)};\n")
     return "".join(text)
 
 
