@@ -266,7 +266,9 @@ class Watch:
             none = build / "none.c"
             write_if_changed(none, '#include "port.h"\n#include "spy.h"\nconst port_entry port_entries[] = {{0, 0, 0, 0}};\n'
                                    "const port_shape port_shapes[] = {{0}};\n"
-                                   "const unsigned port_entry_count = 0, port_shape_count = 0, port_type_count = 1;\n")
+                                   "const port_type port_types[] = {{0}};\nconst port_field port_fields[] = {{0}};\n"
+                                   "const port_datum port_data[] = {{0}};\n"
+                                   "const unsigned port_entry_count = 0, port_shape_count = 0, port_type_count = 1, port_datum_count = 0;\n")
             jobs, program = [(none, build / "none.o", flags)], build / "distill"
         else:
             flags = ["-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", runtime, "-I", port, "-I", folder, "-I", HERE]

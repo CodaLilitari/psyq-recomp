@@ -3,7 +3,7 @@
  * the words the function reads it goes other ways, and a change that leads somewhere new is kept to build on. A function
  * that no run calls gets arguments that others were called with, in the memory they were called in.
  *
- *     check CALLS [-n TRIALS] [-s SEED] FUNCTION...           compare these; FUNCTION is a number in spy_functions
+ *     check [-n TRIALS] [-s SEED] [-w WISH]... CALLS FUNCTION...      compare these; FUNCTION is a number in spy_functions
  *     check -d OUT CALLS...                                   keep the calls that show the most, for all functions
  *
  * Compared: every word of memory that either of them changed, at the end and wherever a native function is called; which
@@ -40,7 +40,7 @@ enum {
 };
 
 /* ---- what the generated code and the GTE need of the runtime -------------------------------------------------------- */
-uint8_t psx_ram[PSX_RAM_MAX_SIZE];
+__attribute__((aligned(4096))) uint8_t psx_ram[PSX_RAM_MAX_SIZE];
 uint8_t psx_scratchpad[PSX_SCRATCH_SIZE];
 uint32_t psx_ram_mask = 0x1FFFFFu;
 int psx_cache_isolated;
@@ -115,6 +115,7 @@ static uint32_t stack_top, stack_low;               /* what a call has of the st
 __attribute__((weak)) int port_never_changes(uint32_t address) { (void)address; return 0; }
 __attribute__((weak)) int port_is_stack(uint32_t address) { (void)address; return 0; }
 __attribute__((weak)) int port_may_differ(uint32_t address) { (void)address; return 0; }
+__attribute__((weak)) int port_never_returns(uint32_t function) { (void)function; return 0; }
 __attribute__((weak)) uint32_t port_looks_at(uint32_t function, unsigned argument, uint32_t first, uint32_t bytes) {
     (void)function; (void)argument; (void)first;
     return bytes;
@@ -127,6 +128,7 @@ static void see_stack(const psx_cpu *c) {
     if (sp >= stack_low || (sp < SPY_RAM_WORDS) != (stack_low < SPY_RAM_WORDS)) return;
     if (sp + DEEP > stack_top) stack_low = sp;
     else if (who == THEIRS && !plain_trial && sp + 2 * DEEP > stack_top) leave(NONSENSE, "a stack without an end", c->r[29]);
+    if (who == THEIRS && !plain_trial && sp >= SPY_RAM_WORDS && sp < SPY_RAM_WORDS + 128) leave(NONSENSE, "a stack that fills the scratchpad", c->r[29]);
 }
 
 /* ---- what a call gets from outside, as far as it is seen ------------------------------------------------------------------ */
@@ -215,9 +217,11 @@ static void add_spot(uint32_t word, unsigned stretch, unsigned size, unsigned pa
 static void forget_spots(void) { spot_count = 0; memset(spot_slots, 0, sizeof spot_slots); }
 
 /* An address that only leads into the memory because the console leaves its upper bits out comes from a number that never
- * was one. */
+ * was one. But the lists for the GPU have addresses of 24 bits, and what goes through them uses those as they are. */
+static int short_addresses;
 static void look_at(uint32_t address) {
-    if (!plain_trial && address >> 21 != 0x80000000u >> 21 && (address & 0x1FFFFC00u) != 0x1F800000u) leave(NONSENSE, "an access to", address);
+    if (plain_trial || address >> 21 == 0x80000000u >> 21 || (address & 0x1FFFFC00u) == 0x1F800000u) return;
+    if (!short_addresses || address < PSX_KERNEL_END || address >= 0x200000u) leave(NONSENSE, "an access to", address);
 }
 
 void psx_spy_read(uint32_t address, uint32_t offset, int size, uint32_t pc) {
@@ -379,6 +383,56 @@ static int was_handed(uint32_t w) {
  * time, with nothing changed, shows what a native function has left there. The rest is the function's own doing, and in a
  * trial that may be something else. The stack is another one for ours: what a native function leaves there for whoever calls
  * it is seen to in `boundary`. */
+/* ---- a state of somebody's choice, for what no recorded run has been in (check.py --with) ---- */
+/* WHERE=VALUE, WHERE|=VALUE or WHERE&=VALUE, or @aN=VALUE for an argument. WHERE and VALUE are a number, aN for an argument, or
+ * [WHERE] for the word that lies there, with +NUMBER behind; WHERE may end with :1 or :2 for its size. Numbers are hexadecimal. */
+static const char *wishes[64];
+static unsigned wish_count, wished_arguments;
+static uint32_t wished_argument[4];
+
+static uint32_t wished(const char **at) {
+    uint32_t v;
+    char *end;
+    if (**at == '[') {
+        ++*at;
+        v = wished(at);
+        if (*(*at)++ != ']') goto unclear;
+        v = (v & 0x1FFFFFFFu) >= PSX_KERNEL_END ? *live(word_at(v)) : 0;
+    } else if (**at == 'a' && (*at)[1] >= '0' && (*at)[1] <= '3' && !strchr("0123456789abcdefABCDEF", (*at)[2] ? (*at)[2] : ' ')) {
+        v = registers[4 + (*at)[1] - '0'];
+        *at += 2;
+    } else {
+        v = (uint32_t)strtoul(*at, &end, 16);
+        if (end == *at) goto unclear;
+        *at = end;
+    }
+    while (**at == '+') { v += (uint32_t)strtoul(*at + 1, &end, 16); *at = end; }
+    return v;
+unclear:
+    fprintf(stderr, "check: what is `%s`?\n", *at);
+    exit(64);
+}
+
+static void grant_wishes(int both) {
+    wished_arguments = 0;
+    for (unsigned i = 0; i < wish_count; i++) {
+        const char *at = wishes[i];
+        int argument = *at == '@' ? at[2] - '0' : -1;
+        uint32_t where = argument < 0 ? wished(&at) : 0, size = 4;
+        if (argument >= 0) at += 3;
+        if (*at == ':') { size = (uint32_t)(at[1] - '0'); at += 2; }
+        char how = *at;
+        at += how == '=' ? 1 : 2;
+        uint32_t v = wished(&at);
+        if (argument >= 0) { wished_argument[argument & 3] = v; wished_arguments |= 1u << (argument & 3); continue; }
+        if ((where & 0x1FFFFFFFu) < PSX_KERNEL_END) continue;
+        uint32_t w = word_at(where), part = where & 3, mask = size == 4 ? 0xFFFFFFFFu : (size == 2 ? 0xFFFFu : 0xFFu) << 8 * part;
+        uint32_t old = (*live(w) & mask) >> 8 * part;
+        v = how == '|' ? v | old : how == '&' ? v & old : v;
+        put(w, (*live(w) & ~mask) | (v << 8 * part & mask), both);
+    }
+}
+
 static void prepare(const stretch *s, unsigned number, int both) {
     for (uint32_t i = 0; s && i < s->count; i++) {
         uint32_t w = s->reads[2 * i] & 0xFFFFFFu, v = s->reads[2 * i + 1];
@@ -386,6 +440,7 @@ static void prepare(const stretch *s, unsigned number, int both) {
         if (number && who == THEIRS && !now->count) by_native[s->first + i] = *live(w) != v;
         if (by_native[s->first + i]) put(w, v, both);
     }
+    if (!number && wish_count) grant_wishes(both);
     for (unsigned i = 0; i < now->count; i++) {
         const spot *p = &now->at[i];
         if (p->word >= SPY_WORDS || p->stretch != number) continue;
@@ -394,11 +449,31 @@ static void prepare(const stretch *s, unsigned number, int both) {
     }
 }
 
+/* ---- where ours has written ------------------------------------------------------------------------------------------------------------ */
+/* Its writes are not watched one by one. The memory is locked while it runs, and a page is opened as something is written
+ * there: then only those few are looked through, not all of the memory. */
+static uint8_t opened[SPY_PAGES];
+
+static void lock_memory(int locked) {
+    memset(opened, 0, sizeof opened);
+    if (mprotect(psx_ram, 4 * SPY_RAM_WORDS, locked ? PROT_READ : PROT_READ | PROT_WRITE)) { perror("mprotect"); exit(71); }
+}
+static int open_page(const void *at) {
+    size_t offset = (size_t)((const uint8_t *)at - psx_ram);
+    if ((const uint8_t *)at < psx_ram || offset >= 4 * SPY_RAM_WORDS) return 0;
+    opened[offset / SPY_PAGE] = 1;
+    return !mprotect(psx_ram + offset / SPY_PAGE * SPY_PAGE, SPY_PAGE, PROT_READ | PROT_WRITE);
+}
+static void lock_page(uint32_t page) {
+    opened[page] = 0;
+    mprotect(psx_ram + page * SPY_PAGE, SPY_PAGE, PROT_READ);
+}
+
 /* ---- comparing ---------------------------------------------------------------------------------------------------------------------- */
 static unsigned differences, current_sample;        /* of the function at hand */
 static unsigned long current_trial;
 typedef struct difference { const char *what; unsigned at; uint32_t place, theirs, mine; } difference;
-static difference found[MOST_FOUND], alone[MOST_FOUND];         /* in the trial at hand; by the original alone */
+static difference found[MOST_FOUND];                /* in the trial at hand */
 static unsigned found_count;
 
 static void differs(const char *what, uint32_t place, uint32_t theirs, uint32_t mine) {
@@ -415,14 +490,15 @@ static int same_place(uint32_t theirs, uint32_t mine) {
 /* The mirror follows what ours has changed. What theirs left alone differs then, if anybody wants to know. */
 static void follow(uint32_t mark, int say) {
     for (uint32_t p = 0; p < SPY_WORDS; p += SPY_PAGE / 4) {
-        uint32_t words = p + SPY_PAGE / 4 <= SPY_WORDS ? SPY_PAGE / 4 : SPY_WORDS - p;
-        if (!memcmp(live(p), kept(p), 4 * words)) continue;
+        uint32_t words = p + SPY_PAGE / 4 <= SPY_WORDS ? SPY_PAGE / 4 : SPY_WORDS - p, page = 4 * p / SPY_PAGE;
+        if (p < SPY_RAM_WORDS && !opened[page]) continue;
         for (uint32_t w = p; w < p + words; w++) {
             if (*live(w) == *kept(w)) continue;
             if (say && wrote_in[w] != mark && counts(w)) differs("untouched", address_of(w), *kept(w), *live(w));
             add(&undo, w, *kept(w));
             *kept(w) = *live(w);
         }
+        if (p < SPY_RAM_WORDS) lock_page(page);
     }
 }
 
@@ -600,8 +676,14 @@ static psx_func *port_of;                           /* by number in spy_function
 
 void spy_enter(psx_cpu *c, psx_func original, unsigned which) {
     see_stack(c);
+    if (littered)                                   /* what a function finds there may be from one before it in the same call */
+        for (uint32_t w = stack_low, top = word_at(c->r[29]); w < top; w++) put(w, random_word(), 1);
     if (who == OURS && !littered && port_of[which]) port_of[which](c);
     else original(c);
+    if (who == THEIRS && bound_count && port_never_returns(spy_functions[which].address)) {
+        cut_at = bound_count;                       /* in the game its last native call was the end */
+        leave(DONE, "cut", 0);
+    }
 }
 
 static psx_func find(uint32_t address) {
@@ -676,7 +758,9 @@ void psx_write_slow(psx_cpu *c, uint32_t a, uint32_t value, int size, uint32_t p
 }
 
 static volatile sig_atomic_t ticks;
-static void on_signal(int number) {
+static void on_signal(int number, siginfo_t *info, void *context) {
+    (void)context;
+    if (number == SIGSEGV && who == OURS && open_page(info->si_addr)) return;
     if (number == SIGALRM) {
         if (who == IDLE || ++ticks < 6) return;
         leave(CRASHED, "it goes on for ever", 0);
@@ -690,7 +774,8 @@ static psx_cpu cpu;
 
 static void start_registers(void) {
     memset(&cpu, 0, sizeof cpu);
-    for (unsigned i = 0; i < 32; i++) cpu.r[i] = i >= 4 && i < 8 ? changed(ARGUMENT + i, registers[i]) : registers[i];
+    for (unsigned i = 0; i < 32; i++) cpu.r[i] = registers[i];
+    for (unsigned i = 0; i < 4; i++) cpu.r[4 + i] = changed(ARGUMENT + 4 + i, wished_arguments >> i & 1 ? wished_argument[i] : registers[4 + i]);
     cpu.hi = registers[32];
     cpu.lo = registers[33];
     memcpy(cpu.gte_data, registers + 34, sizeof cpu.gte_data);
@@ -732,7 +817,7 @@ static int run_theirs(psx_func original, unsigned which) {
     pointed_count = 4;
     stack_low = word_at(registers[29]);
     stack_top = stack_low + spy_shapes[which].stacked / 4;
-    plain_trial = !now->count && registers != made_up_registers;
+    plain_trial = !now->count && !wish_count && registers != made_up_registers;
     prepare(&stretches[0], 0, 1);
     start_registers();
     typed_count = 0;
@@ -788,6 +873,7 @@ static int run_ours(unsigned which, psx_func original) {
     }
     psx_next_event = 40000000;
     bound_next = 0;
+    lock_memory(1);
     who = OURS;
     psx_spying = 1;
     int code = sigsetjmp(out_of_it, 1);
@@ -808,12 +894,13 @@ static int run_ours(unsigned which, psx_func original) {
     }
     who = IDLE;
     psx_spying = littered = 0;
+    if (code == DIFFERENT) follow(0, 0);
+    lock_memory(0);
     if (code == CRASHED || code == NONSENSE) {
         differs("stop", 0, 0, 0);
         undo.count = 0;
         return -1;
     }
-    if (code == DIFFERENT) follow(0, 0);
     put_back_all();
     return 0;
 }
@@ -849,7 +936,7 @@ static uint32_t other_value(const spy_shape *s, uint32_t v, unsigned bits) {
         int32_t is = (int32_t)(value << (32 - bits)) >> (32 - bits), was = (int32_t)(v << (32 - bits)) >> (32 - bits);
         uint32_t far = is < 0 ? 0u - (uint32_t)is : (uint32_t)is, before = was < 0 ? 0u - (uint32_t)was : (uint32_t)was;
         if ((is >= 0 || was < 0 || is == -1) && (far < 0x10000 || far <= 4 * before)) return value;
-        if (!random_below(8)) return value;
+        if (far < 0x1000000 && !random_below(8)) return value;
     }
     return value;
 }
@@ -1031,6 +1118,13 @@ static sample borrow(unsigned which) {
 static void load_sample(const sample *s) {
     load_image(s->from, s->words[4]);
     undo.count = 0;
+    /* The image is a little older than the call. What never changes is seen to at once, wherever the call reads it: in a trial
+     * the function may ask for it sooner. */
+    for (unsigned i = stretch_count; i--;)
+        for (uint32_t k = 0; k < stretches[i].count; k++) {
+            uint32_t w = stretches[i].reads[2 * k] & 0xFFFFFFu;
+            if (port_never_changes(address_of(w))) *kept(w) = *live(w) = stretches[i].reads[2 * k + 1];
+        }
 }
 
 static void begin_sample(const sample *s) {
@@ -1084,31 +1178,35 @@ static unsigned leftover_count;
 
 static int is_memory(const difference *d) { return !strcmp(d->what, "memory") || !strcmp(d->what, "untouched"); }
 
-/* Of what was found, only that stays which the original does not make of leftovers. */
+/* Of what was found, only that stays which the original does not make of leftovers. What it makes of them may be the same by
+ * chance, if it only asks whether they are larger than something: so it gets a few others. */
 static void without_leftovers(psx_func original, unsigned which, const sample *from) {
     static difference ours[MOST_FOUND];
     static char ours_stopped[sizeof why];
-    unsigned count = found_count, k = 0;
+    unsigned count = found_count;
     memcpy(ours, found, count * sizeof *ours);
     memcpy(ours_stopped, why, sizeof why);
-    prepare(&stretches[0], 0, 1);
-    if (run_ours(which, original)) load_sample(from);
-    unsigned many = found_count;
-    memcpy(alone, found, many * sizeof *alone);
-    int other_way = 0;
-    for (unsigned i = 0; i < many; i++) other_way |= !strcmp(alone[i].what, "call") || !strcmp(alone[i].what, "stop");
-    for (unsigned i = 0; i < count && !other_way; i++) {
-        const difference *d = &ours[i];
-        unsigned e = 0;
-        while (e < many && !(alone[e].at == d->at && alone[e].place == d->place &&
-                             (is_memory(d) ? is_memory(&alone[e]) : !strcmp(d->what, alone[e].what)))) e++;
-        if (e == many) { found[k++] = *d; continue; }
-        if (!is_memory(d)) continue;
-        unsigned l = 0;
-        while (l < leftover_count && leftovers[l] != d->place) l++;
-        if (l == leftover_count && l < sizeof leftovers / sizeof leftovers[0]) leftovers[leftover_count++] = d->place;
+    for (int tries = 0; tries < 4 && count; tries++) {
+        prepare(&stretches[0], 0, 1);
+        if (run_ours(which, original)) load_sample(from);
+        unsigned k = 0;
+        int other_way = 0;
+        for (unsigned i = 0; i < found_count; i++) other_way |= !strcmp(found[i].what, "call") || !strcmp(found[i].what, "stop");
+        for (unsigned i = 0; i < count && !other_way; i++) {
+            const difference d = ours[i];
+            unsigned e = 0;
+            while (e < found_count && !(found[e].at == d.at && found[e].place == d.place &&
+                                        (is_memory(&d) ? is_memory(&found[e]) : !strcmp(d.what, found[e].what)))) e++;
+            if (e == found_count) { ours[k++] = d; continue; }
+            if (!is_memory(&d)) continue;
+            unsigned l = 0;
+            while (l < leftover_count && leftovers[l] != d.place) l++;
+            if (l == leftover_count && l < sizeof leftovers / sizeof leftovers[0]) leftovers[leftover_count++] = d.place;
+        }
+        count = k;
     }
-    found_count = k;
+    memcpy(found, ours, count * sizeof *ours);
+    found_count = count;
     memcpy(why, ours_stopped, sizeof why);
 }
 
@@ -1130,6 +1228,8 @@ static void check_function(unsigned which, unsigned long trials) {
     const port_shape *types = shape_at(spy_functions[which].address, spy_functions[which].module);
     memset(covered, 0, sizeof covered);
     differences = leftover_count = 0;
+    short_addresses = 0;
+    for (unsigned i = 0; i < s->constants; i++) short_addresses |= spy_constants[s->first_constant + i] == 0xFF0000u;
     if (!port_of[which] || !original) { printf("N %u\n", which); return; }
     for (unsigned n = 0; n < count + borrowed && differences < MOST_SHOWN; n++) {
         unsigned seed_count = 1;
@@ -1152,7 +1252,10 @@ static void check_function(unsigned which, unsigned long trials) {
                 put_back_all();
                 if (code == DONE) break;
             }
-            if (tries == 60) continue;
+            if (tries == 60) {
+                if (!compared && n == count + borrowed - 1) printf("W %u %s\n", which, why);
+                continue;
+            }
         }
         unsigned long share = trials / (count + borrowed) + 1;
         for (unsigned long t = 0; t <= share && differences < MOST_SHOWN; t++) {
@@ -1161,7 +1264,7 @@ static void check_function(unsigned which, unsigned long trials) {
             if (t && !p.count) { if (spot_count) continue; break; }
             now = &p;
             current_trial = t;
-            plain_trial = !p.count && registers != made_up_registers;
+            plain_trial = !p.count && !wish_count && registers != made_up_registers;
             if (makes_no_sense(which)) { senseless++; continue; }
             int code = run_theirs(original, which);
             if (code != DONE) {
@@ -1288,13 +1391,14 @@ int main(int argc, char **argv) {
         if (argv[i][1] == 'n') trials = strtoul(argv[i + 1], NULL, 10);
         else if (argv[i][1] == 's') chance = (uint32_t)strtoul(argv[i + 1], NULL, 10) * 2u + 1u;
         else if (argv[i][1] == 'd') out = argv[i + 1];
+        else if (argv[i][1] == 'w' && wish_count < sizeof wishes / sizeof wishes[0]) wishes[wish_count++] = argv[i + 1];
     }
     if (i == argc) { fprintf(stderr, "check: which file of calls?\n"); return 64; }
     setvbuf(stdout, NULL, _IOFBF, 1 << 16);
     port_cpu = &cpu;
     stack_t alternative = {.ss_sp = malloc(1 << 16), .ss_size = 1 << 16};
     sigaltstack(&alternative, NULL);
-    struct sigaction act = {.sa_handler = on_signal, .sa_flags = SA_ONSTACK | SA_NODEFER};
+    struct sigaction act = {.sa_sigaction = on_signal, .sa_flags = SA_ONSTACK | SA_NODEFER | SA_SIGINFO};
     static const int caught[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGALRM};
     for (unsigned k = 0; k < sizeof caught / sizeof caught[0]; k++) sigaction(caught[k], &act, NULL);
     struct itimerval tick = {{0, 100000}, {0, 100000}};

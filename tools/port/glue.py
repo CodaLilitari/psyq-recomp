@@ -43,6 +43,7 @@ LIMIT = re.compile(rf"\b(\w+): ({NUMBER}) to ({NUMBER})\b")
 DATA_LINE = re.compile(r"^DATA\(((?:\w+:)?[0-9a-fA-F]{8}), (.+)\)[ \t]*(?://.*|/\*.*\*/)?$", re.M)
 GONE_LINE = re.compile(r"^GONE\(((?:\w+:)?[0-9a-fA-F]{8}), \"(.+)\"\)", re.M)
 HOST_LINE = re.compile(r"^HOST\(((?:\w+:)?[0-9a-fA-F]{8}), (\w+)\)", re.M)
+STATE_LINE = re.compile(r"^CHECK_WITH\((\w+),((?:\s*\"[^\"\n]+\",?)+)\s*\)", re.M)
 STRUCTURE = re.compile(r"^struct (\w+) \{(?:([^\n]*)\};|(.*?)^\};)", re.M | re.S)
 FIELD_LINE = re.compile(r"^\s*FIELD\((0x[0-9a-fA-F]+), (.+)\)[ \t]*(?://.*|/\*.*)?$", re.M)
 SIZE_LINE = re.compile(r"^\s*SIZE\((\w+)\)", re.M)
@@ -127,8 +128,8 @@ def without_comments(text: str) -> str:
     return re.sub(r"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])+'", blank, text, flags=re.S)
 
 
-def definitions(text: str) -> dict[str, int]:
-    """{name of a function that a C file defines: line}"""
+def definitions(text: str) -> dict[str, tuple[int, bool]]:
+    """{name of a function that a C file defines: (line, whether it is static)}"""
     plain, found, depth = without_comments(text), {}, 0
     plain = re.sub(r"^[ \t]*#(?:[^\n]*\\\n)*[^\n]*", lambda m: re.sub(r"[^\n]", " ", m[0]), plain, flags=re.M)
     for m in re.finditer(r"[{}]|\b(\w+)\s*\(", plain):
@@ -140,7 +141,8 @@ def definitions(text: str) -> dict[str, int]:
                 level += (plain[i] == "(") - (plain[i] == ")")
                 i += 1
             if re.match(r"\s*\{", plain[i:i + 200]):
-                found[m[1]] = plain.count("\n", 0, m.start()) + 1
+                before = re.split(r"[;}]", plain[max(0, m.start() - 200):m.start()])[-1]
+                found[m[1]] = plain.count("\n", 0, m.start()) + 1, bool(re.search(r"\bstatic\b", before))
     return found
 
 
@@ -226,7 +228,12 @@ class Symbols:
                 self.data[key] = self.data_by_name[datum.name] = datum
         self._lay_out()
         for path in self.sources():
-            for name, line in definitions(path.read_text(encoding="utf-8")).items():
+            for name, (line, static) in definitions(path.read_text(encoding="utf-8")).items():
+                if static:
+                    if name in self.by_name:
+                        raise HeaderError(f"{path.name}:{line}: {name} is static, and a function of the game in "
+                                          f"{self.functions[self.by_name[name]].header} has the same name")
+                    continue
                 if name in self.defined and name in self.by_name:
                     other = self.defined[name]
                     raise HeaderError(f"{path.name}:{line}: {name} is in {other[0].name}:{other[1]} already")
@@ -234,6 +241,12 @@ class Symbols:
         self.ported = {key for key, f in self.functions.items() if f.name in self.defined}
         self.called_as = {self.by_name[name] for path in self.sources()
                           for name in CALLED_AS.findall(without_comments(path.read_text(encoding="utf-8"))) if name in self.by_name}
+        self.states: dict[str, list[tuple[str, ...]]] = {}                  # function: what else the check shall set
+        for path in self.sources():
+            for m in STATE_LINE.finditer(path.read_text(encoding="utf-8")):
+                if m[1] not in self.by_name:
+                    raise HeaderError(f"{path.name}: CHECK_WITH({m[1]}, ...): no prototype has that name")
+                self.states.setdefault(m[1], []).append(tuple(re.findall(r"\"([^\"]+)\"", m[2])))
         for key in self.gone:
             if key in self.functions:
                 raise HeaderError(f"{self.functions[key].header}: {self.functions[key].name} is gone and has a prototype")
@@ -387,7 +400,7 @@ def names_header(symbols: Symbols) -> str:
     lines += [f"{as_called(symbols.functions[key]).prototype};\n" for key in sorted(symbols.called_as)]
     for d in sorted(symbols.data.values(), key=lambda d: d.key):
         kind = f"{d.type} (*){d.dimensions}" if d.dimensions else f"{d.type} *"
-        lines.append(f"#define {d.name} (*({kind})port_ram(0x{d.key & MASK:08X}u))\n")
+        lines.append(f"#define {d.name} (*({kind})port_ram(0x{d.key & MASK:08X}u))\n#define ADDRESS_{d.name} 0x{d.key & MASK:08X}u\n")
     for f in sorted(symbols.functions.values(), key=lambda f: f.key):
         lines.append(f"#define FUNCTION_{f.name} 0x{f.key & MASK:08X}u\n")
     return "".join(lines) + "#endif\n"
