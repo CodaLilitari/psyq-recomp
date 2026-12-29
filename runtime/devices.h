@@ -172,6 +172,7 @@ typedef struct psx_gpu_hw_draw_state {
 
 typedef struct psx_gpu_hw_display_info {
     uint32_t x, y, w, h;
+    uint32_t lines;      /* what fills a television's height: 240 or 256, twice that interlaced */
     uint8_t rgb24;
     uint8_t disabled;
 } psx_gpu_hw_display_info;
@@ -192,6 +193,7 @@ typedef struct psx_gpu_hw_sink {
 extern const psx_gpu_hw_sink *psx_gpu_hw;
 void psx_gpu_flush_draws(void);  /* guest thread only, before handing off a recorded frame */
 void psx_gpu_get_display_info(psx_gpu_hw_display_info *out);
+float psx_gpu_display_shape(const psx_gpu_hw_display_info *d);   /* width / height as a television shows it */
 uint32_t psx_dma_read(psx_cpu *c, uint32_t physical, int size);
 void psx_dma_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_dma_reset(void);

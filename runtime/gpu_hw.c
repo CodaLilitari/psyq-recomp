@@ -1571,7 +1571,7 @@ static void keep_picture(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
     cti.clear_color = (SDL_FColor){0.0f, 0.0f, 0.0f, 1.0f};
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, &cti, 1, NULL);
     if (!rp) return;
-    psx_gpu_hw_display_info part = {op->x, op->y, op->w, op->h, 0, 0};
+    psx_gpu_hw_display_info part = {.x = op->x, .y = op->y, .w = op->w, .h = op->h};
     paint_part(ctx, cmd, rp, ctx->present_rgba_pipe, ctx->samp_nearest, &part);
     SDL_EndGPURenderPass(rp);
 }
@@ -1997,14 +1997,16 @@ static void encode_present(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd,
 
     SDL_GPUViewport vp = {0.0f, 0.0f, (float)tw, (float)th, 0.0f, 1.0f};
     if (apply_aspect && ctx->last_disp.w > 0 && ctx->last_disp.h > 0) {
-        float target_ar = 4.0f / 3.0f;
-        if (ctx->cfg.aspect == PSX_ASPECT_16_9_WIDE) {
+        float target_ar = psx_gpu_display_shape(&ctx->last_disp);
+        if (ctx->cfg.aspect == PSX_ASPECT_NATIVE) {
+            target_ar = (float)ctx->last_disp.w / (float)ctx->last_disp.h;
+        } else if (target_ar > 1.34f) {
+            /* A movie in cinema format is wide already: as large as it fits, never stretched */
+        } else if (ctx->cfg.aspect == PSX_ASPECT_16_9_WIDE) {
             /* Bars beside 24-bit MDEC FMVs, and beside 2D menus and title screens the port did not arrange itself */
-            target_ar = (ctx->last_disp.rgb24 || (ctx->frames_since_3d >= 6 && !ctx->fills_wide)) ? (4.0f / 3.0f) : (16.0f / 9.0f);
+            if (!ctx->last_disp.rgb24 && (ctx->frames_since_3d < 6 || ctx->fills_wide)) target_ar = 16.0f / 9.0f;
         } else if (ctx->cfg.aspect == PSX_ASPECT_16_9) {
             target_ar = 16.0f / 9.0f;
-        } else if (ctx->cfg.aspect == PSX_ASPECT_NATIVE) {
-            target_ar = (float)ctx->last_disp.w / (float)ctx->last_disp.h;
         }
         float win_ar = (float)tw / (float)th;
         if (win_ar > target_ar) {
@@ -2096,16 +2098,8 @@ int psx_gpu_hw_step(psx_gpu_hw_ctx *ctx, int present_now) {
     return work_idx >= 0 ? 1 : 0;
 }
 
-int psx_gpu_hw_write_ppm(psx_gpu_hw_ctx *ctx, FILE *out) {
-    if (!ctx || !out) return 1;
-    /* Drain any final recorded frame before readback. */
-    psx_gpu_hw_step(ctx, 0);
-
-    uint32_t w = ctx->last_disp.w ? ctx->last_disp.w : 320u;
-    uint32_t h = ctx->last_disp.h ? ctx->last_disp.h : 240u;
-    uint32_t scale = ctx->last_disp.rgb24 ? 1u : (uint32_t)ctx->cfg.res_scale;
-    uint32_t pw = w * scale;
-    uint32_t ph = h * scale;
+/* The picture as it is drawn, or in a window of pw x ph pixels. */
+static int write_picture(psx_gpu_hw_ctx *ctx, FILE *out, uint32_t pw, uint32_t ph, int in_window) {
     uint32_t bytes = pw * ph * 4u;
 
     SDL_GPUTextureCreateInfo ti;
@@ -2137,7 +2131,7 @@ int psx_gpu_hw_write_ppm(psx_gpu_hw_ctx *ctx, FILE *out) {
         SDL_ReleaseGPUTransferBuffer(ctx->dev, dl);
         return 1;
     }
-    encode_present(ctx, cmd, rt, pw, ph, ctx->present_rgba_pipe, 0);
+    encode_present(ctx, cmd, rt, pw, ph, ctx->present_rgba_pipe, in_window);
 
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     SDL_GPUTextureRegion src = {rt, 0, 0, 0, 0, 0, pw, ph, 1};
@@ -2178,6 +2172,21 @@ int psx_gpu_hw_write_ppm(psx_gpu_hw_ctx *ctx, FILE *out) {
     SDL_ReleaseGPUTexture(ctx->dev, rt);
     SDL_ReleaseGPUTransferBuffer(ctx->dev, dl);
     return rc;
+}
+
+int psx_gpu_hw_write_ppm(psx_gpu_hw_ctx *ctx, FILE *out) {
+    if (!ctx || !out) return 1;
+    psx_gpu_hw_step(ctx, 0);                         /* drain any final recorded frame before readback */
+    uint32_t w = ctx->last_disp.w ? ctx->last_disp.w : 320u;
+    uint32_t h = ctx->last_disp.h ? ctx->last_disp.h : 240u;
+    uint32_t scale = ctx->last_disp.rgb24 ? 1u : (uint32_t)ctx->cfg.res_scale;
+    return write_picture(ctx, out, w * scale, h * scale, 0);
+}
+
+int psx_gpu_hw_write_window(psx_gpu_hw_ctx *ctx, FILE *out, uint32_t w, uint32_t h) {
+    if (!ctx || !out || !w || !h || w > 8192u || h > 8192u) return 1;
+    psx_gpu_hw_step(ctx, 0);
+    return write_picture(ctx, out, w, h, 1);
 }
 
 /* ---- live runtime setters --------------------------------------------------------------------- */

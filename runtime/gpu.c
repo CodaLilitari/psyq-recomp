@@ -284,6 +284,8 @@ static int draw_y2(void) { return (int)((draw_env[4] >> 10) & vram_h_mask()); }
 static int draw_off_x(void) { return s11(draw_env[5]); }
 static int draw_off_y(void) { return s11(draw_env[5] >> 11); }
 
+static int interlaced_480(void) { return ((stat_bits >> 19) & 1) && ((stat_bits >> 22) & 1); }
+
 static void display_rect(uint32_t *dx, uint32_t *dy, uint32_t *w, uint32_t *h) {
     uint32_t start = display[5] & 0xFFFFFFu;
     *dx = start & 0x3FF;
@@ -291,7 +293,7 @@ static void display_rect(uint32_t *dx, uint32_t *dy, uint32_t *w, uint32_t *h) {
     *w = psx_gpu_hres_dots();
     uint32_t range = display[7] & 0xFFFFFFu;
     *h = range ? ((range >> 10) & 0x3FF) - (range & 0x3FF) : 0;
-    int interlace480 = ((stat_bits >> 19) & 1) && ((stat_bits >> 22) & 1);
+    int interlace480 = interlaced_480();
     if (interlace480 && *h && *h <= 256) *h *= 2;
     if (!*h || *h > 512u) *h = interlace480 ? 480 : 240;
 }
@@ -301,7 +303,7 @@ static const int8_t dither_table[4][4] = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1
 /* One pixel of a primitive: clip, display-area and mask rules, semi-transparency, dither. */
 static void plot(int x, int y, col f, int semi, int abr, int dither, int tex_bit15) {
     if (x < draw_x1() || x > draw_x2() || y < draw_y1() || y > draw_y2()) return;
-    int interlace480 = ((stat_bits >> 19) & 1) && ((stat_bits >> 22) & 1);
+    int interlace480 = interlaced_480();
     if (!((draw_env[1] >> 10) & 1) && !interlace480) { /* drawing to display area prohibited (240p) */
         uint32_t dx, dy, dw, dh;
         display_rect(&dx, &dy, &dw, &dh);
@@ -880,8 +882,16 @@ void psx_gpu_get_display_info(psx_gpu_hw_display_info *out) {
     out->y = dy;
     out->w = w;
     out->h = h;
+    out->lines = (((stat_bits >> 20) & 1u) ? 256u : 240u) << interlaced_480();
     out->rgb24 = (uint8_t)((stat_bits >> 21) & 1u);
     out->disabled = (uint8_t)((stat_bits >> 23) & 1u);
+}
+
+/* Whatever the number of its pixels, a full picture is 4:3. One with far fewer lines is a movie in cinema format, and a
+ * television leaves the rest black. A few lines less are what its frame hides anyway: such a picture counts as full. */
+float psx_gpu_display_shape(const psx_gpu_hw_display_info *d) {
+    float full = 4.0f / 3.0f;
+    return d->h && d->h * 6u < d->lines * 5u ? full * (float)d->lines / (float)d->h : full;
 }
 
 void psx_gpu_read_display(uint32_t *rgba, uint32_t *width, uint32_t *height) {

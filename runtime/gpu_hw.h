@@ -61,6 +61,9 @@ int psx_gpu_hw_step(psx_gpu_hw_ctx *ctx, int present_now);
  * or disp_w x disp_h in 24-bit mode). Returns 0 on success. */
 int psx_gpu_hw_write_ppm(psx_gpu_hw_ctx *ctx, FILE *out);
 
+/* The same as a window of w x h pixels shows it: in its shape on a television or in the wide view, with black bars. */
+int psx_gpu_hw_write_window(psx_gpu_hw_ctx *ctx, FILE *out, uint32_t w, uint32_t h);
+
 /* Live configuration controls (call on main thread). */
 void psx_gpu_hw_set_res_scale(psx_gpu_hw_ctx *ctx, int scale);
 void psx_gpu_hw_set_filter(psx_gpu_hw_ctx *ctx, int linear);

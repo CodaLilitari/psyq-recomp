@@ -1,14 +1,15 @@
 /* psyq-recomp runtime: play a recompiled PS-X EXE in a window (SDL3).
  *
  *     play GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] [--report FILE]
- *                   [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]
+ *                   [--frame FILE.ppm] [--frame-window WxH] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]
  *                   [--scale N] [--fullscreen] [--title TEXT] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd]
  *
  * The guest runs on its own thread (the same load and start as headless.c); the SDL thread owns the
  * window and the pad. Each vblank the guest thread snapshots the display area for the window, takes
  * the pad state, and paces itself to the model's frame length, so a run stays deterministic in
  * virtual time just as headless runs are: --frames with --frame (and SDL's dummy drivers) gives a
- * frame byte-identical to headless's. The SPU mix goes to an SDL audio stream through
+ * frame byte-identical to headless's. With --frame-window it is the picture a window of that size shows,
+ * bars included (hardware renderer). The SPU mix goes to an SDL audio stream through
  * psx_spu_sink unless --mute. Closing the window ends the process, guest thread and all.
  *
  * Keyboard: arrows are the D-pad; Z Cross, X Circle, A Square, S Triangle, Q/E L1/R1, 1/3 L2/R2,
@@ -113,6 +114,7 @@ static void apply_mouse_script(uint64_t frame) {
 static SDL_Mutex *lock;
 static uint32_t framebuf[1024 * 512], scratch[1024 * 512];
 static uint32_t fb_w, fb_h;
+static float fb_shape;                /* width / height on a television */
 static int fb_new;
 static float mouse_raw_dx, mouse_raw_dy, mouse_raw_wheel;
 static uint32_t mouse_raw_buttons;
@@ -252,11 +254,14 @@ static void on_frame(uint64_t frame) {
         psx_gpu_hw_submit_frame(gpu_hw);
     } else {
         uint32_t w, h;
+        psx_gpu_hw_display_info area;
         psx_gpu_read_display(scratch, &w, &h);
+        psx_gpu_get_display_info(&area);
         SDL_LockMutex(lock);
         memcpy(framebuf, scratch, (size_t)w * h * 4);
         fb_w = w;
         fb_h = h;
+        fb_shape = psx_gpu_display_shape(&area);
         fb_new = 1;
         SDL_UnlockMutex(lock);
     }
@@ -556,7 +561,7 @@ static void capture_mouse(SDL_Window *window, int enable) {
 
 static int usage(void) {
     fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--input2 FILE] [--poke FRAME:ADDRESS=VALUE] [--option NAME=VALUE] [--p2] [--gamepad-port 1|2] [--stick-dpad] [--mouse-script FILE] "
-                    "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm] [--stack ADDR] "
+                    "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm [--frame-window WxH]] [--stack ADDR] "
                     "[--waits N] [--frames N] [--budget CYCLES] [--scale N] [--fullscreen] [--title TEXT] [--mute] [--unthrottled] "
                     "[--card FILE.mcd] [--card2 FILE.mcd] [--disable-device NAMES] [--instant-cd] "
                     "[--host [ADDR:]PORT] [--join HOST[:PORT]] [--relay HOST[:PORT] --room CODE [--relay-host]] "
@@ -606,6 +611,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--agent-stdio")) return run_agent(argc, argv, 1);
     }
     const char *report = NULL, *frame = NULL, *gpu_driver = NULL;
+    unsigned frame_w = 0, frame_h = 0;    /* 0: as drawn */
     const char *dump_tex_dir = NULL, *tex_pack_dir = NULL;
     unsigned n_audio_dirs = 0;
     const char *audio_dirs[8], *dump_audio_dir = NULL;
@@ -646,6 +652,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--net-log") && i + 1 < argc) arg_net_log = argv[++i];
         else if (!strcmp(argv[i], "--mouse-script") && i + 1 < argc) { arg_mscript = argv[++i]; use_mouse = 1; }
         else if (!strcmp(argv[i], "--frame") && i + 1 < argc) frame = argv[++i];
+        else if (!strcmp(argv[i], "--frame-window") && i + 1 < argc) {
+            if (sscanf(argv[++i], "%4ux%4u", &frame_w, &frame_h) != 2 || !frame_w || !frame_h) return usage();
+        }
         else if (!strcmp(argv[i], "--vram-in") && i + 1 < argc) arg_vram_in = argv[++i];
         else if (!strcmp(argv[i], "--vram-out") && i + 1 < argc) arg_vram_out = argv[++i];
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) {
@@ -853,6 +862,7 @@ int main(int argc, char **argv) {
 
     SDL_Texture *texture = NULL;
     uint32_t tex_w = 0, tex_h = 0;
+    float tex_shape = 0;
     uint64_t last_present_ns = 0, last_title_ns = 0;
     int running = 1, announced = 0;
     while (running) {
@@ -943,15 +953,15 @@ int main(int argc, char **argv) {
             int fresh = 0;
             SDL_LockMutex(lock);
             if (fb_new) {
-                if (fb_w != tex_w || fb_h != tex_h) {
+                if (fb_w != tex_w || fb_h != tex_h || fb_shape != tex_shape) {
                     if (texture) SDL_DestroyTexture(texture);
                     texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
                                                 (int)fb_w, (int)fb_h);
                     if (texture) SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
                     tex_w = fb_w;
                     tex_h = fb_h;
-                    /* However many columns there are, the television shows them as 4:3. */
-                    SDL_SetRenderLogicalPresentation(renderer, (int)fb_h * 4 / 3, (int)fb_h,
+                    tex_shape = fb_shape;
+                    SDL_SetRenderLogicalPresentation(renderer, (int)((float)fb_h * fb_shape + 0.5f), (int)fb_h,
                                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
                 }
                 if (texture) SDL_UpdateTexture(texture, NULL, framebuf, (int)(fb_w * 4));
@@ -1003,10 +1013,13 @@ int main(int argc, char **argv) {
         FILE *ppm = fopen(frame, "wb");
         if (!ppm) { perror(frame); result = PSX_RUN_ERROR; goto cleanup; }
         if (gpu_hw) {
-            if (psx_gpu_hw_write_ppm(gpu_hw, ppm)) {
+            if (frame_w ? psx_gpu_hw_write_window(gpu_hw, ppm, frame_w, frame_h) : psx_gpu_hw_write_ppm(gpu_hw, ppm)) {
                 fprintf(stderr, "%s: GPU readback failed: %s\n", frame, SDL_GetError());
                 result = PSX_RUN_ERROR;
             }
+        } else if (frame_w) {
+            fprintf(stderr, "--frame-window needs the hardware renderer\n");
+            result = PSX_RUN_ERROR;
         } else psx_gpu_write_frame(ppm);
         if (finish_output(ppm, frame)) result = PSX_RUN_ERROR;
     }
