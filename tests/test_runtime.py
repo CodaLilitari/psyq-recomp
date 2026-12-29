@@ -2917,6 +2917,7 @@ class Runtime(unittest.TestCase):
         a.label("set_ws"); a.jr(RA); a.nop()
         a.label("rtps_cnt"); a.jr(RA); a.nop()
         a.label("observe"); a.jr(RA); a.nop()
+        a.label("unwidened"); a.jr(RA); a.nop()
         a.label("main")
         a.addiu(SP, SP, -32); a.sw(RA, 28, SP)
         a.li(S0, DATA)
@@ -2946,6 +2947,13 @@ class Runtime(unittest.TestCase):
         a.jal("rtps_cnt"); a.nop()
         a.sw(V0, 0x28, S0)
         a.addiu(A0, S0, 0x30); a.jal("observe"); a.nop()
+        # A routine that covers the whole picture may ask for the console's own projection in between
+        a.li(A0, 1); a.jal("unwidened"); a.nop()
+        a.gte(0x0280030)
+        a.swc2(12, 0x60, S0); a.swc2(13, 0x64, S0); a.swc2(14, 0x68, S0)
+        a.li(A0, 0); a.jal("unwidened"); a.nop()
+        a.gte(0x0280030)
+        a.swc2(12, 0x6C, S0)
         # Restore 1/1
         a.li(A0, 1); a.li(A1, 1); a.jal("set_ws"); a.nop()
         a.lw(RA, 28, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 32)
@@ -2954,8 +2962,11 @@ class Runtime(unittest.TestCase):
             "set_ws": "harness_gte_set_widescreen",
             "rtps_cnt": "harness_gte_rtps_count",
             "observe": "harness_projection",
+            "unwidened": "harness_projection_unwidened",
         })
         self.assertEqual(stop, 5, self.last_stderr)
+        self.assertEqual(ram[0x60:0x6C], ram[0x04:0x10])                 # as in 4:3
+        self.assertEqual(ram[0x6C:0x70], ram[0x18:0x1C])                 # and wide again
         u32 = lambda o: int.from_bytes(ram[o:o + 4], "little")  # noqa: E731
         s32 = lambda o: int.from_bytes(ram[o:o + 4], "little", signed=True)  # noqa: E731
         xy = lambda o: (int.from_bytes(ram[o:o + 2], "little", signed=True),  # noqa: E731

@@ -13,7 +13,7 @@ layout(set = 3, binding = 0) uniform PrimUniforms {
 
 layout(location = 0) in vec2 in_uv;
 layout(location = 1) in vec4 in_col;
-layout(location = 2) in vec2 in_vram;
+layout(location = 2) noperspective in vec2 in_vram;
 layout(location = 3) flat in uvec4 in_attr;
 
 layout(location = 0) out vec4 out_color;

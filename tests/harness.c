@@ -268,6 +268,7 @@ void harness_gte_set_widescreen(psx_cpu *c) {
     psx_gte_set_widescreen((int)c->r[4], (int)c->r[5]);
     c->r[2] = (uint32_t)psx_gte_widescreen_enabled();
 }
+void harness_projection_unwidened(psx_cpu *c) { psx_projection_unwidened = (int)c->r[4]; }
 void harness_gte_rtps_count(psx_cpu *c) {
     c->r[2] = (uint32_t)psx_gte_rtps_count();
 }

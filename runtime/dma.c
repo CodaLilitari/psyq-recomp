@@ -57,7 +57,7 @@ static void transfer(psx_cpu *c, int n) {
         uint32_t node = address;
         for (unsigned guard = 0; guard < 1u << 20; guard++) {
             uint32_t header = ram_word(node);
-            for (uint32_t i = 1; i <= header >> 24; i++) psx_gpu_gp0(ram_word(node + 4 * i));
+            for (uint32_t i = 1; i <= header >> 24; i++) psx_gpu_gp0_from(node + 4 * i, ram_word(node + 4 * i));
             moved += (header >> 24) + 1;
             if (header & 0x800000u) break;
             node = header & rmask4;
@@ -65,7 +65,7 @@ static void transfer(psx_cpu *c, int n) {
         madr[n] = 0x00FFFFFFu;
     } else if (n == 2) {
         for (uint32_t i = 0; i < words; i++, address += (uint32_t)step) {
-            if (from_ram) psx_gpu_gp0(ram_word(address));
+            if (from_ram) psx_gpu_gp0_from(address, ram_word(address));
             else { uint32_t v = psx_gpu_read(c, 0x1F801810u, 4); memcpy(psx_ram + (address & rmask4), &v, 4); }
         }
         moved = words;

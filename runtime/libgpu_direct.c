@@ -217,7 +217,7 @@ void psx_libgpu_direct_draw_prim(psx_cpu *c, uint32_t pc) {
     for (uint32_t i = 1; i <= count; i++) {
         uint32_t word;
         psx_guest_read(p + i * 4u, &word, 4u);
-        psx_gpu_gp0(word);
+        psx_gpu_gp0_from(p + i * 4u, word);
     }
     psx_note_progress();
 }

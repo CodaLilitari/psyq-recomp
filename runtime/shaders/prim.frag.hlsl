@@ -15,7 +15,7 @@ struct PSIn {
     float4 position : SV_Position;
     float2 uv       : TEXCOORD0;
     float4 col      : TEXCOORD1;
-    float2 vram     : TEXCOORD2;
+    noperspective float2 vram : TEXCOORD2;
     nointerpolation uint4 attr : TEXCOORD3;
 };
 

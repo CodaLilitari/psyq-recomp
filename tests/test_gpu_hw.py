@@ -59,6 +59,26 @@ class HardwareRenderer(unittest.TestCase):
                 i = 3 * (256 * y + x)
                 self.assertEqual(edited[i:i+3].hex(), rgb, (x, y))
             self.assertNotEqual(edited, baseline.split(b"\n", 3)[3])
+            # A quad shaded from 0 at x=10 to 255 at x=110. With its right edge four times as far away, the middle of
+            # the screen shows a fifth of the way along it. The position of the edges must not move.
+            red = lambda name, x, y=60: (work / name).read_bytes().split(b"\n", 3)[3][3 * (256 * y + x)]
+            for x, plain, leaning in [(12, 6, 2), (60, 129, 52), (85, 193, 111), (107, 249, 231)]:
+                self.assertAlmostEqual(red("upright.ppm", x), plain, delta=2, msg=f"plain at {x}")
+                self.assertAlmostEqual(red("leaning.ppm", x), leaning, delta=2, msg=f"in perspective at {x}")
+            for name in ("upright.ppm", "leaning.ppm"):
+                self.assertEqual([red(name, x) for x in (9, 110)], [0, 0], name)
+                self.assertEqual(red(name, 0x90, 0x28), 255, name)
+            # The kept picture has all bits of the colors, and what was painted over it later does not matter. Next to it
+            # the same texture as the game sees it. With nothing kept, that is shown everywhere.
+            for name, scale, row in [("kept.ppm", 1, ["010203", "090a0b", "111213", "191a1b"]),
+                                     ("kept2x.ppm", 2, ["010203", "090a0b", "111213", "191a1b"]),
+                                     ("unkept.ppm", 1, [None, None, "ffffff", "ffffff"])]:
+                rgb = (work / name).read_bytes().split(b"\n", 3)[3]
+                for y in (100, 101):
+                    for x, color in zip((208, 209, 210, 211, 216, 200), [*row, "ffffff", "ffffff"]):
+                        at = 3 * scale * (256 * scale * y + x)
+                        if color:
+                            self.assertEqual(rgb[at:at+3].hex(), color, f"{name} at ({x},{y})")
             for scale in (1, 2):
                 fmt, dims, depth, rgb = (work / f"{scale}x.ppm").read_bytes().split(b"\n", 3)
                 w, h = 256 * scale, 240 * scale

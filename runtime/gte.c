@@ -11,6 +11,7 @@
 #include "presentation.h"
 
 void (*psx_projection_hook)(const psx_projection *point);
+int psx_projection_unwidened;
 
 static volatile int gte_ws_num = 1;
 static volatile int gte_ws_den = 1;
@@ -277,6 +278,7 @@ static void rtps_one(gte *g, int which) {
     uint32_t n = unr_divide(g, g->k[26] & 0xFFFFu, (uint32_t)sz);
     int64_t proj_x = (int64_t)n * ir1;
     int ws_n = gte_ws_num, ws_d = gte_ws_den;
+    if (psx_projection_unwidened) ws_n = ws_d = 1;
     if (ws_n != ws_d) proj_x = (proj_x * ws_n) / ws_d;
     int64_t mac0 = store_mac0(g, proj_x + (int32_t)g->k[24]);
     int64_t sx = mac0 >> 16;

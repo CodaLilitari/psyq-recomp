@@ -4,6 +4,8 @@
 #include "presentation.h"
 #include "png_io.h"
 #include <SDL3/SDL_main.h>
+#include <stdlib.h>
+#include <string.h>
 
 /* No guest executable, scheduler or GTE needed. */
 uint8_t psx_ram[PSX_RAM_MAX_SIZE];
@@ -20,7 +22,7 @@ static void scene(void) {
     psx_gpu_reset();
     psx_gpu_gp1(0x03000000);                 /* enable display */
     psx_gpu_gp0(0xe1000500);                 /* draw to display, 15-bit texture page at (0,0) */
-    psx_gpu_gp0(0xe407ffff);
+    psx_gpu_gp0(0xe407ffff); psx_gpu_gp0(0xe5000000);
     psx_gpu_gp0(0x680000ff); psx_gpu_gp0(0x00080008);  /* red at (8,8) */
 
     /* Copy the rendered pixel to (16,8), then sample the original as a texture at (24,8). */
@@ -76,6 +78,74 @@ static void bend(psx_render_vertex *v, psx_render_edit *edits, uint32_t n) {
     }
 }
 
+/* A drawing list in main RAM: one shaded quad, dark at the left, red at the right, and a second command in
+ * the same packet. A direct command after it comes from nowhere. */
+static uint32_t traced[8], trace_count;
+static void listed(void) {
+    static const uint32_t words[] = {
+        0x0b000000u | 0xffffffu,
+        0x38000000, 0x002b0006, 0x000000ff, 0x002b006a, 0x00000000, 0x00530006, 0x000000ff, 0x0053006a,
+        0x6000ff00, 0x002b007c, 0x00080008,
+    };
+    memcpy(psx_ram + 0x1000, words, sizeof words);
+    psx_gpu_gp0(0xe3000402); psx_gpu_gp0(0xe40642bc); psx_gpu_gp0(0xe53fe804);   /* area (2,1)-(700,400), offset (4,-3) */
+    psx_gpu_direct_otag(0x80001000u);
+    psx_gpu_gp0(0x680000ff); psx_gpu_gp0(0x002b008c);
+}
+
+static void lean(psx_render_vertex *v, psx_render_edit *edits, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i, v += 3) {
+        if (trace_count < 8) traced[trace_count++] = edits[i].packet;
+        static const int16_t origin[2] = {4, -3}, area[4] = {2, 1, 700, 400};
+        if (memcmp(edits[i].origin, origin, sizeof origin) || memcmp(edits[i].area, area, sizeof area)) {
+            fprintf(stderr, "wrong drawing offset or area\n");
+            exit(1);
+        }
+        for (int j = 0; j < 3; ++j) {
+            if (v[j].w != 1.0f) { fprintf(stderr, "a recorded corner has depth %g\n", v[j].w); exit(1); }
+            if (edits[i].packet == 0x80001004u) v[j].w = v[j].x > 60 ? 4.0f : 1.0f;     /* the right edge is far away */
+            else if (!edits[i].packet) v[j].w = j ? 2.0f : -1.0f;                       /* not usable: drawn plain */
+        }
+    }
+}
+
+/* A game that reads its screen back and shows it as a texture. Its own copy is plain white here, so that the
+ * kept picture cannot be mistaken for it. The original gets painted over in the meantime. */
+static void shown_again(int keep) {
+    psx_gpu_reset();
+    psx_gpu_gp1(0x03000000);
+    psx_gpu_gp0(0xe1000500); psx_gpu_gp0(0xe407ffff); psx_gpu_gp0(0xe5000000);
+    for (uint32_t i = 0; i < 4; ++i) {                                              /* 010203 090a0b 111213 191a1b */
+        psx_gpu_gp0(0x60030201 + i * 0x080808); psx_gpu_gp0(0x006400c8 + i); psx_gpu_gp0(0x00020001);
+    }
+    if (keep) psx_render_keep(200, 100, 4, 2);
+    psx_gpu_gp0(0x60ffffff); psx_gpu_gp0(0x006400c8); psx_gpu_gp0(0x00020004);
+    psx_gpu_gp0(0xa0000000); psx_gpu_gp0(0x01000140); psx_gpu_gp0(0x00020004);
+    for (int i = 0; i < 4; ++i) psx_gpu_gp0(0xffffffff);
+    for (uint32_t x = 210; x <= 216; x += 6) {                                      /* added to black */
+        psx_gpu_gp0(0x2e808080);
+        psx_gpu_gp0(0x00640000 | x); psx_gpu_gp0(0x00000000);
+        psx_gpu_gp0(0x00640002 + x); psx_gpu_gp0(0x01350002);
+        psx_gpu_gp0(0x00660000 | x); psx_gpu_gp0(0x00000200);
+        psx_gpu_gp0(0x00660002 + x); psx_gpu_gp0(0x00000202);
+    }
+}
+
+/* The game shows only the right half of its picture. A neighbor at the left has the rest, off its texture page. */
+static void again(psx_render_vertex *v, psx_render_edit *edits, uint32_t n) {
+    static const psx_render_patch left[2] = {
+        {.corner = {{.x=208,.y=100,.u=-2,.r=128,.g=128,.b=128}, {.x=210,.y=100,.r=128,.g=128,.b=128},
+                    {.x=208,.y=102,.u=-2,.v=2,.r=128,.g=128,.b=128}}},
+        {.corner = {{.x=210,.y=100,.r=128,.g=128,.b=128}, {.x=208,.y=102,.u=-2,.v=2,.r=128,.g=128,.b=128},
+                    {.x=210,.y=102,.v=2,.r=128,.g=128,.b=128}}},
+    };
+    for (uint32_t i = 0; i < n; ++i, v += 3) {
+        if (v->y < 100 || v->x < 210 || v->x > 212) continue;
+        edits[i].kept = (psx_render_kept){-2, 0, 4, 2};
+        edits[i].before = &left[v->x > 210];
+    }
+}
+
 static int capture(psx_gpu_hw_ctx *ctx, const char *path) {
     FILE *out = fopen(path, "wb");
     if (!out) { perror(path); return 1; }
@@ -110,12 +180,37 @@ int main(void) {
     scene();
     psx_gpu_hw_submit_frame(ctx);
     if (capture(ctx, "edited.ppm")) return 1;
+    psx_render_filter = lean;
+    listed();
+    psx_gpu_hw_submit_frame(ctx);
+    if (capture(ctx, "leaning.ppm")) return 1;
+    static const uint32_t from[6] = {0x80001004u, 0x80001004u, 0x80001024u, 0x80001024u, 0, 0};
+    if (trace_count != 6 || memcmp(traced, from, sizeof from)) {
+        for (uint32_t i = 0; i < trace_count; ++i) fprintf(stderr, "triangle %u came from %08x\n", i, traced[i]);
+        return 1;
+    }
+    psx_render_filter = again;
+    shown_again(0);
+    psx_gpu_hw_submit_frame(ctx);
+    if (capture(ctx, "unkept.ppm")) return 1;
+    shown_again(1);
+    psx_gpu_hw_submit_frame(ctx);
+    if (capture(ctx, "kept.ppm")) return 1;
     psx_render_filter = NULL;
+    listed();
+    psx_gpu_hw_submit_frame(ctx);
+    if (capture(ctx, "upright.ppm")) return 1;
     scene();
     psx_gpu_hw_submit_frame(ctx);
     if (capture(ctx, "restored.ppm")) return 1;
     psx_gpu_hw_set_res_scale(ctx, 2);
     if (capture(ctx, "2x.ppm")) return 1;
+    psx_render_filter = again;
+    shown_again(1);
+    psx_gpu_hw_submit_frame(ctx);
+    if (capture(ctx, "kept2x.ppm")) return 1;
+    psx_render_filter = NULL;
+    scene();
     psx_gpu_hw_destroy(ctx);
     SDL_Quit();
     if (psx_gpu_vram_hash() != reference) { fprintf(stderr, "guest VRAM mismatch\n"); return 1; }

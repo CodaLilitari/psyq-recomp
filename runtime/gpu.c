@@ -39,6 +39,7 @@ size_t psx_gpu_vram_bytes(void) { return (size_t)VRAM_W * vram_h() * sizeof(uint
 
 const psx_gpu_hw_sink *psx_gpu_hw;
 void (*psx_render_filter)(psx_render_vertex *, psx_render_edit *, uint32_t);
+int psx_render_fills_wide;
 
 /* The guest always draws into native VRAM. The renderer also draws HD primitives, so
  * only refresh its raw sampler when a later draw needs these words or a frame ends.
@@ -62,6 +63,10 @@ static void flush_tiles(unsigned row, unsigned end, uint32_t columns) {
                                        (bottom - row) * TILE_H, vram);
         }
     }
+}
+
+void psx_render_keep(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (psx_gpu_hw && psx_gpu_hw->on_keep) psx_gpu_hw->on_keep(x, y, w, h);
 }
 
 void psx_gpu_flush_draws(void) {
@@ -151,6 +156,7 @@ static int list_waits;
 /* GP0 command parser */
 static uint32_t command[16];
 static unsigned command_words, command_need;
+static uint32_t command_from;        /* the guest address of its first word, or 0 */
 static int polyline;
 
 static uint64_t counts[8];
@@ -461,6 +467,9 @@ static void hw_fill_state(psx_gpu_hw_draw_state *st, int textured, int raw, int 
     st->mask_set = (uint8_t)mask_set();
     st->mask_check = (uint8_t)mask_check();
     st->is_rect = (uint8_t)is_rect;
+    st->packet = command_from;
+    st->origin_x = (int16_t)draw_off_x();
+    st->origin_y = (int16_t)draw_off_y();
 }
 
 static psx_gpu_hw_vtx hw_make_vtx(float x, float y, float u, float v, col c) {
@@ -695,8 +704,7 @@ static void execute(void) {
     }
 }
 
-void psx_gpu_gp0(uint32_t word) {
-    if (list_waits) psx_gpu_finish_list();
+static void gp0(uint32_t word, uint32_t from) {
     if (xfer_in.left) {
         counts[COUNT_TO_VRAM_WORDS]++;
         put_halfword(xfer_in.x, xfer_in.y, (uint16_t)word);
@@ -725,11 +733,25 @@ void psx_gpu_gp0(uint32_t word) {
         poly_prev = next;
         return;
     }
-    if (command_words == 0) command_need = command_length(word);
+    if (command_words == 0) {
+        command_need = command_length(word);
+        command_from = from;
+    }
     command[command_words++] = word;
     if (command_words < command_need) return;
     command_words = 0;
     execute();
+}
+
+void psx_gpu_gp0(uint32_t word) {
+    if (list_waits) psx_gpu_finish_list();
+    gp0(word, 0);
+}
+
+void psx_gpu_gp0_from(uint32_t address, uint32_t word) {
+    if (list_waits) psx_gpu_finish_list();
+    if ((address & 0x1FFFFFFFu) < 0x1F000000u) address = 0x80000000u | (address & psx_ram_mask);   /* one name for main RAM */
+    gp0(word, address);
 }
 
 static void gp1(uint32_t value) {
@@ -801,9 +823,9 @@ void psx_gpu_finish_list(void) {
         memcpy(&header, psx_ram + node, 4);
         uint32_t count = header >> 24;
         for (uint32_t i = 1; i <= count; i++) {
-            uint32_t word = 0;
-            memcpy(&word, psx_ram + ((node + 4u * i) & rmask4), 4);
-            psx_gpu_gp0(word);
+            uint32_t word = 0, at = (node + 4u * i) & rmask4;
+            memcpy(&word, psx_ram + at, 4);
+            gp0(word, 0x80000000u | at);
         }
         if (header & 0x800000u) break;
         node = header & rmask4;

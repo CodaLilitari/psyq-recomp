@@ -48,6 +48,7 @@ typedef enum hw_op_kind {
     OP_UPLOAD = 1,
     OP_FILL = 2,
     OP_DRAW = 3,
+    OP_KEEP = 4,                 /* copy this part of the picture aside */
 } hw_op_kind;
 
 typedef struct hw_op {
@@ -62,11 +63,19 @@ typedef struct hw_op {
     uint32_t vtx_first, vtx_count; /* OP_DRAW: range in frame->verts */
 } hw_op;
 
+/* Where a triangle's command came from, for the port's filter. */
+typedef struct tri_source {
+    uint32_t packet;
+    int16_t origin[2];
+} tri_source;
+
 typedef struct hw_frame {
     hw_op *ops;
     uint32_t op_count, op_cap;
     hw_vertex *verts;
     uint32_t vtx_count, vtx_cap;
+    tri_source *sources;         /* one per recorded triangle */
+    uint32_t source_cap;
     psx_render_edit *edits;
     uint32_t edit_count, edit_cap;
     uint16_t *pixels;
@@ -74,6 +83,8 @@ typedef struct hw_frame {
     psx_gpu_hw_display_info disp;
     uint32_t vram_h;             /* 512 (1 MB) or 1024 (2 MB) active on guest when submitted */
     int had_3d;                  /* 1 if any GTE RTPS/RTPT executed during this frame */
+    int fills_wide;              /* the port arranged this frame for a wide screen */
+    int shows_kept;              /* at least one triangle shows the kept picture */
 } hw_frame;
 
 typedef struct prim_uniforms {
@@ -137,9 +148,11 @@ typedef struct tex_cache_entry {
     int pack_idx;                /* -1 = no replacement in pack */
 } tex_cache_entry;
 
+enum { BIND_NATIVE = -1, BIND_KEPT = -2 };   /* PS1 native vram_raw; the kept picture */
+
 typedef struct draw_hd_bind {
-    int pack_idx;                /* -1 = PS1 native vram_raw */
-    uint16_t tx0, ty0, tw, th;
+    int pack_idx;                /* index into pack_entries, or one of the above */
+    float tx0, ty0, tw, th;      /* what the image covers on the page */
 } draw_hd_bind;
 
 struct psx_gpu_hw_ctx {
@@ -154,11 +167,14 @@ struct psx_gpu_hw_ctx {
     int pending_full_blit;
     int need_present;
     int frames_since_3d;         /* hysteresis counter for auto-pillarboxing 2D frames in wide mode */
+    int fills_wide;              /* unless the port arranged the frame itself */
     uint64_t last_rtps_count;
 
     SDL_GPUTexture *vram_raw;        /* 1024 x vram_h R16_UINT */
     SDL_GPUTexture *vram_color;      /* 1024*S x vram_h*S R8G8B8A8_UNORM */
     SDL_GPUTexture *dummy_hd_tex;    /* 1x1 white RGBA8 bound to slot 1 when hd_enabled == 0 */
+    SDL_GPUTexture *kept;            /* psx_render_keep's copy, or NULL */
+    uint32_t kept_w, kept_h;         /* its size in real pixels */
     SDL_GPUSampler *samp_nearest;
     SDL_GPUSampler *samp_linear;
     SDL_GPUSampler *samp_linear_clamp;
@@ -236,10 +252,12 @@ static void frame_clear(hw_frame *f) {
     f->edit_count = 0;
     f->vtx_count = 0;
     f->pix_count = 0;
+    f->shows_kept = 0;
 }
 
 static void frame_free(hw_frame *f) {
     free(f->ops);
+    free(f->sources);
     free(f->edits);
     free(f->verts);
     free(f->pixels);
@@ -348,6 +366,18 @@ static void rec_vram_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     op->fill_hw = hw;
 }
 
+static void rec_keep(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    psx_gpu_hw_ctx *ctx = active_ctx;
+    uint32_t vh = psx_gpu_vram_2mb() ? 1024u : (uint32_t)HW_VRAM_H;
+    if (!ctx || !w || !h || x >= HW_VRAM_W || y >= vh || w > HW_VRAM_W - x || h > vh - y) return;
+    hw_frame *f = &ctx->frames[ctx->rec_idx];
+    if (!grow_array((void **)&f->ops, &f->op_cap, f->op_count + 1u, sizeof(hw_op))) return;
+    hw_op *op = &f->ops[f->op_count++];
+    memset(op, 0, sizeof *op);
+    op->kind = OP_KEEP;
+    op->x = x; op->y = y; op->w = w; op->h = h;
+}
+
 static void rec_vram_copy(uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h,
                           uint8_t mask_set, uint8_t mask_check, const uint16_t *vram) {
     (void)sx; (void)sy; (void)mask_set; (void)mask_check;
@@ -357,8 +387,10 @@ static void rec_vram_copy(uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, ui
 
 static void rec_emit_tri_pass(hw_frame *f, const psx_gpu_hw_vtx v[3], const psx_gpu_hw_draw_state *st,
                               uint8_t pipe, uint32_t flags) {
-    if (!grow_array((void **)&f->verts, &f->vtx_cap, f->vtx_count + 3u, sizeof(hw_vertex))) return;
+    if (!grow_array((void **)&f->verts, &f->vtx_cap, f->vtx_count + 3u, sizeof(hw_vertex)) ||
+        !grow_array((void **)&f->sources, &f->source_cap, f->vtx_count / 3u + 1u, sizeof *f->sources)) return;
     uint32_t first = f->vtx_count;
+    f->sources[first / 3u] = (tri_source){st->packet, {st->origin_x, st->origin_y}};
     for (int i = 0; i < 3; i++) {
         hw_vertex *dst = &f->verts[f->vtx_count++];
         dst->x = v[i].x; dst->y = v[i].y;
@@ -368,6 +400,7 @@ static void rec_emit_tri_pass(hw_frame *f, const psx_gpu_hw_vtx v[3], const psx_
         dst->clut = st->clut;
         dst->texwin = st->texwin;
         dst->flags = flags;
+        dst->w = 1.0f;
     }
     if (f->op_count > 0) {
         hw_op *prev = &f->ops[f->op_count - 1u];
@@ -420,6 +453,7 @@ static const psx_gpu_hw_sink hw_sink_table = {
     rec_vram_copy,
     rec_tri,
     rec_raw_upload,
+    rec_keep,
 };
 
 /* ---- SDL_GPU shader & pipeline creation ------------------------------------------------------- */
@@ -456,7 +490,7 @@ static SDL_GPUGraphicsPipeline *create_prim_pipeline(SDL_GPUDevice *dev, SDL_GPU
     vbd.pitch = sizeof(hw_vertex);
     vbd.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
 
-    SDL_GPUVertexAttribute attrs[4];
+    SDL_GPUVertexAttribute attrs[5];
     memset(attrs, 0, sizeof attrs);
     attrs[0].location = 0; attrs[0].buffer_slot = 0;
     attrs[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2; attrs[0].offset = offsetof(hw_vertex, x);
@@ -466,6 +500,8 @@ static SDL_GPUGraphicsPipeline *create_prim_pipeline(SDL_GPUDevice *dev, SDL_GPU
     attrs[2].format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM; attrs[2].offset = offsetof(hw_vertex, r);
     attrs[3].location = 3; attrs[3].buffer_slot = 0;
     attrs[3].format = SDL_GPU_VERTEXELEMENTFORMAT_UINT4; attrs[3].offset = offsetof(hw_vertex, tpage);
+    attrs[4].location = 4; attrs[4].buffer_slot = 0;
+    attrs[4].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT; attrs[4].offset = offsetof(hw_vertex, w);
 
     SDL_GPUColorTargetDescription ctd;
     memset(&ctd, 0, sizeof ctd);
@@ -510,7 +546,7 @@ static SDL_GPUGraphicsPipeline *create_prim_pipeline(SDL_GPUDevice *dev, SDL_GPU
     info.vertex_input_state.vertex_buffer_descriptions = &vbd;
     info.vertex_input_state.num_vertex_buffers = 1;
     info.vertex_input_state.vertex_attributes = attrs;
-    info.vertex_input_state.num_vertex_attributes = 4;
+    info.vertex_input_state.num_vertex_attributes = 5;
     info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
@@ -893,7 +929,7 @@ static uint64_t hash_and_maybe_dump_tex(psx_gpu_hw_ctx *ctx, uint32_t tpage, uin
 
 static draw_hd_bind resolve_tri_texture(psx_gpu_hw_ctx *ctx, const hw_vertex v[3],
                                         const psx_render_tile *tile) {
-    draw_hd_bind none = {-1, 0, 0, 256, 256};
+    draw_hd_bind none = {BIND_NATIVE, 0, 0, 256, 256};
     if (!(v[0].flags & FLAG_TEXTURED) || (v[0].flags & FLAG_VRAM_BLIT)) return none;
     uint32_t tpage = v[0].tpage & (ctx->vram_h > 512u ? 0x9FFu : 0x1FFu);
     uint32_t depth = (tpage >> 7u) & 3u;
@@ -1190,6 +1226,7 @@ void psx_gpu_hw_destroy(psx_gpu_hw_ctx *ctx) {
         if (ctx->vram_raw) SDL_ReleaseGPUTexture(ctx->dev, ctx->vram_raw);
         if (ctx->vram_color) SDL_ReleaseGPUTexture(ctx->dev, ctx->vram_color);
         if (ctx->dummy_hd_tex) SDL_ReleaseGPUTexture(ctx->dev, ctx->dummy_hd_tex);
+        if (ctx->kept) SDL_ReleaseGPUTexture(ctx->dev, ctx->kept);
         for (uint32_t i = 0; i < ctx->pack_count; i++) {
             if (ctx->pack_entries[i].gpu_tex)
                 SDL_ReleaseGPUTexture(ctx->dev, ctx->pack_entries[i].gpu_tex);
@@ -1251,6 +1288,7 @@ static void split_triangle(hw_vertex *out, const hw_vertex in[3], const float ed
         hw_vertex a = in[(i + 1) % 3], b = in[(i + 2) % 3], mid = a;
         mid.x = edge[i][0]; mid.y = edge[i][1];
         mid.u = .5f * (a.u + b.u); mid.v = .5f * (a.v + b.v);
+        mid.w = .5f * (a.w + b.w);
         mid.r = (uint8_t)((a.r + b.r + 1) / 2);
         mid.g = (uint8_t)((a.g + b.g + 1) / 2);
         mid.b = (uint8_t)((a.b + b.b + 1) / 2);
@@ -1258,6 +1296,12 @@ static void split_triangle(hw_vertex *out, const hw_vertex in[3], const float ed
     }
     static const int order[] = {0,5,4, 5,1,3, 4,3,2, 3,4,5};
     for (int i = 0; i < 12; ++i) out[i] = v[order[i]];
+}
+
+/* A triangle with a corner at or behind the viewer cannot be textured in perspective. */
+static void in_front(hw_vertex v[3]) {
+    if (v[0].w > 0.0f && v[1].w > 0.0f && v[2].w > 0.0f) return;
+    v[0].w = v[1].w = v[2].w = 1.0f;
 }
 
 static void filter_frame(hw_frame *f) {
@@ -1280,7 +1324,21 @@ static void filter_frame(hw_frame *f) {
         return;
     }
     memset(f->edits, 0, n * sizeof *f->edits);
+    for (uint32_t k = 0; k < f->op_count; ++k) {
+        const hw_op *op = &f->ops[k];
+        if (op->kind != OP_DRAW) continue;
+        for (uint32_t i = op->vtx_first / 3u; i < (op->vtx_first + op->vtx_count) / 3u; ++i) {
+            psx_render_edit *e = &f->edits[i];
+            e->packet = f->sources[i].packet;
+            memcpy(e->origin, f->sources[i].origin, sizeof e->origin);
+            e->area[0] = op->clip_x1; e->area[1] = op->clip_y1; e->area[2] = op->clip_x2; e->area[3] = op->clip_y2;
+        }
+    }
     psx_render_filter(f->verts, f->edits, n);
+    for (uint32_t i = 0; i < n; ++i) {
+        in_front(f->verts + i * 3u);
+        if (f->edits[i].kept.w > 0.0f) f->shows_kept = 1;
+    }
     uint32_t end = n, extra = 0;
     for (uint32_t i = 0; i < n; ++i) {
         if (f->edits[i].split) end += 3;
@@ -1306,12 +1364,13 @@ static void filter_frame(hw_frame *f) {
             if (edit.split) {
                 end -= 4;
                 split_triangle(f->verts + end * 3u, src, edit.edge);
-                for (unsigned j = 0; j < 4; ++j) f->edits[end + j].tile = edit.tile;
+                for (unsigned j = 0; j < 4; ++j) { f->edits[end + j].tile = edit.tile; f->edits[end + j].kept = edit.kept; }
             } else {
                 --end;
                 if (end != i - 1) {
                     memcpy(f->verts + end * 3u, src, 3 * sizeof *src);
                     f->edits[end].tile = edit.tile;
+                    f->edits[end].kept = edit.kept;
                 }
             }
             if (extra && edit.before) {
@@ -1322,12 +1381,14 @@ static void filter_frame(hw_frame *f) {
                     face[j].x = p->corner[j].x; face[j].y = p->corner[j].y;
                     face[j].u = p->corner[j].u; face[j].v = p->corner[j].v;
                     face[j].r = p->corner[j].r; face[j].g = p->corner[j].g; face[j].b = p->corner[j].b;
+                    face[j].w = p->corner[j].w;
                 }
+                in_front(face);
                 unsigned size = edit.split ? 4u : 1u;
                 end -= size;
                 if (edit.split) split_triangle(f->verts + end * 3u, face, p->edge);
                 else memcpy(f->verts + end * 3u, face, sizeof face);
-                for (unsigned j = 0; j < size; ++j) f->edits[end + j].tile = p->tile;
+                for (unsigned j = 0; j < size; ++j) { f->edits[end + j].tile = p->tile; f->edits[end + j].kept = edit.kept; }
             }
         }
         op->vtx_first = end * 3u;
@@ -1352,6 +1413,7 @@ void psx_gpu_hw_submit_frame(psx_gpu_hw_ctx *ctx) {
         ctx->frames[ctx->rec_idx].disp = disp;
         ctx->frames[ctx->rec_idx].vram_h = psx_gpu_vram_2mb() ? 1024u : (uint32_t)HW_VRAM_H;
         ctx->frames[ctx->rec_idx].had_3d = had_3d;
+        ctx->frames[ctx->rec_idx].fills_wide = psx_render_filter && psx_render_fills_wide;
         ctx->rec_idx ^= 1;
         frame_clear(&ctx->frames[ctx->rec_idx]);
         ctx->has_pending = 1;
@@ -1373,6 +1435,7 @@ static void append_quad(hw_vertex *out, uint32_t *cursor,
     for (int i = 0; i < 4; i++) {
         q[i].r = r; q[i].g = g; q[i].b = b; q[i].a = 255u;
         q[i].flags = flags;
+        q[i].w = 1.0f;
     }
     uint32_t c = *cursor;
     out[c + 0] = q[0]; out[c + 1] = q[1]; out[c + 2] = q[2];
@@ -1395,12 +1458,16 @@ static void bind_prim_hd_state(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, S
     if (bind && bind->pack_idx >= 0 && (uint32_t)bind->pack_idx < ctx->pack_count &&
         ctx->pack_entries[bind->pack_idx].gpu_tex && bind->tw > 0 && bind->th > 0) {
         hd_tex = ctx->pack_entries[bind->pack_idx].gpu_tex;
+    } else if (bind && bind->pack_idx == BIND_KEPT && ctx->kept && bind->tw > 0 && bind->th > 0) {
+        hd_tex = ctx->kept;
+    }
+    if (hd_tex != ctx->dummy_hd_tex) {
         hd_samp = ctx->samp_linear_clamp;
         pu.hd_enabled = 1u;
-        pu.hd_x0 = (float)bind->tx0;
-        pu.hd_y0 = (float)bind->ty0;
-        pu.hd_inv_w = 1.0f / (float)bind->tw;
-        pu.hd_inv_h = 1.0f / (float)bind->th;
+        pu.hd_x0 = bind->tx0;
+        pu.hd_y0 = bind->ty0;
+        pu.hd_inv_w = 1.0f / bind->tw;
+        pu.hd_inv_h = 1.0f / bind->th;
     }
     SDL_GPUTextureSamplerBinding sbs[2] = {
         {ctx->vram_raw, ctx->samp_nearest},
@@ -1430,7 +1497,7 @@ static SDL_GPURenderPass *open_vram_pass(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuff
     SDL_GPUBufferBinding vb = {ctx->vbuf, 0};
     SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
 
-    *cur_hd = (draw_hd_bind){-1, 0, 0, 256, 256};
+    *cur_hd = (draw_hd_bind){BIND_NATIVE, 0, 0, 256, 256};
     bind_prim_hd_state(ctx, cmd, rp, cur_hd);
     return rp;
 }
@@ -1443,8 +1510,8 @@ static void flush_blits(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, SDL_GPUR
     SDL_Rect full = {0, 0, (int)(HW_VRAM_W * scale), (int)(ctx->vram_h * scale)};
     SDL_SetGPUScissor(rp, &full);
     *cur_scissor_full = 1;
-    if (cur_hd->pack_idx >= 0) {
-        *cur_hd = (draw_hd_bind){-1, 0, 0, 256, 256};
+    if (cur_hd->pack_idx != BIND_NATIVE) {
+        *cur_hd = (draw_hd_bind){BIND_NATIVE, 0, 0, 256, 256};
         bind_prim_hd_state(ctx, cmd, rp, cur_hd);
     }
     if (*cur_pipe != PIPE_OPAQUE) {
@@ -1455,6 +1522,58 @@ static void flush_blits(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, SDL_GPUR
         SDL_DrawGPUPrimitives(rp, ctx->blits[i].vtx_count, 1, ctx->blits[i].vtx_first, 0);
     }
     *blit_count = 0;
+}
+
+static int same_bind(const draw_hd_bind *a, const draw_hd_bind *b) {
+    return a->pack_idx == b->pack_idx &&
+           (a->pack_idx == BIND_NATIVE || (a->tx0 == b->tx0 && a->ty0 == b->ty0 && a->tw == b->tw && a->th == b->th));
+}
+
+/* Paint the shown part of video memory on a target. Its alpha becomes 1. */
+static void paint_part(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *rp, SDL_GPUGraphicsPipeline *pipe,
+                       SDL_GPUSampler *sampler, const psx_gpu_hw_display_info *part) {
+    SDL_BindGPUGraphicsPipeline(rp, pipe);
+    SDL_GPUTextureSamplerBinding sbs[2] = {{ctx->vram_raw, ctx->samp_nearest}, {ctx->vram_color, sampler}};
+    SDL_BindGPUFragmentSamplers(rp, 0, sbs, 2);
+    present_uniforms pu = {
+        part->x, part->y, part->w, part->h,
+        (uint32_t)ctx->cfg.res_scale, part->rgb24, part->disabled, ctx->vram_h,
+    };
+    SDL_PushGPUFragmentUniformData(cmd, 0, &pu, sizeof pu);
+    SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+}
+
+/* OP_KEEP, between two passes: copy a part of the picture, exactly. */
+static void keep_picture(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const hw_op *op) {
+    uint32_t w = op->w * (uint32_t)ctx->cfg.res_scale, h = op->h * (uint32_t)ctx->cfg.res_scale;
+    if (!ctx->kept || ctx->kept_w != w || ctx->kept_h != h) {
+        SDL_GPUTextureCreateInfo ti;
+        memset(&ti, 0, sizeof ti);
+        ti.type = SDL_GPU_TEXTURETYPE_2D;
+        ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        ti.width = w;
+        ti.height = h;
+        ti.layer_count_or_depth = 1;
+        ti.num_levels = 1;
+        ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
+        if (ctx->kept) SDL_ReleaseGPUTexture(ctx->dev, ctx->kept);
+        ctx->kept = SDL_CreateGPUTexture(ctx->dev, &ti);
+        ctx->kept_w = w;
+        ctx->kept_h = h;
+        if (!ctx->kept) return;                      /* the game's own copy is shown */
+    }
+    SDL_GPUColorTargetInfo cti;
+    memset(&cti, 0, sizeof cti);
+    cti.texture = ctx->kept;
+    cti.load_op = SDL_GPU_LOADOP_CLEAR;
+    cti.store_op = SDL_GPU_STOREOP_STORE;
+    cti.clear_color = (SDL_FColor){0.0f, 0.0f, 0.0f, 1.0f};
+    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, &cti, 1, NULL);
+    if (!rp) return;
+    psx_gpu_hw_display_info part = {op->x, op->y, op->w, op->h, 0, 0};
+    paint_part(ctx, cmd, rp, ctx->present_rgba_pipe, ctx->samp_nearest, &part);
+    SDL_EndGPURenderPass(rp);
 }
 
 static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const hw_frame *f) {
@@ -1694,6 +1813,17 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
         }
     }
 
+    /* 2c. Triangles that show the kept picture. */
+    if (f->shows_kept && grow_array((void **)&ctx->tri_binds, &ctx->tri_bind_cap, f->vtx_count / 3u, sizeof(draw_hd_bind))) {
+        for (uint32_t t = 0; t < f->vtx_count / 3u; t++) {
+            const psx_render_kept *k = &f->edits[t].kept;
+            int kept = t < f->edit_count && k->w > 0.0f && (f->verts[t * 3u].flags & FLAG_TEXTURED);
+            if (kept) ctx->tri_binds[t] = (draw_hd_bind){BIND_KEPT, k->x, k->y, k->w, k->h};
+            else if (!use_hd_split) ctx->tri_binds[t] = (draw_hd_bind){BIND_NATIVE, 0, 0, 256, 256};
+        }
+        use_hd_split = 1;
+    }
+
     /* 3. Upload vertex buffer, lazy-loaded HD textures, and initial zeroed vram_raw if needed. */
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     if (vcur > 0) {
@@ -1726,7 +1856,7 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
     uint32_t blit_count = 0;
     int cur_pipe = -1;
     int cur_scissor_full = 0;
-    draw_hd_bind cur_hd = {-1, 0, 0, 256, 256};
+    draw_hd_bind cur_hd = {BIND_NATIVE, 0, 0, 256, 256};
     uint32_t scale = (uint32_t)ctx->cfg.res_scale;
 
     if (ctx->pending_full_blit) {
@@ -1769,6 +1899,19 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
                 grow_array((void **)&ctx->blits, &ctx->blit_cap, blit_count + 1u, sizeof(pending_quad))) {
                 ctx->blits[blit_count++] = (pending_quad){st->quad_first, st->quad_count};
             }
+        } else if (op->kind == OP_KEEP) {
+            if (cp) { SDL_EndGPUCopyPass(cp); cp = NULL; }
+            if (!rp && (blit_count || !ctx->vram_color_inited)) {
+                rp = open_vram_pass(ctx, cmd, &cur_hd);
+                cur_scissor_full = 0;
+            }
+            if (rp) {
+                flush_blits(ctx, cmd, rp, &blit_count, &cur_pipe, &cur_scissor_full, &cur_hd);
+                SDL_EndGPURenderPass(rp);
+                rp = NULL;
+            }
+            cur_pipe = -1;
+            keep_picture(ctx, cmd, op);
         } else if (op->kind == OP_DRAW) {
             if (cp) { SDL_EndGPUCopyPass(cp); cp = NULL; }
             if (!rp) {
@@ -1797,8 +1940,8 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
                 cur_pipe = (int)op->pipe;
             }
             if (!use_hd_split) {
-                if (cur_hd.pack_idx >= 0) {
-                    cur_hd = (draw_hd_bind){-1, 0, 0, 256, 256};
+                if (cur_hd.pack_idx != BIND_NATIVE) {
+                    cur_hd = (draw_hd_bind){BIND_NATIVE, 0, 0, 256, 256};
                     bind_prim_hd_state(ctx, cmd, rp, &cur_hd);
                 }
                 SDL_DrawGPUPrimitives(rp, op->vtx_count, 1, op->vtx_first, 0);
@@ -1811,15 +1954,10 @@ static void replay_frame(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd, const h
                     uint32_t run_end = run_start + 1u;
                     while (run_end < tc) {
                         draw_hd_bind nb = ctx->tri_binds[t0 + run_end];
-                        if (nb.pack_idx != b.pack_idx ||
-                            (b.pack_idx >= 0 && (nb.tx0 != b.tx0 || nb.ty0 != b.ty0 ||
-                                                 nb.tw != b.tw || nb.th != b.th)))
-                            break;
+                        if (!same_bind(&nb, &b)) break;
                         run_end++;
                     }
-                    if (b.pack_idx != cur_hd.pack_idx ||
-                        (b.pack_idx >= 0 && (b.tx0 != cur_hd.tx0 || b.ty0 != cur_hd.ty0 ||
-                                             b.tw != cur_hd.tw || b.th != cur_hd.th))) {
+                    if (!same_bind(&b, &cur_hd)) {
                         cur_hd = b;
                         bind_prim_hd_state(ctx, cmd, rp, &cur_hd);
                     }
@@ -1861,8 +1999,8 @@ static void encode_present(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd,
     if (apply_aspect && ctx->last_disp.w > 0 && ctx->last_disp.h > 0) {
         float target_ar = 4.0f / 3.0f;
         if (ctx->cfg.aspect == PSX_ASPECT_16_9_WIDE) {
-            /* Auto-pillarbox 24-bit MDEC FMVs and pure-2D menus/title screens to 4:3 */
-            target_ar = (ctx->last_disp.rgb24 || ctx->frames_since_3d >= 6) ? (4.0f / 3.0f) : (16.0f / 9.0f);
+            /* Bars beside 24-bit MDEC FMVs, and beside 2D menus and title screens the port did not arrange itself */
+            target_ar = (ctx->last_disp.rgb24 || (ctx->frames_since_3d >= 6 && !ctx->fills_wide)) ? (4.0f / 3.0f) : (16.0f / 9.0f);
         } else if (ctx->cfg.aspect == PSX_ASPECT_16_9) {
             target_ar = 16.0f / 9.0f;
         } else if (ctx->cfg.aspect == PSX_ASPECT_NATIVE) {
@@ -1880,21 +2018,8 @@ static void encode_present(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd,
         }
     }
     SDL_SetGPUViewport(rp, &vp);
-    SDL_BindGPUGraphicsPipeline(rp, pipe);
-
-    SDL_GPUTextureSamplerBinding sbs[2] = {
-        {ctx->vram_raw, ctx->samp_nearest},
-        {ctx->vram_color, (ctx->cfg.filter_linear || apply_aspect) ? ctx->samp_linear : ctx->samp_nearest},
-    };
-    if (!apply_aspect) sbs[1].sampler = ctx->samp_nearest; /* exact 1:1 texel readback for PPM */
-    SDL_BindGPUFragmentSamplers(rp, 0, sbs, 2);
-
-    present_uniforms pu = {
-        ctx->last_disp.x, ctx->last_disp.y, ctx->last_disp.w, ctx->last_disp.h,
-        (uint32_t)ctx->cfg.res_scale, ctx->last_disp.rgb24, ctx->last_disp.disabled, ctx->vram_h,
-    };
-    SDL_PushGPUFragmentUniformData(cmd, 0, &pu, sizeof pu);
-    SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+    /* exact 1:1 texel readback for PPM */
+    paint_part(ctx, cmd, rp, pipe, apply_aspect ? ctx->samp_linear : ctx->samp_nearest, &ctx->last_disp);
     SDL_EndGPURenderPass(rp);
 }
 
@@ -1907,6 +2032,7 @@ int psx_gpu_hw_step(psx_gpu_hw_ctx *ctx, int present_now) {
     if (ctx->has_pending) {
         work_idx = ctx->rec_idx ^ 1;
         ctx->last_disp = ctx->frames[work_idx].disp;
+        ctx->fills_wide = ctx->frames[work_idx].fills_wide;
         if (ctx->frames[work_idx].had_3d) ctx->frames_since_3d = 0;
         else if (ctx->frames_since_3d < 60) ctx->frames_since_3d++;
     }

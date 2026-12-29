@@ -124,6 +124,7 @@ void psx_gpu_write(psx_cpu *c, uint32_t physical, uint32_t value, int size);
 void psx_gpu_reset(void);
 void psx_gpu_vblank_event(psx_cpu *c, uint64_t now);
 void psx_gpu_gp0(uint32_t word);                       /* a word sent to GP0 by the CPU or by DMA */
+void psx_gpu_gp0_from(uint32_t address, uint32_t word);/* the same, read from a packet at this guest address */
 void psx_gpu_gp1(uint32_t word);                       /* direct GP1 control command (bypasses MMIO) */
 uint32_t psx_gpu_stat(uint64_t now);                   /* direct GPUSTAT query (bypasses MMIO) */
 uint32_t psx_gpu_read_word(void);                      /* direct VRAM readback word (StoreImage) */
@@ -165,6 +166,8 @@ typedef struct psx_gpu_hw_draw_state {
     uint8_t mask_set;    /* GP0(E6h) bit 0 */
     uint8_t mask_check;  /* GP0(E6h) bit 1 */
     uint8_t is_rect;     /* 1 = rectangle/sprite */
+    uint32_t packet;     /* guest address of the command's first word; 0 if it was not read from memory */
+    int16_t origin_x, origin_y;   /* the drawing offset, GP0(E5h) */
 } psx_gpu_hw_draw_state;
 
 typedef struct psx_gpu_hw_display_info {
@@ -183,6 +186,7 @@ typedef struct psx_gpu_hw_sink {
     void (*on_tri)(const psx_gpu_hw_vtx v[3], const psx_gpu_hw_draw_state *st);
     /* Update texture/CLUT source words without painting over HD geometry. Optional. */
     void (*on_raw_upload)(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *vram);
+    void (*on_keep)(uint32_t x, uint32_t y, uint32_t w, uint32_t h);     /* psx_render_keep. Optional. */
 } psx_gpu_hw_sink;
 
 extern const psx_gpu_hw_sink *psx_gpu_hw;
