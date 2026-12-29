@@ -438,6 +438,6 @@ uint32_t *psyq_divide_f4(const int16_t *const corners[4], uint32_t color, uint32
     gte_do(GTE_RTPS);
     get_place(&whole[3], 2);
     gte_do(GTE_AVSZ4);                                  /* the mean depth: the library leaves it there and does not use it */
-    divide(&to, (const corner *const[4]){&whole[0], &whole[1], &whole[2], &whole[3]}, times);
+    if (times > 0) divide(&to, (const corner *const[4]){&whole[0], &whole[1], &whole[2], &whole[3]}, times);
     return to.packet;
 }

@@ -77,7 +77,8 @@ int32_t psyq_rot_trans_pers(const int16_t v[3], uint32_t *place, int32_t *depth_
 void psyq_rot_trans(const int16_t v[3], psyq_vector *result, int32_t *flags);
 /* Draws a surface of one color in 4 pieces, in 16 if `times` is 2, and so on: DivideF4. Its corners come in the order of a Z.
  * Nothing is drawn of a surface that is seen from behind, and pieces that are too near or beside the picture are left out.
- * Packets and order are in the game's memory. Gives the place after the packets. The library never comes back for 0 times. */
+ * Packets and order are in the game's memory. Gives the place after the packets. For 0 times the library goes on until nothing is
+ * left to see, which for most surfaces is never. This draws nothing then. With more than 5 the library overruns its room. */
 uint32_t *psyq_divide_f4(const int16_t *const corners[4], uint32_t color, uint32_t *packets, uint32_t *order, int32_t times,
                          int32_t width, int32_t height);
 
