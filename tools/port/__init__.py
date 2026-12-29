@@ -47,6 +47,8 @@ class Edition:
     switches: tuple[int, ...] = ()                  # native functions during which the rest of the game goes on: a
                                                     # process gives up the CPU there and is entered again later
     shows: tuple[int, ...] = ()                     # native functions that put a new picture on the screen
+    usual: tuple[str, ...] = ()                     # what is so while the game's functions run, as for `check --with`. The memory
+                                                    # that calls are made up with is from between two frames, when it is not.
     gives_memory: tuple[tuple[int, int], ...] = ()  # functions that give out memory, and which argument says how many bytes. In
                                                     # whole runs the original finds 0 there too, as C does (port_fresh).
 

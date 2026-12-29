@@ -28,6 +28,10 @@ What a comment behind a prototype says about the numbers an argument can be coun
 
     /* 80016894 */ void process_sleep(int32_t frames);     // frames: 0 to 1000
 
+and so it does behind the game's data:
+
+    DATA(800b530e, int16_t g_options_choice)               // 0 to 4
+
 Addresses are those of the game's first edition. port/twins-EDITION.tsv has those of another one beside them.
 
 SPDX-License-Identifier: Apache-2.0 (with the project's AI Attribution Addendum)
@@ -46,7 +50,8 @@ PROTOTYPE = re.compile(r"^/\* ((?:\w+:)?[0-9a-fA-F]{8})\b[^*]*\*/ (.+?)\b(\w+)\(
 NUMBER = r"-?(?:0x[0-9a-fA-F]+|\d+)"
 LIMIT = re.compile(rf"\b(\w+): ({NUMBER}) to ({NUMBER})\b")
 BIOS_NOTE = re.compile(r"^/\* \S+ ([ABC]0):([0-9A-Fa-f]{2}) ")
-DATA_LINE = re.compile(r"^DATA\(((?:\w+:)?[0-9a-fA-F]{8}), (.+)\)[ \t]*(?://.*|/\*.*\*/)?$", re.M)
+DATA_LINE = re.compile(r"^DATA\(((?:\w+:)?[0-9a-fA-F]{8}), (.+)\)[ \t]*(//.*|/\*.*\*/)?$", re.M)
+DATA_LIMIT = re.compile(rf"^// ({NUMBER}) to ({NUMBER})\b")
 GONE_LINE = re.compile(r"^GONE\(((?:\w+:)?[0-9a-fA-F]{8}), \"(.+)\"\)", re.M)
 HOST_LINE = re.compile(r"^HOST\(((?:\w+:)?[0-9a-fA-F]{8}), (\w+)\)", re.M)
 STATE_LINE = re.compile(r"^CHECK_(ONLY_)?WITH\((\w+),((?:\s*\"[^\"\n]+\",?)+)\s*\)", re.M)
@@ -105,6 +110,7 @@ class Datum:
     type: str
     dimensions: str
     header: str
+    limits: tuple[int, int] | None = None           # what it can be, where the header says so
 
 
 def parse_parameters(text: str, where: str) -> list[Parameter]:
@@ -231,7 +237,8 @@ class Symbols:
                         self.missing.append(d[2])
                         continue
                     key = twins[key]
-                datum = Datum(d[2], key, d[1].strip(), d[3], path.name)
+                limits = DATA_LIMIT.match(m[3] or "")
+                datum = Datum(d[2], key, d[1].strip(), d[3], path.name, limits and (int(limits[1], 0), int(limits[2], 0)))
                 if datum.name in self.data_by_name:
                     raise HeaderError(f"{where(m)}: {datum.name} is declared twice")
                 self.data[key] = self.data_by_name[datum.name] = datum
@@ -590,7 +597,7 @@ def shapes(symbols: Symbols, only: set[int] | None = None) -> str:
 
 def _types(symbols: Symbols, numbers: dict[str, int], number: Callable[[str], int]) -> list[str]:
     """what the types lead to that have a number, and the game's data"""
-    data = []
+    data, ranges = [], []
     for d in sorted(symbols.data.values(), key=lambda d: d.key):
         step, many = symbols.bytes_of(d.type), 1
         for c in re.findall(r"\[(\w+)\]", d.dimensions):
@@ -598,6 +605,8 @@ def _types(symbols: Symbols, numbers: dict[str, int], number: Callable[[str], in
         kind, leads = number(f"{d.type}*") if d.type.startswith("struct ") else 0, number(d.type)
         if step and (kind or leads):
             data.append(f"    {{0x{d.key & MASK:08X}u, {d.key >> 32}, {step}, {many}, {kind}, {leads}}},\n")
+        if step and d.limits:
+            ranges.append(f"    {{0x{d.key & MASK:08X}u, {d.key >> 32}, {step}, {many}, {signed(d.limits[0])}, {signed(d.limits[1])}}},\n")
     fields, types, done = [], ["    {0, 0, 0},\n"], 0
     while done < len(numbers):                              # what they lead to gets numbers on the way
         kind = list(numbers)[done]
@@ -607,7 +616,8 @@ def _types(symbols: Symbols, numbers: dict[str, int], number: Callable[[str], in
         fields += [f"    {{{offset}, {number(f'REF({to})')}}},\n" for offset, to in sorted(found.items())]
     return ["const port_field port_fields[] = {\n", *fields, "    {0, 0}\n};\nconst port_type port_types[] = {\n", *types,
             "};\nconst port_datum port_data[] = {\n", *data, f"    {{0}}\n}};\nconst unsigned port_datum_count = {len(data)}, "
-            f"port_type_count = {len(types)};\n"]
+            f"port_type_count = {len(types)};\nconst port_range port_ranges[] = {{\n", *ranges, "    {0}\n};\n"
+            f"const unsigned port_range_count = {len(ranges)};\n"]
 
 
 def write_if_changed(path: Path, text: str) -> bool:

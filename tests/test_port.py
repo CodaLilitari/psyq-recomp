@@ -110,7 +110,35 @@ def program() -> Asm:
     a.addiu(SP, SP, -24); a.sw(RA, 16, SP); a.la(T0, "count"); a.sw(A0, 12, T0); a.jal("the_end"); a.nop()
     a.lw(RA, 16, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 24)
 
+    # void asks_first(int frame): gives up if nobody is awake; else it waits, and notes something behind that. Nothing calls it,
+    # and in the memory of the runs nobody is awake.
+    a.label("asks_first")
+    a.addiu(SP, SP, -24); a.sw(RA, 16, SP); a.sw(S0, 20, SP); a.move(S0, A0)
+    a.la(T0, "awake"); a.lw(T1, 0, T0); a.nop(); a.bne(T1, ZERO, "is awake"); a.nop(); a.jal("reboot"); a.nop()
+    a.label("is awake")
+    a.jal("frame_wait"); a.move(A0, S0); a.la(T0, "count"); a.addu(T1, S0, S0); a.sw(T1, 12, T0)
+    a.lw(S0, 20, SP); a.lw(RA, 16, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 24)
+
+    # int row_now(void): what the chosen row holds, and -1 if there is no such row
+    a.label("row_now")
+    a.la(T0, "row"); a.lw(T1, 0, T0); a.nop(); a.sltiu(T2, T1, 4); a.bne(T2, ZERO, "is there"); a.sll(T1, T1, 2)
+    a.jr(RA); a.addiu(V0, ZERO, -1)
+    a.label("is there")
+    a.la(T0, "rows"); a.addu(T0, T0, T1); a.lw(V0, 0, T0); a.jr(RA); a.nop()
+
+    # int *give(int bytes): new memory, always the same; void room_note(void): notes what is in it before anybody has set that
+    a.label("give")
+    a.la(V0, "room"); a.jr(RA); a.nop()
+    a.label("room_note")
+    a.addiu(SP, SP, -24); a.sw(RA, 16, SP); a.jal("give"); a.addiu(A0, ZERO, 16)
+    a.lw(T1, 4, V0); a.la(T0, "count"); a.sw(T1, 12, T0); a.lw(RA, 16, SP); a.nop(); a.jr(RA); a.addiu(SP, SP, 24)
+
     a.label("frame_wait"); a.jr(RA); a.nop()                        # native
+    a.label("reboot"); a.addiu(T2, ZERO, 0xA0); a.jr(T2); a.addiu(T1, ZERO, 0xA0)
+    a.label("awake"); a.data(0)
+    a.label("row"); a.data(1)
+    a.label("rows"); a.data(10, 20, 30, 40)
+    a.label("room"); a.data(5, 6, 7, 8)
     a.label("items"); a.data("item 2", 3, "item_by_two")
     a.label("item 2"); a.data(0, 40, "item_by_two")
     a.label("name"); a.data(0x64636261, 0x68676665, 0x00006A69)
@@ -145,8 +173,17 @@ struct place {{ int32_t x, y, z, pad; }};
 /* {beyond:08x} */ int32_t beyond(void);
 /* {the_end:08x} */ void the_end(int32_t frame);
 /* {last_words:08x} */ void last_words(int32_t frame);
+/* {asks_first:08x} */ void asks_first(int32_t frame);
+/* {row_now:08x} */ int32_t row_now(void);
+/* {give:08x} */ int32_t *give(int32_t bytes);
+/* {room_note:08x} */ void room_note(void);
 /* {frame_wait:08x} */ void frame_wait(int32_t frame);
+/* {reboot:08x} A0:A0 */ void reboot(void);
 DATA({count:08x}, int32_t g_count[4])
+DATA({awake:08x}, int32_t g_awake)
+DATA({row:08x}, int32_t g_row)              // 0 to 3
+DATA({rows:08x}, int32_t g_rows[4])
+DATA({room:08x}, int32_t g_room[4])
 '''
 SOURCE = '''#include "items.h"
 
@@ -182,6 +219,17 @@ void last_words(int32_t frame) {
     g_count[3] = frame;
     the_end(frame);
 }
+
+void asks_first(int32_t frame) {
+    if (!g_awake) reboot();
+    frame_wait(frame);
+    g_count[3] = 2 * frame;
+}
+
+int32_t row_now(void) { return g_rows[g_row & 3]; }
+
+int32_t *give(int32_t bytes) { (void)bytes; return g_room; }
+void room_note(void) { g_count[3] = 0 * give(16)[1]; }
 '''
 MAIN_HEADER = '''
 /* {main:08x} */ void game_main(void);
@@ -241,7 +289,7 @@ class Port(unittest.TestCase):
         arguments = [str(exe), "--stack", "0x801fff00", "--frames", "60"]
         edition = port.Edition(name="one", exe_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(), config="config.json",
                                code=((BASE, a.labels["frame_wait"]),), gp=0, overlays=list, exe=lambda: exe,
-                               runs=lambda: [("minute", arguments)])
+                               runs=lambda: [("minute", arguments)], usual=("g_awake=1",), gives_memory=((a.labels["give"], 0),))
         cls.game = port.Game(name="Items", root=root, script="items.py", editions=(edition,), work=Path(cls.folder.name) / "work",
                              sources=lambda: [*(ROOT / "runtime" / n for n in RUNTIME), root / "native.c"])
         said = cls.run_tool("capture")
@@ -271,7 +319,7 @@ class Port(unittest.TestCase):
 
     def test_right_and_wrong_c(self):
         said = self.run_tool("check")
-        self.assertIn("10 of 10 functions do the same as the original", said)
+        self.assertIn("14 of 14 functions do the same as the original", said)
         self.assertRegex(said, r"place_note .*the same.*\n    not compared, since the original only has them from leftovers")
         self.assertRegex(said, r"nobody .*the same; \d+ comparisons, 0 of them captured calls")
         source = self.game.root / "port" / "items.c"
@@ -280,8 +328,18 @@ class Port(unittest.TestCase):
                                     ("(int16_t)amount;", "(int16_t)(amount | 1);", "a0[4]")):
             source.write_text(SOURCE.replace(right, wrong))
             said = self.run_tool("check", "items.c", code=1)
-            self.assertIn("9 of 10 functions", said)
+            self.assertIn("13 of 14 functions", said)
             self.assertIn(shows, said)
+        # what comes behind a wait, in a call that nobody captured; a number beyond the limits in its header; memory that nobody has set
+        source.write_text(SOURCE.replace("g_count[3] = 2 * frame", "g_count[3] = 3 * frame"))
+        self.assertRegex(self.run_tool("check", "asks_first", code=1), r"by native call 2: g_count\[3\]")
+        header = self.game.root / "port" / "items.h"
+        limited = header.read_text()
+        header.write_text(limited.replace("// 0 to 3", ""))
+        source.write_text(SOURCE)
+        self.assertRegex(self.run_tool("check", "row_now", code=1), r"changed for this trial: g_row .* is ")
+        header.write_text(limited)
+        self.assertRegex(self.run_tool("check", "row_now", "room_note"), r"only has them from leftovers.*g_count\[3\]")
         source.write_text(SOURCE.replace("CHECK_WITH(", "//"))
         self.assertRegex(self.run_tool("check", "beyond", code=1), r"NOT COMPARED.*\n    no call that was made up made sense")
         for kind, says in (("CHECK_WITH", "nobody .*DIFFERENT"), ("CHECK_ONLY_WITH", "nobody .*the same")):
@@ -305,8 +363,8 @@ int32_t mix(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e) {
         source.write_text(SOURCE)
         said = self.run_tool("seen", "--missing")
         self.assertRegex(said, r"nobody  4 instructions; no direct caller")
-        self.assertIn("8 of 12 functions are called in the 1 recorded runs", said)
-        self.assertIn("10 of 12 functions of the game's own are in C", self.run_tool("coverage"))
+        self.assertIn("8 of 16 functions are called in the 1 recorded runs", said)
+        self.assertIn("14 of 16 functions of the game's own are in C", self.run_tool("coverage"))
 
     def test_a_whole_run_with_nothing_recompiled(self):
         header, source = self.game.root / "port" / "items.h", self.game.root / "port" / "items.c"

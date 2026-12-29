@@ -36,7 +36,8 @@ class Outcome:
     differences: int = 0
     covered: tuple[int, ...] = ()
     leftovers: tuple[int, ...] = ()                 # words the original makes of what lay on the stack before
-    joined: int = 0                                 # differences only where two addresses had been made to lead to the same thing
+    joined: int = 0                                 # differences only where two addresses had been made to lead to the same thing,
+    by_chance: int = 0                              # and only where the original itself goes another way with other leftovers
     text: list[str] = dataclasses.field(default_factory=list)
 
     def add(self, other: "Outcome", state: tuple[str, ...]) -> None:
@@ -46,6 +47,7 @@ class Outcome:
         self.covered += other.covered
         self.leftovers = tuple({*self.leftovers, *other.leftovers})
         self.joined += other.joined
+        self.by_chance += other.by_chance
         if other.compared:                          # so it does not matter if there was nothing to compare without it
             self.text = [line for line in self.text if "no call that was made up" not in line]
         if other.text:
@@ -156,7 +158,7 @@ class Report:
             elif line[0] == "C":
                 last.covered = tuple(int(x, 16) for x in line[2:])
             elif line[0] == "J":
-                last.joined = int(line[2])
+                last.joined, last.by_chance = int(line[2]), int(line[3])
             elif line[0] == "W":
                 sense = " ".join(line[2:])
             elif line[0] in "DXIMP":
@@ -233,9 +235,9 @@ class Wishes:
         return f"{at}{f':{size}' if size in (1, 2) else ''}{m[2]}{self.value(m[3], text)}"
 
 
-def run(checker: Path, calls: Path, numbers: list[int], trials: int, seed: int, wishes: list[str] = ()) -> str:
-    result = subprocess.run([str(checker), "-n", str(trials), "-s", str(seed), *(x for w in wishes for x in ("-w", w)), str(calls),
-                             *map(str, numbers)], capture_output=True, text=True)
+def run(checker: Path, calls: Path, numbers: list[int], trials: int, seed: int, wishes: list[str] = (), usual: list[str] = ()) -> str:
+    result = subprocess.run([str(checker), "-n", str(trials), "-s", str(seed), *(x for w in wishes for x in ("-w", w)),
+                             *(x for w in usual for x in ("-u", w)), str(calls), *map(str, numbers)], capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(f"the checker ended with {result.returncode}: {result.stderr[-1000:]}\n{result.stdout[-1000:]}")
     return result.stdout
@@ -294,16 +296,17 @@ def check(game, edition, argv) -> int:
         return 1
     report, outcomes = Report(watch, symbols, reader), {k: Outcome() for k in keys}
     wishes = [Wishes(symbols, keys).read(text) for text in args.wishes]
+    usual = [Wishes(symbols, []).read(text) for text in edition.usual]
     plain = [k for k in keys if wishes or symbols.functions[k].name not in symbols.only_in_states]
     parts = [plain[i::args.jobs * 4] for i in range(args.jobs * 4)]
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for text in pool.map(lambda part: run(checker, calls, [watch.number[k] for k in part], args.trials, args.seed, wishes) if part else "",
-                             parts):
+        for text in pool.map(lambda part: run(checker, calls, [watch.number[k] for k in part], args.trials, args.seed, wishes, usual)
+                             if part else "", parts):
             outcomes |= report.outcomes(text, args.verbose)
         if not wishes and not args.run:             # what the port's CHECK_WITH and CHECK_ONLY_WITH lines ask for
             states = [(k, state) for k in keys for state in symbols.states.get(symbols.functions[k].name, ())]
             texts = pool.map(lambda one: run(checker, calls, [watch.number[one[0]]], args.trials, args.seed,
-                                             [Wishes(symbols, [one[0]]).read(text) for text in one[1]]), states)
+                                             [Wishes(symbols, [one[0]]).read(text) for text in one[1]], usual), states)
             for (key, state), text in zip(states, texts):
                 outcomes[key].add(report.outcomes(text, args.verbose)[key], state)
     if args.run:
@@ -333,6 +336,8 @@ def check(game, edition, argv) -> int:
         said = f"{o.compared} comparisons, {o.same_calls} of them captured calls; {len(seen)} of {len(blocks)} blocks"
         if o.joined:
             said += f"; {o.joined} left out in which one thing stood in for two"
+        if o.by_chance:
+            said += f"; {o.by_chance} left out in which the original's way depends on leftovers"
         if o.differences or not o.compared:
             bad += 1
             print(f"{reader.called(key)}  {program.show(key)}: {'DIFFERENT' if o.differences else 'NOT COMPARED'}; {said}")
