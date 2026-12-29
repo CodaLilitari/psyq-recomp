@@ -113,12 +113,12 @@ def check_players(app: Path, setup, host, work: Path, gpu: bool):
             print(f"{player.name}: no {driver} here ({(done.stderr.strip().splitlines() or ['no message'])[-1][:150]})", flush=True)
 
 
-def check_launcher(launcher: Path, pictures: Path, work: Path, editions=()):
+def check_launcher(launcher: Path, pictures: Path, work: Path, pages, editions=()):
     pictures.mkdir(parents=True, exist_ok=True)
     empty = dict(os.environ, LOCALAPPDATA=str(work / "empty"), XDG_DATA_HOME=str(work / "empty"))
     if "--setup-only" not in run([launcher, "--help"], work):
         raise SystemExit("The launcher's help is missing.")
-    for page in (*PAGES, *editions):
+    for page in (*pages, *editions):
         picture = pictures / f"{launcher.stem}-{page}.png"
         run([launcher, "--preview", picture, "--preview-state", page], work)
         if picture.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n" or picture.stat().st_size < 50000:
@@ -126,7 +126,7 @@ def check_launcher(launcher: Path, pictures: Path, work: Path, editions=()):
     run([launcher, "--smoke-test"], work, expected=10, env=empty)
     for edition in editions:
         run([launcher, "--smoke-test", "--edition", edition], work, expected=10, env=empty)
-    print(f"{launcher.name}: {len(PAGES) + len(editions)} pages drawn, asks for local media", flush=True)
+    print(f"{launcher.name}: {len(pages) + len(editions)} pages drawn, asks for local media", flush=True)
 
 
 def check_updater(app: Path):
@@ -159,7 +159,7 @@ def main():
         work = Path(temp).resolve()
         check_players(app, setup_game, psxhost, work, args.gpu)
         check_launcher(folder / psxhost.program(setup_game.PROJECT), (args.pictures or work / "pictures").resolve(), work,
-                       getattr(setup_game, "EDITION_PAGES", ()))
+                       getattr(setup_game, "PAGES", PAGES), getattr(setup_game, "EDITION_PAGES", ()))
         check_updater(app)
     print("The package works here.")
 

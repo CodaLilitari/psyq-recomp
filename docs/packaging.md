@@ -1,16 +1,18 @@
 # Packages for Windows and Linux
 
-A port's release has no game code in it. The player gives the launcher their own disc once; the package then translates the game, compiles it and links it with the port's engine, on their computer and without a network. Two packages do that for [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz) and [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi):
+A port's release has no game code in it. The player gives the launcher their own disc once; the package then translates the game, compiles it and links it with the port's engine, on their computer and without a network. Two packages do that for [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz), [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi) and [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF):
 
 | | Windows x64 | Linux x64 |
 | --- | --- | --- |
-| Built by | [psxpackage.py](../tools/psxpackage.py), on Windows | [psxpackage_linux.py](../tools/psxpackage_linux.py), on Ubuntu 22.04 |
-| Launcher | the game's `launcher/Launcher.cs` (.NET Framework 4.8) | [linux/launcher.c](../tools/linux/launcher.c) with the game's `launcher/linux/` (SDL3) |
+| Built by | [psxpackage.py](../tools/psxpackage.py), on Windows, or on Linux for a port with [a launcher of its own](#one-launcher-of-the-ports-own) | [psxpackage_linux.py](../tools/psxpackage_linux.py), on Ubuntu 22.04 |
+| Launcher | the game's `launcher/Launcher.cs` (.NET Framework 4.8), or its `launcher/launcher.c` | [linux/launcher.c](../tools/linux/launcher.c) with the game's `launcher/linux/` (SDL3), or its `launcher/launcher.c` |
 | Compiler, from [llvm-mingw 20261215](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215) | Clang and LLD 23.1.8 for Windows | the same release for Linux |
 | Python | 3.13.15, the embeddable package from python.org | 3.13.18 from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), without the modules setup never loads |
 | SDL3 | 3.4.2, the official build | 3.4.22, built by [build_sdl3.sh](../tools/linux/build_sdl3.sh) |
 | Needs | Windows 10 or 11 | glibc 2.35 or newer, and what every desktop has: libstdc++, zlib, zstd |
 | File | `NAME-US-win64.zip` | `NAME-US-linux-x64.tar.gz` |
+
+A port that is not for one region passes `region=""` to both packagers, and has `NAME-win64.zip` and `NAME-linux-x64.tar.gz`. Its updater asks for those.
 
 Every download is pinned by its SHA-256. [get_build_tools.py](../tools/get_build_tools.py) fetches them.
 
@@ -18,8 +20,17 @@ Every download is pinned by its SHA-256. [get_build_tools.py](../tools/get_build
 
 - **`launcher/setup_game.py`** in each game checks the disc, builds the player and starts it. What differs between the systems is in [psxhost.py](../tools/psxhost.py): file names, the folder for the user's files (`%LOCALAPPDATA%` or `$XDG_DATA_HOME`, usually `~/.local/share`), and the commands that compile and link.
 - **[psxupdate.py](../tools/psxupdate.py)** looks for a newer release if the player wants that, and installs the file for its own system beside the current folder. It takes regular files only and checks sizes, the SHA-256 that GitHub publishes and the package's own digest first.
-- **[psxmcp.py](../tools/psxmcp.py)** offers the installed game to a local MCP client ([agent.md](agent.md)).
+- **[psxmcp.py](../tools/psxmcp.py)** offers the installed game to a local MCP client ([agent.md](agent.md)), if the port has a `launcher/agent.json`.
 - **Online play.** Both packages of a release translate the game with the same recompiler, so a Windows and a Linux player can meet.
+
+## One launcher of the port's own
+
+A port that has `launcher/launcher.c` gets that as its launcher, in both packages. It is a C23 program on SDL3, usually on [linux/ui.h](../tools/linux/ui.h): text, buttons, fields, focus by keyboard and gamepad, and the window, all drawn in software. The port defines `GAME_NAME` and the `GAME_` colors, includes that header and writes `run_page()`. `GAME_BUTTON` can draw the buttons another way. [OpenMKSF's](https://github.com/CodaLilitari/OpenMKSF/blob/main/launcher/launcher.c) has two editions, a page of settings and a list of levels.
+
+- The port also has `launcher/icon.ico` for Windows, one `launcher/Start here.txt`, and any tables the launcher and `setup_game.py` read as `launcher/*.tsv`. They go into `app/`.
+- **On Windows** SDL3.dll is in `app/engine`, not beside the launcher. It is linked to load late, so the launcher loads it by its path first (`wWinMain` in OpenMKSF's).
+- **The Windows package can be built on Linux**, with the same release of the compiler made for Linux, which `get_build_tools.py linux` downloads. One job can build both.
+- `PAGES` in `setup_game.py` names the pages that [check_package.py](../tests/check_package.py) has the launcher draw.
 
 ## Additional editions
 

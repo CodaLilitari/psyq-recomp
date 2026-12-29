@@ -2,7 +2,7 @@
  *
  *     play GAME.EXE [--disc GAME.BIN] [--input FILE] [--trace FILE] [--trace-reads] [--report FILE]
  *                   [--frame FILE.ppm] [--stack ADDR] [--waits N] [--frames N] [--budget CYCLES]
- *                   [--scale N] [--title TEXT] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd]
+ *                   [--scale N] [--fullscreen] [--title TEXT] [--mute] [--unthrottled] [--card FILE.mcd] [--card2 FILE.mcd]
  *
  * The guest runs on its own thread (the same load and start as headless.c); the SDL thread owns the
  * window and the pad. Each vblank the guest thread snapshots the display area for the window, takes
@@ -557,7 +557,7 @@ static void capture_mouse(SDL_Window *window, int enable) {
 static int usage(void) {
     fprintf(stderr, "usage: play GAME.EXE [--disc GAME.BIN] [--input FILE] [--input2 FILE] [--poke FRAME:ADDRESS=VALUE] [--option NAME=VALUE] [--p2] [--gamepad-port 1|2] [--stick-dpad] [--mouse-script FILE] "
                     "[--trace FILE] [--trace-reads] [--report FILE] [--frame FILE.ppm] [--stack ADDR] "
-                    "[--waits N] [--frames N] [--budget CYCLES] [--scale N] [--title TEXT] [--mute] [--unthrottled] "
+                    "[--waits N] [--frames N] [--budget CYCLES] [--scale N] [--fullscreen] [--title TEXT] [--mute] [--unthrottled] "
                     "[--card FILE.mcd] [--card2 FILE.mcd] [--disable-device NAMES] [--instant-cd] "
                     "[--host [ADDR:]PORT] [--join HOST[:PORT]] [--relay HOST[:PORT] --room CODE [--relay-host]] "
                     "[--input-delay N] [--net-log FILE] "
@@ -610,7 +610,8 @@ int main(int argc, char **argv) {
     unsigned n_audio_dirs = 0;
     const char *audio_dirs[8], *dump_audio_dir = NULL;
     int scale = -1, options = 0;     /* -1 = as large as suits the screen */
-    int req_renderer = 0;            /* 0 = auto, 1 = gpu, 2 = cpu */
+    int req_renderer = -1;           /* -1 = not said, 0 = auto, 1 = gpu, 2 = cpu */
+    int fullscreen = 0;
     int res_scale = 0;               /* 0 = default (4 in gpu mode, 1 in cpu mode) */
     int filter_linear = 0;
     int dither_opt = -1;             /* -1 = auto (on at 1x, off at HD), 0 = off, 1 = on */
@@ -652,6 +653,7 @@ int main(int argc, char **argv) {
             if (scale < 1) return usage();
         }
         else if (!strcmp(argv[i], "--title") && i + 1 < argc) arg_title = argv[++i];
+        else if (!strcmp(argv[i], "--fullscreen")) fullscreen = 1;
         else if (!strcmp(argv[i], "--mute")) muted = 1;
         else if (!strcmp(argv[i], "--unthrottled")) unthrottled = 1;
         else if (!strcmp(argv[i], "--card") && i + 1 < argc) arg_cards[0] = argv[++i];
@@ -675,7 +677,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--res-scale") && i + 1 < argc) {
             res_scale = (int)number(argv[++i]);
             if (res_scale < 1 || res_scale > 8) return usage();
-            if (req_renderer == 0 && res_scale > 1) req_renderer = 1;
+            if (req_renderer < 0 && res_scale > 1) req_renderer = 1;
         }
         else if (!strcmp(argv[i], "--aspect") && i + 1 < argc) {
             const char *a = argv[++i];
@@ -696,15 +698,15 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--true-color")) dither_opt = 0;
         else if (!strcmp(argv[i], "--gpu-driver") && i + 1 < argc) {
             gpu_driver = argv[++i];
-            if (req_renderer == 0) req_renderer = 1;
+            if (req_renderer < 0) req_renderer = 1;
         }
         else if (!strcmp(argv[i], "--dump-textures") && i + 1 < argc) {
             dump_tex_dir = argv[++i];
-            if (req_renderer == 0) req_renderer = 1;
+            if (req_renderer < 0) req_renderer = 1;
         }
         else if (!strcmp(argv[i], "--texture-pack") && i + 1 < argc) {
             tex_pack_dir = argv[++i];
-            if (req_renderer == 0) req_renderer = 1;
+            if (req_renderer < 0) req_renderer = 1;
         }
         else if (!strcmp(argv[i], "--target") && i + 1 < argc) {
             if (!set_runner_target(argv[++i])) return usage();
@@ -774,11 +776,12 @@ int main(int argc, char **argv) {
     }
     const char *vdrv = SDL_GetCurrentVideoDriver();
     int is_dummy_video = vdrv && (!strcmp(vdrv, "dummy") || !strcmp(vdrv, "offscreen"));
-    int try_gpu = (req_renderer == 1) || (req_renderer == 0 && !is_dummy_video);
+    int try_gpu = (req_renderer == 1) || (req_renderer < 1 && !is_dummy_video);
 
     int unit_w = (aspect == PSX_ASPECT_16_9 || aspect == PSX_ASPECT_16_9_WIDE) ? 426 : 320;
     if (scale < 1) scale = comfortable_scale(unit_w);
-    SDL_Window *window = SDL_CreateWindow(arg_title, unit_w * scale, 240 * scale, SDL_WINDOW_RESIZABLE);
+    SDL_Window *window = SDL_CreateWindow(arg_title, unit_w * scale, 240 * scale,
+                                          SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
     if (!window) {
         fprintf(stderr, "SDL window: %s\n", SDL_GetError());
         return PSX_RUN_ERROR;
@@ -807,6 +810,9 @@ int main(int argc, char **argv) {
         if (gpu_hw) {
             psx_gpu_hw_attach(gpu_hw);
             update_gpu_title(window);
+        } else {
+            fprintf(stderr, "no driver for the graphics card's renderer: %s (drawing with the processor)\n", SDL_GetError());
+            if (aspect == PSX_ASPECT_16_9_WIDE) psx_gte_set_widescreen(1, 1);
         }
     }
     if (!gpu_hw) {
@@ -944,7 +950,8 @@ int main(int argc, char **argv) {
                     if (texture) SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
                     tex_w = fb_w;
                     tex_h = fb_h;
-                    SDL_SetRenderLogicalPresentation(renderer, (int)fb_w, (int)fb_h,
+                    /* However many columns there are, the television shows them as 4:3. */
+                    SDL_SetRenderLogicalPresentation(renderer, (int)fb_h * 4 / 3, (int)fb_h,
                                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
                 }
                 if (texture) SDL_UpdateTexture(texture, NULL, framebuf, (int)(fb_w * 4));

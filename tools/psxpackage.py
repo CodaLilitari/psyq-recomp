@@ -3,6 +3,9 @@
 Adapted from Coda's OpenMKSF tools/package_windows.py. See windows/OpenMKSF.
 The package build takes no game image, installed game or generated code as input.
 psxpackage_linux.py makes the Linux package and shares the parts that are the same.
+
+A port whose launcher is launcher/launcher.c, one program for both systems written with linux/ui.h, can have this
+package built on Linux too. One with a launcher/Launcher.cs needs Windows for its C# compiler.
 """
 from __future__ import annotations
 
@@ -95,12 +98,26 @@ def engine_units(root, runtime, sources):
     return units, targets
 
 
-def build_engine(root, app, work, runtime, sources):
+def windows_compiler(app, work, args):
+    """The command of the clang that builds for Windows: the one in the package, or on Linux the same release there."""
+    if os.name == "nt":
+        return [app / "cc/bin/clang.exe"]
+    from psxpackage_linux import LLVM as HOSTED
+    if digest(args.downloads / HOSTED[0]) != HOSTED[1]:
+        raise ValueError(f"Expected {HOSTED[0]} with SHA-256 {HOSTED[1]}")
+    folder = work / "llvm"
+    folder.mkdir()
+    subprocess.run(["tar", "-xf", args.downloads / HOSTED[0], "-C", folder, "--strip-components=1",
+                    *[f"--exclude=*/{cpu}-w64-mingw32" for cpu in ("aarch64", "armv7", "i686")]], check=True)
+    return [folder / "bin/clang", "--target=x86_64-w64-mingw32"]
+
+
+def build_engine(root, app, work, runtime, sources, compiler):
     units, targets = engine_units(root, runtime, sources)
 
     def compile_one(item):
         name, source = item
-        command = [app / "cc/bin/clang.exe", "-std=c11", "-O2", "-fwrapv", "-fno-strict-aliasing",
+        command = [*compiler, "-std=c11", "-O2", "-fwrapv", "-fno-strict-aliasing",
                    "-D_CRT_SECURE_NO_WARNINGS", "-I", KIT / "runtime", "-I", work / "include",
                    "-ffile-prefix-map=" + str(KIT) + "=psyq-recomp", "-ffile-prefix-map=" + str(root) + "=port",
                    "-c", source, "-o", app / "engine" / name]
@@ -124,36 +141,64 @@ def build_gui(launcher, folder, work, title, define):
                    cwd=work, check=True, timeout=60)
 
 
-def include_updater(app, title, tag):
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,62}", title) or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+def build_launcher(root, folder, title, work, compiler):
+    """The port's launcher.c. SDL3.dll is in app/engine, not beside it, so it loads when the launcher asks for it."""
+    launch = root / "launcher"
+    write(work / "launcher.rc", '1 ICON "launcher.ico"')
+    copy(launch / "icon.ico", work / "launcher.ico")
+    subprocess.run([compiler[0].with_name("llvm-windres"), "--target=x86_64-w64-mingw32", "launcher.rc", "launcher.o"],
+                   cwd=work, check=True, timeout=60)
+    subprocess.run([*compiler, "-std=gnu23", "-O2", "-Wall", "-Wextra", "-Werror", "-s", "-municode", "-mwindows",
+                    "-isystem", work / "include", "-I", KIT / "tools/linux", f"--embed-dir={launch}",
+                    "-ffile-prefix-map=" + str(KIT) + "=psyq-recomp", "-ffile-prefix-map=" + str(root) + "=port",
+                    launch / "launcher.c", "launcher.o", folder / "app/engine/SDL3.lib", "-ldelayimp",
+                    "-Wl,-Xlink=/delayload:SDL3.dll", "-o", folder / (title + ".exe")],
+                   cwd=work, check=True, timeout=180)
+
+
+def launcher_notices(folder):
+    """The licences of what linux/ui.h puts in a launcher."""
+    text = (KIT / "tools/linux/stb_truetype.h").read_text(encoding="utf-8")
+    write(folder / "app/notices/stb_truetype.txt", text[text.index("This software is available under 2 licenses"):
+                                                        text.rindex("---", 0, text.rindex("*/"))].strip("- \n"))
+    copy(KIT / "tools/linux/Inter-OFL.txt", folder / "app/notices/Inter.txt")
+
+
+def include_updater(app, title, tag, region):
+    if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,62}", title) or not re.fullmatch(r"v\d+\.\d+\.\d+", tag)
+            or not re.fullmatch(r"(-[A-Z]{2})?", region)):
         raise ValueError("Specify a project name and a stable vMAJOR.MINOR.PATCH release")
     source = (KIT / "tools/psxupdate.py").read_text(encoding="utf-8")
-    marker = '\nPROJECT = ""\n'
-    if source.count(marker) != 1:
-        raise ValueError("Unexpected updater project marker")
-    write(app / "psxupdate.py", source.replace(marker, f'\nPROJECT = "{title}"\n'))
+    for marker, value in (('\nPROJECT = ""\n', title), ('\nREGION = "-US"\n', region)):
+        if source.count(marker) != 1:
+            raise ValueError("Unexpected updater project marker")
+        source = source.replace(marker, f'\n{marker.split()[0]} = "{value}"\n')
+    write(app / "psxupdate.py", source)
     write(app / "release.txt", tag)
     write(app / "edition.txt", title)
 
 
-def shared_payload(root, title, sources, extras, app):
+def shared_payload(root, title, sources, extras, app, region):
     """What the packages for both systems contain."""
     launch = root / "launcher"
-    for source, label in [(root, title), (KIT, "psyq-recomp"), (WINDOWS / "OpenMKSF", "OpenMKSF")]:
+    owners = {"OpenMKSF": WINDOWS / "OpenMKSF", "psyq-recomp": KIT, title: root}
+    for label, source in owners.items():
         for filename in ("LICENSE", "LICENSE-ADDENDUM.md", "NOTICE"):
             copy(source / filename, app / "notices" / label / filename)
     for name in RECOMP + ["runtime/" + h for h in HEADERS]:
         copy(KIT / name, app / "psyq-recomp" / name)
-    copy(KIT / "tools/psxmcp.py", app / "psxmcp.py")
-    for name in ("disc_setup.py", "setup_game.py", "agent.json"):
-        copy(launch / name, app / name)
+    for path in [launch / "disc_setup.py", launch / "setup_game.py", *sorted(launch.glob("*.tsv"))]:
+        copy(path, app / path.name)
+    if (launch / "agent.json").is_file():
+        copy(launch / "agent.json", app / "agent.json")
+        copy(KIT / "tools/psxmcp.py", app / "psxmcp.py")
     for name in ("data/disc-us.json", "data/runs-us.json", "tools/build_headless.py", *extras):
         if not name.endswith((".tsv", ".json", ".py", ".txt")) or not (root / name).resolve().is_relative_to(root):
             raise ValueError(f"Invalid project file {name}")
         copy(root / name, app / name)
     for target in sources:
         copy(root / f"config/{target}.json", app / f"config/{target}.json")
-    include_updater(app, title, (launch / "release.txt").read_text(encoding="ascii").strip())
+    include_updater(app, title, (launch / "release.txt").read_text(encoding="ascii").strip(), region)
 
 
 def seal(app):
@@ -188,45 +233,56 @@ def program_sources(root, programs):
         yield name, paths, "-D" + define
 
 
-def build_programs(root, app, work, compiler, programs):
+def build_programs(root, app, work, archive, programs, compiler):
     if not programs:
         return
     # dependencies() verified the complete archive. Keep the extra development
     # headers out of the smaller compiler shipped for one-time setup.
-    with zipfile.ZipFile(compiler) as z:
-        for header in ("errno.h", "fcntl.h", "math.h"):
-            extract(z, LLVM[0][:-4] + "/include/" + header, work / "include" / header)
+    if os.name == "nt":
+        with zipfile.ZipFile(archive) as z:
+            for header in ("errno.h", "fcntl.h", "math.h"):
+                extract(z, LLVM[0][:-4] + "/include/" + header, work / "include" / header)
     for name, paths, define in program_sources(root, programs):
         target = app / "engine" / (name + ".exe")
         if target.exists():
             raise ValueError(f"Duplicate native program {name}")
-        subprocess.run([app / "cc/bin/clang.exe", "-std=c11", "-O2", "-s", "-D_CRT_SECURE_NO_WARNINGS",
+        subprocess.run([*compiler, "-std=c11", "-O2", "-s", "-D_CRT_SECURE_NO_WARNINGS",
                         "-I", root / "src", "-I", work / "include", define, "-Wl,--subsystem,windows",
                         "-ffile-prefix-map=" + str(root) + "=port", *paths, app / "engine/SDL3.lib", "-o", target],
                        cwd=work, timeout=180, check=True)
 
 
-def prepare_payload(root, title, runtime, sources, extras, work, args, helpers=(), programs=()):
+def prepare_payload(root, title, runtime, sources, extras, work, args, compiler, helpers=(), programs=(), region="-US"):
     folder = work / title
     app = folder / "app"
-    dependencies(app, work, args)
-    build_engine(root, app, work, runtime, sources)
-    shared_payload(root, title, sources, extras, app)
+    build_engine(root, app, work, runtime, sources, compiler)
+    shared_payload(root, title, sources, extras, app, region)
     for name, path, define in helper_sources(root, helpers):
-        subprocess.run([app / "cc/bin/clang.exe", "-std=c11", "-O2", "-fwrapv", "-s", define,
+        subprocess.run([*compiler, "-std=c11", "-O2", "-fwrapv", "-s", define,
                         "-ffile-prefix-map=" + str(root) + "=port", path, "-o", app / "engine" / (name + ".exe")],
                        cwd=work, timeout=120, check=True)
-    build_programs(root, app, work, args.compiler, programs)
+    build_programs(root, app, work, args.compiler, programs, compiler)
+    if own_launcher(root):
+        launcher_notices(folder)
     seal(app)
     return folder
 
 
-def package(root, title, define, runtime, sources, extras, work, args, helpers=(), programs=()):
-    folder = prepare_payload(root, title, runtime, sources, extras, work, args, helpers, programs)
-    launch = root / "launcher"
-    build_gui(launch, folder, work, title, define)
+def own_launcher(root):
+    return (root / "launcher/launcher.c").is_file()
+
+
+def package(root, title, define, runtime, sources, extras, work, args, helpers=(), programs=(), region="-US"):
+    launch, app = root / "launcher", work / title / "app"
+    dependencies(app, work, args)
+    compiler = windows_compiler(app, work, args)
+    folder = prepare_payload(root, title, runtime, sources, extras, work, args, compiler, helpers, programs, region)
+    if own_launcher(root):
+        build_launcher(root, folder, title, work, compiler)
+    else:
+        build_gui(launch, folder, work, title, define)
     copy(launch / "Start here.txt", folder / "Start here.txt")
-    dest = args.out / (title + "-US-win64.zip")
+    dest = args.out / f"{title}{region}-win64.zip"
     with zipfile.ZipFile(dest, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for path in sorted(folder.rglob("*")):
             if path.is_file():
@@ -255,9 +311,10 @@ def run(parser, build):
         build(args, Path(temp))
 
 
-def main(root, title, define, runtime, sources, extras, *, helpers=(), programs=()):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--downloads", type=Path, help="folder with the three files below (tools/get_build_tools.py)")
+def main(root, title, define, runtime, sources, extras, *, helpers=(), programs=(), region="-US"):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--downloads", type=Path, help="folder with the three files below, and on Linux what "
+                        "psxpackage_linux.py takes (tools/get_build_tools.py)")
     files = {"python_zip": PYTHON, "sdl": SDL, "compiler": LLVM}
     for name, (file, _) in files.items():
         parser.add_argument("--" + name.replace("_", "-"), type=Path, help=file)
@@ -268,5 +325,5 @@ def main(root, title, define, runtime, sources, extras, *, helpers=(), programs=
                 if args.downloads is None:
                     parser.error("Give --downloads, or all of --python-zip, --sdl and --compiler")
                 setattr(args, name, args.downloads / file)
-        package(root.resolve(), title, define, runtime, sources, extras, work, args, helpers, programs)
+        package(root.resolve(), title, define, runtime, sources, extras, work, args, helpers, programs, region)
     run(parser, build)

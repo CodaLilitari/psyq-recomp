@@ -19,7 +19,8 @@ import tarfile
 import time
 
 import psxhost
-from psxpackage import KIT, copy, digest, engine_units, helper_sources, program_sources, run, seal, shared_payload, write
+from psxpackage import (KIT, copy, digest, engine_units, helper_sources, launcher_notices, own_launcher, program_sources,
+                        run, seal, shared_payload, write)
 
 LINUX = KIT / "tools/linux"
 PYTHON = ("cpython-3.13.18+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
@@ -185,14 +186,13 @@ def build_engine(root: Path, app: Path, build: Build, runtime, sources):
 
 
 def build_launcher(root: Path, folder: Path, title: str, build: Build):
-    look = root / "launcher/linux"
-    build.compile(LINUX / "launcher.c", build.work / "launcher.o", "-std=gnu23", "-Wall", "-Wextra", "-Werror",
-                  f"--embed-dir={look}", "-I", look)
+    """The port's own launcher.c, or this toolkit's with the port's look."""
+    source, look = (root / "launcher/launcher.c", root / "launcher") if own_launcher(root) else (
+        LINUX / "launcher.c", root / "launcher/linux")
+    build.compile(source, build.work / "launcher.o", "-std=gnu23", "-Wall", "-Wextra", "-Werror",
+                  f"--embed-dir={look}", "-I", look, "-I", LINUX)
     build.link(folder / title, build.work / "launcher.o", "-Wl,-rpath,$ORIGIN/app/engine")
-    license_text = (LINUX / "stb_truetype.h").read_text(encoding="utf-8")
-    write(folder / "app/notices/stb_truetype.txt", license_text[license_text.index("This software is available under 2 licenses"):
-                                                               license_text.rindex("---", 0, license_text.rindex("*/"))].strip("- \n"))
-    copy(LINUX / "Inter-OFL.txt", folder / "app/notices/Inter.txt")
+    launcher_notices(folder)
     copy(look / "Start here.txt", folder / "Start here.txt")
 
 
@@ -209,12 +209,12 @@ def pack(folder: Path, dest: Path, stamp: int):
                 archive.add(path, path.relative_to(folder.parent).as_posix(), recursive=False, filter=clean)
 
 
-def package(root, title, runtime, sources, extras, args, work, helpers=(), programs=()):
+def package(root, title, runtime, sources, extras, args, work, helpers=(), programs=(), region="-US"):
     folder = work / title
     app = folder / "app"
     llvm = dependencies(app, work, args)
     build = Build(llvm, work, args.sdl, {KIT: "psyq-recomp", root: "port", work: "work"})
-    shared_payload(root, title, sources, extras, app)
+    shared_payload(root, title, sources, extras, app, region)
     build_engine(root, app, build, runtime, sources)
     for name, path, define in helper_sources(root, helpers):
         build.compile(path, work / (name + ".o"), "-std=c11", "-fwrapv", define)
@@ -238,14 +238,14 @@ def package(root, title, runtime, sources, extras, args, work, helpers=(), progr
     links = [path for path in folder.rglob("*") if path.is_symlink()]
     if links:
         raise ValueError(f"Expected regular files only, not {links[0]}")
-    dest = args.out / f"{title}-US-linux-x64.tar.gz"
+    dest = args.out / f"{title}{region}-linux-x64.tar.gz"
     pack(folder, dest, int(os.environ.get("SOURCE_DATE_EPOCH") or time.time()))
     line = digest(dest) + "  " + dest.name
     write(args.out / "SHA256SUMS.txt", line)
     print(line, flush=True)
 
 
-def main(root, title, runtime, sources, extras, *, helpers=(), programs=()):
+def main(root, title, runtime, sources, extras, *, helpers=(), programs=(), region="-US"):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--downloads", type=Path, required=True,
                         help=f"folder with {PYTHON[0]} and {LLVM[0]} (tools/get_build_tools.py)")
@@ -253,5 +253,5 @@ def main(root, title, runtime, sources, extras, *, helpers=(), programs=()):
 
     def build(args, work):
         args.sdl, args.python, args.compiler = args.sdl.resolve(), args.downloads / PYTHON[0], args.downloads / LLVM[0]
-        package(root.resolve(), title, runtime, sources, extras, args, work, helpers, programs)
+        package(root.resolve(), title, runtime, sources, extras, args, work, helpers, programs, region)
     run(parser, build)

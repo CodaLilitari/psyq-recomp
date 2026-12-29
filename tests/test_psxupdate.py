@@ -188,6 +188,14 @@ class Updates(unittest.TestCase):
         self.assertFalse(self.stamp.exists())
         self.assertEqual(set(self.urls), {API})
 
+    def test_a_port_may_have_no_region_in_its_file_names(self):
+        self.asset["name"] = self.name.replace("-US", "")
+        self.asset["browser_download_url"] = self.url = DOWNLOADS + self.asset["name"]
+        self.cli("--check-now", success=False)
+        with patch.object(update, "REGION", ""):
+            self.assertEqual(self.cli("--check-now"), "UPDATE v0.3.1")
+            self.assertEqual(Path(self.cli("--install", TAG)), self.sibling / self.launcher)
+
     def test_only_https_github_release_storage_redirects(self):
         handler = update.ReleaseRedirects()
         allowed = "https://release-assets.githubusercontent.com/pkg"

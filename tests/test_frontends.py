@@ -214,6 +214,12 @@ class Frontends(AgentCases, KeyboardCases, unittest.TestCase):
             self.assertIn("window " + shown + "\n", result.stdout)
         self.assertEqual(self.launch(self.play, "--scale", "0")[0].returncode, 64)
 
+    def test_an_automatic_renderer_never_insists_on_the_graphics_card(self):
+        options = ("--frames", "3", "--fullscreen", "--res-scale", "4", "--gpu-driver", "nonesuch")
+        for renderer, code in (("auto", 6), ("gpu", 70)):
+            result, _ = self.launch(self.play, "--renderer", renderer, *options)
+            self.assertEqual(result.returncode, code, result.stderr)
+
     def test_escape_releases_capture_and_ignores_repeat(self):
         result, report = self.launch(self.play, "--frames", "3", "--mouse", keys="CER")
         self.assertEqual(result.returncode, 6, result.stderr)

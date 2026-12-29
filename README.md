@@ -158,7 +158,7 @@ Use `--stick-dpad` to translate left-stick motion into digital directions as wel
 
 ### The window
 
-The window opens in the middle of the screen, as large as three quarters of it allow in whole steps of 320 × 240 and never below three steps. `--scale N` picks the number of steps, `--title TEXT` puts the port's name on it, and F11 toggles fullscreen.
+The window opens in the middle of the screen, as large as three quarters of it allow in whole steps of 320 × 240 and never below three steps. `--scale N` picks the number of steps, `--title TEXT` puts the port's name on it, `--fullscreen` starts it over the whole screen and F11 changes between the two.
 
 ### Runner behavior
 
@@ -178,7 +178,7 @@ Netplay peers must use the same widescreen projection. The handshake checks it b
 
 For those two games, the [MCP adapter](tools/psxmcp.py) uses `--agent` after setup. The [protocol and tests](docs/agent.md) describe how to start a separate player, advance either controller and inspect a rendered frame from a local stdio client.
 
-OpenMKSF ships its [own Windows packager](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/tools/package_windows.py) and [single-player MCP adapter](https://github.com/CodaLilitari/OpenMKSF/blob/v0.1.0-preview.3/docs/agent.md). It uses the [`--agent-stdio` interface](docs/agent.md#single-player-json-protocol). Update checks are opt-in, and each download needs the player's approval.
+OpenMKSF's next release uses them too, with [one launcher of its own](docs/packaging.md#one-launcher-of-the-ports-own) for both systems and a [single-player MCP adapter](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/agent.md). That one uses the [`--agent-stdio` interface](docs/agent.md#single-player-json-protocol). Update checks are opt-in, and each download needs the player's approval.
 
 ## No game data, no SDK code
 

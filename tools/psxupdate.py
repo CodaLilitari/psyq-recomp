@@ -26,8 +26,10 @@ import urllib.request
 import zipfile
 import zlib
 
-# psxpackage fixes the repository at build time. A checkout has no update feed.
+# psxpackage fixes the repository at build time, and what the names of the files have for a region. A checkout has no
+# update feed.
 PROJECT = ""
+REGION = "-US"
 APP = Path(__file__).resolve().parent
 MAX_METADATA = 2 * 1024**2
 MAX_DOWNLOAD = 512 * 1024**2
@@ -44,14 +46,14 @@ REQUIRED = (
 class System:
     """What differs between the packages for Windows and Linux."""
     name: str
-    package: str                # what follows the project's name in the file on GitHub
+    package: str                # what follows the project's name and region in the file on GitHub
     suffix: str                 # of the launcher
     required: tuple[str, ...]
 
 
-WINDOWS = System("Windows", "-US-win64.zip", ".exe", (
+WINDOWS = System("Windows", "-win64.zip", ".exe", (
     "app/python/python.exe", "app/engine/objects.json", "app/engine/SDL3.dll", "app/cc/bin/clang.exe"))
-LINUX = System("Linux", "-US-linux-x64.tar.gz", "", (
+LINUX = System("Linux", "-linux-x64.tar.gz", "", (
     "app/python/bin/python3", "app/engine/libSDL3.so.0", "app/cc/bin/clang", "app/cc/bin/ld.lld"))
 HOST = WINDOWS if os.name == "nt" else LINUX
 # Where Linux distributions keep the certificates that HTTPS needs. Python's own build only looks in Debian's place.
@@ -120,7 +122,7 @@ def latest(current: str) -> tuple[str, str, int, str] | None:
     if version(tag) <= version(current):
         return None
 
-    filename = PROJECT + HOST.package
+    filename = PROJECT + REGION + HOST.package
     url = f"https://github.com/{repo}/releases/download/{tag}/{filename}"
     assets = release.get("assets")
     if not isinstance(assets, list):

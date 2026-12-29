@@ -61,6 +61,28 @@ class Packages(unittest.TestCase):
         names = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
         self.assertEqual(names, {p.relative_to(self.root / "new").as_posix() for p in (self.root / "new").rglob("*") if p.is_file()})
 
+    def test_what_both_packages_share_follows_the_port(self):
+        """Its own licence before this toolkit's copy, its tables, and an updater that asks for its files."""
+        root, app = self.root / "port", self.root / "app"
+        for name in ("LICENSE", "LICENSE-ADDENDUM.md", "NOTICE", "launcher/disc_setup.py", "launcher/setup_game.py",
+                     "launcher/settings.tsv", "data/disc-us.json", "data/runs-us.json", "tools/build_headless.py", "config/game.json"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("ours\n", encoding="utf-8")
+        (root / "launcher/release.txt").write_text("v1.2.3\n", encoding="ascii")
+        windows.shared_payload(root, "OpenMKSF", {"game": []}, [], app, "")
+        self.assertEqual((app / "notices/OpenMKSF/NOTICE").read_text(encoding="utf-8"), "ours\n")
+        self.assertEqual((app / "notices/psyq-recomp/NOTICE").read_bytes(), (KIT / "NOTICE").read_bytes())
+        self.assertTrue((app / "settings.tsv").is_file())
+        self.assertFalse((app / "psxmcp.py").exists())                  # nothing in this port tells it what to offer
+        (root / "launcher/agent.json").write_text("{}\n", encoding="ascii")
+        windows.shared_payload(root, "OpenMKSF", {"game": []}, [], app, "-EU")
+        self.assertTrue((app / "psxmcp.py").is_file())
+        text = (app / "psxupdate.py").read_text(encoding="utf-8")
+        self.assertIn('\nPROJECT = "OpenMKSF"\nREGION = "-EU"\n', text)
+        for title, tag, region in (("../port", "v1.2.3", ""), ("Port", "v1.2.3-beta", ""), ("Port", "v1.2.3", "-eu/")):
+            with self.subTest(title=title, tag=tag, region=region), self.assertRaises(ValueError):
+                windows.include_updater(app, title, tag, region)
+
     def test_the_parts_of_python_that_stay(self):
         for name in ("json/__init__.py", "ssl.py", "tarfile.py", "lib-dynload/_ssl.so", "lib-dynload/_struct.so",
                      "encodings/cp1252.py", "importlib/resources/abc.py", "test_not_a_folder.py"):
