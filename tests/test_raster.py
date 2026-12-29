@@ -59,6 +59,14 @@ class Raster(unittest.TestCase):
                 bright = min(255, texel * colour // 16) >> 3
                 self.assertEqual(pixel(texel, row), bright * 0x0421 | (0 if texel else 0x8000), (texel, colour))
 
+    def test_where_a_texture_is_counted_from(self):
+        """No console capture has such a case. In Mednafen 1.29's pictures of Mortal Kombat: Special Forces it is the leftmost
+        corner, and of two equally far left the one that comes later on the way around. The steps are cut, so an exact half goes
+        back towards that corner: line 14 of 28 shows row 15 counted from above and row 16 counted from below."""
+        vram = (self.work / "corners.bin").read_bytes()
+        rows = [int.from_bytes(vram[(14 * 1024 + x) * 2:][:2], "little") - 1 for x in (0, 64)]
+        self.assertEqual(rows, [15, 16])
+
 
 if __name__ == "__main__":
     unittest.main()

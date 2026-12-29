@@ -124,7 +124,9 @@ The rules in [gpu.c](../runtime/gpu.c) for which pixels a shape covers, and in w
 
 [test_raster.py](../tests/test_raster.py) draws six of those scenes and compares checksums with the captures: 1,247,232 pixels, all equal. The old renderer passed one of the ten areas. The texel formula was measured on 24 rectangles of `gpu/rectangles`, 4,230 pixels, whose texture is not ours to include, so the test checks the formula.
 
-**Not measured.** The captures cannot tell whether the steps are counted from the leftmost corner of a polygon, as here, or from the first one. They have no line that goes up or to the left and passes exactly between two pixels, and no mirrored rectangle with an odd start. Older consoles cut a color to five bits before the texel is multiplied with it (psx-spx); this is the newer kind. The texture cache is not modelled.
+**Seen in an emulator, not measured.** No capture there has a case that tells which corner of a triangle the steps are counted from. Here it is the leftmost one, and of two equally far left the one that comes later on the way around, in the order of the command. This rests on pictures that Mednafen 1.29 makes of four scenes of *Mortal Kombat: Special Forces*. Some 459,000 pixels stand still in them, and all are the same here but for 490 of a blinking message, which was off at that moment in our run. Counted from the first corner, or always from the upper one of two, others differ as well.
+
+**Not measured.** The captures have no line that goes up or to the left and passes exactly between two pixels, and no mirrored rectangle with an odd start. Older consoles cut a color to five bits before the texel is multiplied with it (psx-spx); this is the newer kind. The texture cache is not modelled.
 
 **The hardware renderer** samples the same way at the console's own size. With the console's colors, fewer than 1 in 100 values differ from the software renderer in a [scene of 240 mixed shapes](../tests/gpu_hw_probe.c), mostly in lines. Enlarged, polygons stay where the game put them and a triangle that stands for a whole line is drawn as one.
 
