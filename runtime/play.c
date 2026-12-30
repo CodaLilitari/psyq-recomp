@@ -1074,8 +1074,7 @@ int main(int argc, char **argv) {
         if (SDL_GetAtomicInt(&guest_done)) {
             if (gpu_hw) while (psx_gpu_hw_step(gpu_hw, 0)) {}
             /* A failed launch has no final frame to hold on screen. */
-            if (guest_stop == PSX_STOP_NONE || psx_frame_budget || psx_loop_budget || guest_stop == PSX_STOP_EXEC)
-                break;
+            if (guest_stop == PSX_STOP_NONE || guest_stop == PSX_STOP_BUDGET || guest_stop == PSX_STOP_EXEC) break;
             if (!announced) {
                 announced = 1;
                 char title[640];
@@ -1086,6 +1085,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "stop: %s at %08x: %s\n", psx_stop_name(guest_stop),
                         psx_last_run.stop_pc, psx_last_run.message);
             }
+            if (psx_frame_budget || psx_loop_budget) break;
         }
         if (!active) SDL_Delay(gpu_hw ? 1 : 2);
     }
