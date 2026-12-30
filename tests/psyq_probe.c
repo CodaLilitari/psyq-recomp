@@ -466,6 +466,20 @@ static void print_pads(void) {
     printf("SR %x\n", port_cpu->cop0[COP0_SR]);
 }
 
+static void print_polygons(void) {
+    static void (*const kinds[])(void *) = {
+        psyq_set_poly_f3, psyq_set_poly_ft3, psyq_set_poly_g3, psyq_set_poly_gt3,
+        psyq_set_poly_f4, psyq_set_poly_ft4, psyq_set_poly_g4, psyq_set_poly_gt4,
+    };
+    for (unsigned i = 0; i < sizeof kinds / sizeof *kinds; ++i) {
+        uint32_t packet[14];
+        memset(packet, 0xa5, sizeof packet);
+        kinds[i](packet);
+        for (unsigned j = 0; j < sizeof packet; ++j) printf("%02x", ((uint8_t *)packet)[j]);
+        putchar('\n');
+    }
+}
+
 static void print_padding(void) {
     for (int ac = 0; ac < 2; ++ac) {
         for (int words = 1; words <= 128; words *= 8) {
@@ -543,6 +557,7 @@ int main(int argc, char **argv) {
     int known = 1;
     library_begin();
 #ifndef ANOTHER_LIBRARY
+    if (!strcmp(name, "polygons")) { print_polygons(); return 0; }
     if (!strcmp(name, "padding")) { print_padding(); return 0; }
     if (!strcmp(name, "pads")) { print_pads(); return 0; }
     if (!strcmp(name, "planes")) { print_planes(); return 0; }

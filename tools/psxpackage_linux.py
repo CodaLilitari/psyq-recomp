@@ -143,11 +143,11 @@ def c_library_names(engine: Path, build: Build, wanted: dict[str, tuple[str, str
     output.chmod(0o644)
 
 
-def compile_units(build: Build, units):
+def compile_units(build: Build, units, *options):
     """Compiles {object file: (source, folders with headers)}."""
     def compile_one(item):
         output, (source, folders) = item
-        build.compile(source, output, "-std=c11", "-fwrapv", "-fno-strict-aliasing", "-fno-direct-access-external-data",
+        build.compile(source, output, *options, "-std=c11", "-fwrapv", "-fno-strict-aliasing", "-fno-direct-access-external-data",
                       *[part for path in (KIT / "runtime", *folders) for part in ("-I", path)])
 
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
@@ -166,7 +166,7 @@ def build_ports(root: Path, app: Path, build: Build, runtime, ports):
     for target, port in ports.items():
         folder = build.work / f"port-{target}"
         units = {folder / name: unit for name, unit in port_units(root, runtime, port, folder / "generated").items()}
-        compile_units(build, units)
+        compile_units(build, units, "-DPSYQ_PORT_ONLY=1")
         build.link(app / "engine" / target, "-rdynamic", "-Wl,-rpath,$ORIGIN", *units)
         starts(app / "engine" / target, build.env)
         print(f"Built {target}, all of it from {len(units)} sources.", flush=True)

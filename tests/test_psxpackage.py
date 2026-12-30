@@ -36,6 +36,22 @@ def windows_lines(source):
 
 
 class Packages(unittest.TestCase):
+    def test_finished_ports_get_the_standalone_define(self):
+        from unittest.mock import Mock
+        app = self.root / "app"
+        (self.root / "port-trial").mkdir()
+        port = {"trial": windows.Port(config="trial.json", sources=())}
+        with patch.object(windows, "port_units", return_value={}), patch.object(windows, "compile_units") as compile_c, \
+                patch.object(windows.subprocess, "run"):
+            windows.build_ports(self.root, app, self.root, [], port, ["clang"])
+            self.assertEqual(compile_c.call_args.args[2], ["clang", "-DPSYQ_PORT_ONLY=1"])
+        compiler = Mock(work=self.root)
+        with patch.object(linux, "port_units", return_value={}), patch.object(linux, "compile_units") as compile_c, \
+                patch.object(linux, "starts"):
+            linux.build_ports(self.root, app, compiler, [], port)
+            self.assertEqual(compile_c.call_args.args[2:], ("-DPSYQ_PORT_ONLY=1",))
+
+
     def test_independent_programs_use_only_named_local_sources(self):
         src = self.root / "src"
         src.mkdir()

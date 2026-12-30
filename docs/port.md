@@ -58,6 +58,13 @@ int32_t rsin(int32_t angle) { return psyq_rsin(angle); }
 - **[test_psyq.py](../tests/test_psyq.py)** keeps it that way without a game. Its checksums are the library's own, those of *Special Forces* (SLUS_008.24). Another game may have another version. [psyq_probe.c](../tests/psyq_probe.c) says how to print that one's.
 - **Not all functions are there**, only those that a port has needed so far. The next ones are written the same way ([AGENTS.md](../AGENTS.md#how-a-replacement-is-written)).
 
+### Polygon setup through pointers
+
+The US game selects its packet initializer from a table at `800760c8`. We called the eight targets
+from `8006df24` to `8006dfb0` on prefilled packets. Only the length byte at offset 3 and command byte
+at 7 changed. [The polygon probe](../tests/test_psyq.py) checks every byte for all eight combinations
+of triangle or quad, texture and shading. See [PSX-SPX polygon commands](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/).
+
 ### Pads, cards and still images
 
 The US edition of *Masters of Teräs Käsi* uses two controller interfaces during startup. The legacy one

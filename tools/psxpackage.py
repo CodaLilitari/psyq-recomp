@@ -216,7 +216,7 @@ def build_ports(root, app, work, runtime, ports, compiler):
     for target, port in ports.items():
         folder = work / f"port-{target}"
         units = {folder / name: unit for name, unit in port_units(root, runtime, port, folder / "generated").items()}
-        compile_units(root, work, compiler, units)
+        compile_units(root, work, [*compiler, "-DPSYQ_PORT_ONLY=1"], units)
         names = folder / "objects.txt"                      # there are more of them than Windows takes in a command
         write(names, "\n".join(f'"{path.as_posix()}"' for path in units))
         subprocess.run([*compiler, "-s", "-o", app / "engine" / (target + ".exe"), f"@{names}", app / "engine/SDL3.lib", "-lws2_32"],

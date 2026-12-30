@@ -51,6 +51,9 @@ static void begin(void *packet, uint8_t words, uint8_t command) {
 static void set_word(void *packet, unsigned number, uint32_t value) { memcpy((uint8_t *)packet + 4 * number, &value, 4); }
 static uint32_t setting(uint32_t command, uint32_t value) { return command << 24 | value; }
 
+void psyq_set_poly_f3(void *packet) { begin(packet, 4, POLYGON); }
+void psyq_set_poly_g3(void *packet) { begin(packet, 6, POLYGON | SHADED); }
+void psyq_set_poly_gt3(void *packet) { begin(packet, 9, POLYGON | SHADED | TEXTURED); }
 void psyq_set_poly_f4(void *packet) { begin(packet, 5, POLYGON | FOUR_CORNERS); }
 void psyq_set_poly_ft3(void *packet) { begin(packet, 7, POLYGON | TEXTURED); }
 void psyq_set_poly_ft4(void *packet) { begin(packet, 9, POLYGON | FOUR_CORNERS | TEXTURED); }

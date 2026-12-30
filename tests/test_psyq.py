@@ -67,6 +67,14 @@ class Psyq(unittest.TestCase):
         self.assertTrue(found)
         return found
 
+    def test_polygon_packet_headers(self):
+        # US Teras Kasi looks up all eight through a function table. Only the
+        # DMA length and GPU command change in a pre-filled packet.
+        heads = ((4, 0x20), (7, 0x24), (6, 0x30), (9, 0x34),
+                 (5, 0x28), (9, 0x2c), (8, 0x38), (12, 0x3c))
+        self.assertEqual(self.ask("polygons").splitlines(),
+                         [f"a5a5a5{n:02x}a5a5a5{cmd:02x}" + "a5" * 48 for n, cmd in heads])
+
     def test_fixed_mdec_tail(self):
         # One block with and without a nonzero AC. The command is preserved
         # even when its size is smaller or larger than the padded result.

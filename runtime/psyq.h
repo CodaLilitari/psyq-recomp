@@ -139,6 +139,9 @@ uint32_t psyq_get_tpage(int32_t colors, int32_t blending, int32_t x, int32_t y);
 uint32_t psyq_get_clut(int32_t x, int32_t y);
 
 /* The head of a packet: how many words it has, and the GPU's command. All else is for whoever draws to fill in. */
+void psyq_set_poly_f3(void *packet);
+void psyq_set_poly_g3(void *packet);
+void psyq_set_poly_gt3(void *packet);
 void psyq_set_poly_f4(void *packet);
 void psyq_set_poly_ft3(void *packet);
 void psyq_set_poly_ft4(void *packet);

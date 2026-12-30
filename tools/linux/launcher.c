@@ -121,7 +121,7 @@ static const char *problem(const options *o) {
         if (o->addon) return GAME_ADDON_OFFLINE;
 #endif
 #ifdef GAME_C_PREVIEW
-        if (o->c_port) return "The experimental C player is for offline play.";
+        if (o->c_port) return "Native C is for offline play. Choose Classic for online matches.";
 #endif
         if (o->mode && strcmp(o->mode, "solo")) return "Use one local player for online play.";
         if (o->host && !number(o->host, 65535)) return "Port must be between 1 and 65535.";
@@ -156,7 +156,7 @@ static const char *parse(int argc, char **argv, options *o) {
         {"--" GAME_ADDON, &o->addon}, {"--build-" GAME_ADDON, &o->build_addon},
 #endif
 #ifdef GAME_C_PREVIEW
-        {"--port", &o->c_port},
+        {"--native", &o->c_port}, {"--port", &o->c_port},
 #endif
         {"--setup", &o->setup}, {"--setup-only", &o->prepare}, {"--check-updates", &o->check}, {"--help", &o->help},
         {"--verify-reference", &o->verify}, {"--smoke-test", &o->smoke}, {"--play", &o->play}, {"--relay-host", &o->relay_host}};
@@ -507,6 +507,9 @@ static void usual_status(void) {
     }
 #endif
     say_status(online ? "Use matching builds. Network play is experimental." : mode ? GAME_JOIN :
+#ifdef GAME_C_PREVIEW
+               choosing && c_port ? "Setup copies your tracks once. You can add Classic later without the disc." :
+#endif
                choosing ? "The first build may take a few minutes." :
                wasd ? "WASD for movement. Press Enter or Start to begin." : "Arrow keys for movement. Press Enter or Start to begin.", false);
 }
@@ -641,7 +644,7 @@ static options selected(void) {
     o.addon = addon.on && addon.built && !online;
 #endif
 #ifdef GAME_C_PREVIEW
-    o.c_port = c_port && !online && !choosing;
+    o.c_port = c_port && !online;
 #endif
     if (online) {
         if (connection.role == 0) o.host = connection.address;
@@ -865,6 +868,13 @@ static void main_page(void) {
     const float top = BANNER;
     int still = busy ? DISABLED : 0;
     write_text(choosing ? installed ? "Change your files" : "One-time setup" : "Ready to play", 40, top + 19, 440, 24, 1, GAME_TEXT);
+#ifdef GAME_C_PREVIEW
+    if (check_box(GAME_C_PREVIEW, 286, top + 2, 220, 32, c_port && !online, !busy && !online)) {
+        c_port = !c_port;
+        usual_status();
+        if (!save_settings()) snprintf(check_status, sizeof check_status, "Could not save preferences. Check folder permissions.");
+    }
+#endif
     if (check_box("Auto update checks", 516, top + 2, 160, 32, automatic, !busy)) {
         automatic = !automatic;
         if (save_settings()) snprintf(check_status, sizeof check_status, "%s", automatic ? "Daily checks enabled at startup." : "Automatic checks off.");
@@ -883,7 +893,9 @@ static void main_page(void) {
 #else
     const char *intro = "Your disc is installed on this PC. Choose your players, then press Play.";
 #ifdef GAME_C_PREVIEW
-    if (c_port && !online) intro = "First use builds a separate player with translated fallbacks. Your saves stay shared.";
+    intro = c_port && !online
+        ? "Offline play starts at the title. Turn off Native C for Classic with movies and online play."
+        : "Classic plays movies and supports online matches. Both players share your saves.";
 #endif
     write_text(choosing ? GAME_NEED : intro,
                40, top + 53, 768, 14, 0, GAME_SOFT);
@@ -895,10 +907,6 @@ static void main_page(void) {
         stroke(46, top + 101, 46, top + 101, 8, GAME_ACCENT);
 #ifdef GAME_C_PREVIEW
         write_text("Installed   /   " GAME_SERIAL "   /   US", 64, top + 101, 290, 15, 1, GAME_ACCENT);
-        if (check_box(GAME_C_PREVIEW, 365, top + 85, 275, 32, c_port && !online, !busy && !online)) {
-            c_port = !c_port;
-            if (!save_settings()) snprintf(check_status, sizeof check_status, "Could not save preferences. Check folder permissions.");
-        }
 #else
         write_text("Local installation     /     " GAME_SERIAL "     /     US retail", 64, top + 101, 560, 15, 1, GAME_ACCENT);
 #endif
@@ -1496,7 +1504,7 @@ static void help(void) {
     puts(GAME_ADDON_HELP);
 #endif
 #ifdef GAME_C_PREVIEW
-    puts("  --port                       Use the offline C port preview with translated fallbacks");
+    puts("  --native                     Play offline in native C, without movies");
 #endif
 }
 

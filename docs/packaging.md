@@ -36,7 +36,7 @@ ports={"slus_00824": psxpackage.Port(config="config/slus_00824.json", sources=("
                                      overlays=(("level1.ovr", 20596, 0x80122600), ...))}
 ```
 
-`sources` are files of the project's `src/`, `folder` is where the game's C is (`port` if nothing is said), and `overlays` have a name, a size and a load address. The build needs no disc. `setup_game.py` copies the program from `app/engine` in place of compiling one, and names it in `FINISHED`, not in `TARGETS`, so that [check_package.py](../tests/check_package.py) starts it. A package can have both kinds: *OpenMKSF* has the finished retail game, and a compiler for the prototype, which has other code.
+`sources` are files of the project's `src/`, `folder` is where the game's C is (`port` if nothing is said), and `overlays` have a name, a size and a load address. The build needs no disc. The Windows and Linux packagers define `PSYQ_PORT_ONLY=1` for each finished program, so it can select a C entry point and explicitly register its overlays. They leave it undefined when compiling objects for a translated game. `setup_game.py` copies the program from `app/engine` in place of compiling one, and names it in `FINISHED`, not in `TARGETS`, so that [check_package.py](../tests/check_package.py) starts it. A package can have both kinds: *OpenMKSF* has the finished retail game, and a compiler for the prototype, which has other code.
 
 ## One launcher of the port's own
 
