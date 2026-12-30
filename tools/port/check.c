@@ -35,7 +35,7 @@
 enum {
     MOST_BOUNDS = 160,                              /* native calls after which a trial has gone on for long enough */
     MOST_CHANGES = 5, SEEDS = 64, SPOTS = 4096, MOST_SHOWN = 6, MOST_FOUND = 4096,
-    POINTED = 256,                                  /* bytes kept of what an argument leads to */
+    POINTED = 4096,                                  /* bytes kept of what an argument leads to */
     DEEP = 12 * 1024 / 4,                           /* words of the stack that a call may use */
 };
 
@@ -334,6 +334,11 @@ static uint32_t block_in[0x200000 / 4];             /* the trial that saw it las
 static uint32_t blocks_now[8192], block_count;
 static uint32_t path[600], path_count;              /* in order, to show the way */
 static int keep_path;
+int port_visited(uint32_t pc) {
+    uint32_t i = word_at(pc);
+    return trial_mark && i < sizeof block_in / sizeof block_in[0] && block_in[i] == trial_mark;
+}
+
 void psx_spy_block(uint32_t address) {
     if (who != THEIRS) return;
     uint32_t i = word_at(address);
@@ -703,7 +708,9 @@ static void boundary(psx_cpu *c, uint32_t kind, uint32_t which, int switches, un
         arguments[i] = !(takes >> i & 1) ? 0 : i < 4 ? c->r[4 + i] : stacked(c, i - 4);
         bytes[i] = shape && i < shape->count ? shape->bytes[i] : 0;
         uint32_t how = bytes[i] & (PORT_CONSTANT | PORT_STRING), n = bytes[i] & ~how;
-        if (how & PORT_CONSTANT) n = port_looks_at(spy_natives[which].address, i, arguments[0], n);
+        /* For output buffers too: replay the native write at the C
+         * caller's new stack location, not just the first element. */
+        if (n) n = port_looks_at(spy_natives[which].address, i, arguments[0], n);
         bytes[i] = how | (how & PORT_STRING ? 80 : n > POINTED ? POINTED : n);
     }
     if (who == THEIRS) {
@@ -757,7 +764,7 @@ static void boundary(psx_cpu *c, uint32_t kind, uint32_t which, int switches, un
         if (shape->bytes[i] && !(shape->bytes[i] & PORT_CONSTANT)) {
             uint32_t w = word_at(arguments[i]);
             handed[handed_count].from = w;
-            handed[handed_count++].to = w + ((shape->bytes[i] & 0xFFFFu) + 7) / 4;
+            handed[handed_count++].to = w + ((bytes[i] & 0xFFFFu) + (arguments[i] & 3) + 3) / 4;
         }
     prepare(after, number, who == OURS);
     if (who == THEIRS) add_spot(RESULT + number - 1, number, 4, kind == SPY_KERNEL && which == BIOS_RAND, c->r[2], shape && shape->returns);

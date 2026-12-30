@@ -124,6 +124,8 @@ Use `runs --sound` to compare the complete mixed WAV as well. Each side plays an
 
 For a native call with a selector inside a constant structure, a game may provide `port/allowed.c` with `port_ignores` as declared in [port.h](../runtime/port.h). Both programs use it. Keep the selector and every selected byte in the comparison. The remaining fields of a stack record can contain data the called routine never consults.
 
+For fixed save locations that a routine shares with ordinary data at other times, guard `port_is_stack` with `port_visited(FUNCTION(name))` under `#ifdef SPY_REPLAY`. It checks for a basic block in the current original trial. Keep this exception as narrow as possible. For native transfers through a pointer, `port_looks_at` can supply the actual byte count from the first argument for output buffers too. The call checker keeps at most 4096 bytes per pointed argument. Use whole runs for larger transfers.
+
 **When a run differs**, `runs` shows the first call that does, who makes it in each of the two, and with what:
 
 ```
