@@ -103,6 +103,8 @@ static uint32_t touched_in[SPY_WORDS], wrote_in[SPY_WORDS], read_in[SPY_WORDS]; 
 static uint8_t read_parts[SPY_WORDS];
 static uint32_t seen_in[SPY_WORDS], changed_in[SPY_WORDS];      /* since the rest of the game last ran; by a native function */
 static uint32_t seen_mark;
+static unsigned since;                              /* the stretch that began after the last native call that may have changed memory */
+enum { BIOS_RAND = 0xA02F };                        /* it changes nothing, and gives 0 to 7FFF */
 static uint32_t trial_mark, stretch_mark;
 static uint32_t stretch_start;                      /* in wrote */
 
@@ -310,7 +312,7 @@ void psx_spy_read(uint32_t address, uint32_t offset, int size, uint32_t pc) {
     if (read_parts[w] & bit && !is_address) return;
     read_parts[w] |= bit;
     if (port_never_changes(address_of(w)) || is_text(w)) return;
-    add_spot(w, bound_count, (unsigned)size, part, *live(w), is_address);
+    add_spot(w, since, (unsigned)size, part, *live(w), is_address);
 }
 void psx_spy_write(psx_cpu *c, uint32_t address, uint32_t offset, int size) {
     (void)size;
@@ -715,6 +717,7 @@ static void boundary(psx_cpu *c, uint32_t kind, uint32_t which, int switches, un
         stretch_start = wrote.count;
         stretch_mark++;
         if (switches) seen_mark++;
+        if (kind != SPY_KERNEL || which != BIOS_RAND) since = bound_count + 1;
         if (++bound_count == MOST_BOUNDS || ends) { cut_at = bound_count; leave(DONE, "cut", 0); }
     } else {
         if (bound_next >= bound_count || b->kind != kind || b->which != which) {
@@ -753,7 +756,7 @@ static void boundary(psx_cpu *c, uint32_t kind, uint32_t which, int switches, un
             handed[handed_count++].to = w + ((shape->bytes[i] & 0xFFFFu) + 7) / 4;
         }
     prepare(after, number, who == OURS);
-    if (who == THEIRS) add_spot(RESULT + number - 1, number, 4, 0, c->r[2], shape && shape->returns);
+    if (who == THEIRS) add_spot(RESULT + number - 1, number, 4, kind == SPY_KERNEL && which == BIOS_RAND, c->r[2], shape && shape->returns);
     for (unsigned i = 0; i < 4 + SPY_STACKED; i++) {                        /* what it left in a variable of the caller's */
         if (!bytes[i] || bytes[i] & PORT_CONSTANT || !is_stack(word_at(arguments[i]))) continue;
         uint8_t *to = bytes_at(arguments[i], bytes[i]);
@@ -920,7 +923,7 @@ static int run_theirs(psx_func original, unsigned which) {
     depth = 0;
     in_gone = is_gone(spy_functions[which].address);
     touched.count = wrote.count = 0;
-    stretch_start = bound_count = block_count = cut_at = gave_up = 0;
+    stretch_start = bound_count = block_count = cut_at = gave_up = since = 0;
     pointed_count = 4;
     stack_low = word_at(registers[29]);
     stack_top = stack_low + spy_shapes[which].stacked / 4;
@@ -1119,7 +1122,7 @@ static range range_in(unsigned type, uint32_t offset, unsigned size) {
 
 static range range_of(const spot *c) {
     range found = {0};
-    if (c->word >= SPY_WORDS) return found;
+    if (c->word >= SPY_WORDS) return c->word >= RESULT && c->part ? (range){1, 0, 0x7FFF} : found;      /* a random number */
     const uint32_t address = address_of(c->word) + c->part;
     const unsigned module = module_now && address - recomp_overlays[module_now - 1]->base < recomp_overlays[module_now - 1]->size ? module_now : 0;
     for (unsigned i = 0; i < port_range_count; i++) {
