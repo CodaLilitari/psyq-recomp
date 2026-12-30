@@ -39,7 +39,8 @@ psyq-recomp is developed by Andrei Kiralv with AI collaborators, credited by nam
   optional texture bounds, neighboring faces and their renderer tests.
   Coda added expanded memory support for C ports, earlier matrix and packet
   variants, full sound comparisons for recorded runs, native sound monitoring
-  and a correction to the mixer’s master gain.
+  and a correction to the mixer’s master gain. Coda also added support for
+  packaging and selecting a standalone C player alongside a translated one.
 
 These credits are attribution notices under Section 4(d) of the Apache License,
 Version 2.0, and are covered by the psyq-recomp AI Attribution Addendum

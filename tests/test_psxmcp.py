@@ -248,6 +248,20 @@ class Protocol(unittest.TestCase):
         self.tool("start", error=True)
         self.assertFalse(self.state()["running"])
 
+    def test_setup_can_adapt_a_shared_recording_before_either_replay(self):
+        entry = {"target": "demo", "input": "trial.txt", "frames": 90}
+        self.session.presets["short"] = entry
+        original = "10 START 4\n50 CROSS 5\n"
+        (self.session.app / "trial.txt").write_text(original, encoding="utf-8")
+        self.setup.agent_input = Mock(return_value="50 CROSS 5\n")
+        cmd, script, frames = self.session.prepare("short")
+        self.assertIn("--agent", cmd)
+        self.setup.agent_input.assert_called_once_with(entry, original)
+        self.assertEqual((script, frames), ("50 CROSS 5\n", 90))
+        self.session.stop()
+        self.assertEqual(self.session.prepare("first")[1], "")
+        self.setup.agent_input.assert_called_once()
+
     def test_a_package_can_bring_its_own_command(self):
         """OpenEhrgeiz has several editions, each with a player and files of its own."""
         self.setup.agent_command = Mock(return_value=["arcade.exe", "--roms", "x", "--agent"])

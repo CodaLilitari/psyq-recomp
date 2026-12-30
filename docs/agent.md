@@ -21,7 +21,7 @@ For OpenEhrgeiz and OpenTerasKasi, complete the one-time setup of the [Windows](
 
 Review the paths before configuring your client. Generate a new entry if you move or update the release. The server reads newline-delimited JSON-RPC on stdin and writes replies on stdout. It supports initialization, ping and [MCP tool discovery and calls](https://modelcontextprotocol.io/specification/2025-11-25/server/tools). Only the client receives requested images. A client may share them with a model.
 
-1. Call **start** with an empty object for frame 1, or select a preset advertised by **tools/list**. Each preset starts a fresh, offline instance. The server checks the installed release and file hashes before starting.
+1. Call **start** with an empty object for frame 1, or select a preset advertised by **tools/list**. Each preset starts a fresh, offline instance. The server checks the installed release and file hashes before starting. With a native-only OpenTerasKasi installation, select `native`, `native-title`, `native-select`, `native-fight` or `native-practice`. After building the optional fighters, `native-roster` plays a Practice round with them. The original presets use Classic. A launcher can implement `agent_input(entry, script)` to adapt a shared recording before stepping or checking graphics.
 2. Call **state** to inspect the target, frame, cycle count and last button masks. A stopped session reports only its running flag.
 3. Call **step** with one hold or a sequence. For example, the following arguments hold both pads for six frames, then release both for four frames.
 

@@ -21,7 +21,7 @@ Every download is pinned by its SHA-256. [get_build_tools.py](../tools/get_build
 - **`launcher/setup_game.py`** in each game checks the disc, builds the player and starts it. What differs between the systems is in [psxhost.py](../tools/psxhost.py): file names, the folder for the user's files (`%LOCALAPPDATA%` or `$XDG_DATA_HOME`, usually `~/.local/share`), and the commands that compile and link.
 - **[psxupdate.py](../tools/psxupdate.py)** looks for a newer release if the player wants that, and installs the file for its own system beside the current folder. It takes regular files only and checks sizes, the SHA-256 that GitHub publishes and the package's own digest first.
 - **[psxmcp.py](../tools/psxmcp.py)** offers the installed game to a local MCP client ([agent.md](agent.md)), if the port has a `launcher/agent.json`.
-- **Online play.** Both packages of a release translate the game with the same recompiler, so a Windows and a Linux player can meet.
+- **Online play.** Use the same simulation in the Windows and Linux packages. If the release includes two engines, distinguish them in the handshake.
 
 ## Python packages for a port's own tools
 
@@ -37,6 +37,14 @@ ports={"slus_00824": psxpackage.Port(config="config/slus_00824.json", sources=("
 ```
 
 `sources` are files of the project's `src/`, `folder` is where the game's C is (`port` if nothing is said), and `overlays` have a name, a size and a load address. The build needs no disc. The Windows and Linux packagers define `PSYQ_PORT_ONLY=1` for each finished program, so it can select a C entry point and explicitly register its overlays. They leave it undefined when compiling objects for a translated game. `setup_game.py` copies the program from `app/engine` in place of compiling one, and names it in `FINISHED`, not in `TARGETS`, so that [check_package.py](../tests/check_package.py) starts it. A package can have both kinds: *OpenMKSF* has the finished retail game, and a compiler for the prototype, which has other code.
+
+### Two players for the same disc
+
+A project can pass both `sources` and `ports` for one disc. For example, [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/tools/package_windows.py) supplies objects for Classic and builds `motk-native` from C on the build host. Its setup uses one copy of the disc data. A player who selects Native C first can add Classic later from those files.
+
+- Give each program a distinct name. List the translated target in `TARGETS` and the finished one in `FINISHED`. [test_psxpackage.py](../tests/test_psxpackage.py) exercises the two kinds of build.
+- In the shared [Linux launcher](../tools/linux/launcher.c), define `GAME_NATIVE` as the checkbox label. The launcher remembers `c-port=on` and forwards `--native` for local and online play. The project's Windows launcher and setup script must handle that choice too. Leave the macro undefined for a single engine.
+- A game whose two simulations differ can give one a distinct ID with `psx_net_extension` before starting the session. Check a mixed pair as well as two matching peers.
 
 ## One launcher of the port's own
 

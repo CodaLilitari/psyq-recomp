@@ -259,6 +259,11 @@ class Session:
             cases = json.loads((self.app / "data/runs-us.json").read_text(encoding="utf-8"))["cases"]
             run = next(c for c in cases if c["name"] == entry["case"])
         script = (self.app / run["input"]).read_text(encoding="utf-8") if "input" in run else ""
+        # An edition can skip an intro. Adapt the recording once so interactive
+        # playback and the graphics check still press buttons on the same frames.
+        adapt = getattr(setup_game, "agent_input", None)
+        if adapt and script:
+            script = adapt(entry, script)
         if not game.parent.is_dir():
             raise RuntimeError("Set up this edition in the launcher first.")
         self.temp = tempfile.TemporaryDirectory(prefix="local-agent-", dir=game.parent)
