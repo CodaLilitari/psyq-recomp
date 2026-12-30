@@ -49,7 +49,7 @@ void program_start(void) {
     show("fresh", block[0] | block[1]);
     show("the end", 0);
 }
-void divides(const int32_t *what, int32_t by) {
+__attribute__((noinline)) void divides(const int32_t *what, int32_t by) {
     if (by > 1) show("nobody is there", CALL(0x80040000, by));
     show("the answer", *(const volatile int32_t *)what / by);
 }
