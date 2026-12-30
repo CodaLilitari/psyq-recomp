@@ -24,6 +24,14 @@ On the main branch, after Preview 6. [OpenTerasKasi v0.4.0](https://github.com/C
 
 That was also the first time that Vulkan drew on a graphics card, at more than 600 frames a second. One fault came up: if the picture is not a whole number of the window's pixels high, the card draws the last line anyway, with colors from beside the picture in video memory. The picture now begins and ends with a whole pixel. At 1× Vulkan and Direct3D 12 give the same picture, to the bit.
 
+### A port that makes more of its game
+
+[OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/roster.md) makes fighters and arenas from the player's own copies of *Jedi Knight* and *Mysteries of the Sith*, in its launcher. Two things here are for that. Ports that do not ask for them stay as they are.
+
+- **[A page in the Linux launcher](packaging.md#a-page-for-what-is-made-from-other-games)** with the folders of two other games, a button that builds, progress, and a switch. The pages of OpenTerasKasi without it and of OpenEhrgeiz are the same to the byte as before.
+- **[NumPy and Pillow in the packages](packaging.md#python-packages-for-a-ports-own-tools),** pinned like the other downloads.
+- **Tried** with OpenTerasKasi's packages: on Linux by mouse, on GitHub's machines without a game, and under Wine 9. NumPy does not start there, because that Wine lacks a few functions of Windows' C library. For the test a small library stood in for them.
+
 ### Tools for a port
 
 A game that runs can now go on to a port: each of its own functions written in C, until nothing recompiled is left ([port.md](port.md)). **[OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/port.md) is the first, and its retail game is there:** 1,855 functions in C, and 59 recorded runs that come out the same with nothing recompiled in the program. Most of these tools were made better by what its functions asked for.
