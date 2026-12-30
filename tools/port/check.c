@@ -83,7 +83,11 @@ static uint32_t *live(uint32_t w) {
 static uint32_t *kept(uint32_t w) { return (uint32_t *)(void *)(mirror + 4 * w); }
 static uint32_t address_of(uint32_t w) { return w < SPY_RAM_WORDS ? 0x80000000u + 4 * w : 0x1F800000u + 4 * (w - SPY_RAM_WORDS); }
 static uint32_t word_at(uint32_t address) { return spy_word(address); }
-static int is_pointer(uint32_t v) { return v >= 0x80010000u && v < 0x80200000u; }
+/* A game may put the stack near the top of any of the RAM mirrors.
+ * Keep the virtual address for the call. spy_word folds it when comparing memory. */
+static int is_pointer(uint32_t v) {
+    return v >= 0x80000000u && v < 0x80800000u && (v & (PSX_RAM_SIZE - 1u)) >= PSX_KERNEL_END;
+}
 
 typedef struct pair { uint32_t word, value; } pair;
 typedef struct list { pair *at; uint32_t count, room; } list;
@@ -263,7 +267,7 @@ static void forget_spots(void) { spot_count = 0; memset(spot_slots, 0, sizeof sp
  * was one. But the lists for the GPU have addresses of 24 bits, and what goes through them uses those as they are. */
 static int short_addresses;
 static void look_at(uint32_t address) {
-    if (plain_trial || address >> 21 == 0x80000000u >> 21 || (address & 0x1FFFFC00u) == 0x1F800000u) return;
+    if (plain_trial || is_pointer(address) || (address & 0x1FFFFC00u) == 0x1F800000u) return;
     if (!short_addresses || address < PSX_KERNEL_END || address >= 0x200000u) leave(NONSENSE, "an access to", address);
 }
 

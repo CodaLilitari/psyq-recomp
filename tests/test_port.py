@@ -286,7 +286,8 @@ class Port(unittest.TestCase):
         (root / "port" / "items.h").write_text(HEADER.format(**at))
         (root / "port" / "items.c").write_text(SOURCE)
         (root / "port" / "allowed.c").write_text(ALLOWED.format(**at))
-        arguments = [str(exe), "--stack", "0x801fff00", "--frames", "60"]
+        # Locals and the fifth argument must compare correctly in a mirror of main RAM.
+        arguments = [str(exe), "--stack", "0x807fff00", "--frames", "60"]
         edition = port.Edition(name="one", exe_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(), config="config.json",
                                code=((BASE, a.labels["frame_wait"]),), gp=0, overlays=list, exe=lambda: exe,
                                runs=lambda: [("minute", arguments)], usual=("g_awake=1",), gives_memory=((a.labels["give"], 0),))

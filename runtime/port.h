@@ -44,19 +44,21 @@ typedef uint32_t ref;                       /* an address in the game's memory, 
 
 extern psx_cpu *port_cpu;                   /* the registers, for what is not in C yet: a game sets it in psx_game_init */
 
-/* The game's memory at an address that is known to be in it */
-static inline void *port_ram(uint32_t address) { return psx_ram + (address & 0x1FFFFFu); }
+/* Use the same mirror as translated loads and stores. A game may enable
+ * the upper 2 MiB at run time for additional data. */
+static inline void *port_ram(uint32_t address) { return psx_ram + (address & psx_ram_mask); }
 
 static inline void *port_at(ref address) {
     if ((address & 0x1FFFFC00u) == 0x1F800000u) return psx_scratchpad + (address & 0x3FFu);
-    return address ? psx_ram + (address & 0x1FFFFFu) : NULL;
+    return address ? port_ram(address) : NULL;
 }
 #define AT(type, address) ((type *)port_at(address))
 
 static inline ref port_address(const void *pointer) {
-    const uint8_t *p = (const uint8_t *)pointer;
-    if (p >= psx_ram && p < psx_ram + 0x200000) return 0x80000000u + (uint32_t)(p - psx_ram);
-    if (p >= psx_scratchpad && p < psx_scratchpad + PSX_SCRATCH_SIZE) return 0x1F800000u + (uint32_t)(p - psx_scratchpad);
+    uintptr_t ram = (uintptr_t)pointer - (uintptr_t)psx_ram;
+    uintptr_t scratch = (uintptr_t)pointer - (uintptr_t)psx_scratchpad;
+    if (ram <= psx_ram_mask) return 0x80000000u + (uint32_t)ram;
+    if (scratch < PSX_SCRATCH_SIZE) return 0x1F800000u + (uint32_t)scratch;
     return 0;
 }
 #define ADDRESS(pointer) port_address(pointer)      /* ADDRESS_g_running is that of a name, as a constant */

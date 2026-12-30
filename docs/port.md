@@ -39,6 +39,8 @@ A prototype with an address belongs to the game's function there. As soon as a `
 
 **The C** works on the game's data where the game keeps it, in the console's memory. There an address is a number of 32 bits, a `ref`; `AT(struct process, r)` makes a pointer of it and `ADDRESS(p)` a number of the pointer. [port.h](../runtime/port.h) has everything the C can use: data by name, calls through a pointer, the GTE.
 
+`AT`, `port_ram` and `ADDRESS` follow the current RAM size. With 2 MiB, `0x80210010` aliases `0x80010010`. With 4 MiB enabled, the two addresses are distinct. The call comparison uses a retail 2 MiB image and accepts stacks in any of its four cached mirrors. [test_port_memory.py](../tests/test_port_memory.py) exercises the switch and [test_port.py](../tests/test_port.py) places a stack in the highest mirror.
+
 **The builds** take the C with `psxrecomp.py --port FOLDER`. What a game's own functions cost in virtual time falls away with them: code in C takes no time, but for a little at each call of something that is not in C, so that a loop that asks a native function again and again gets somewhere. Interrupts come at those calls and in `port_wait`, nowhere else.
 
 **What a project adds to its game**, such as bodies that stay, is called from the game's C. As long as the function in question was recompiled, a hook on its address did that. Once it is in C the hook is gone, since C that calls it does not come by there. [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/blob/main/port/extras.h) keeps such calls together in one header, with empty functions behind them for the comparison with the original, where nothing may be added.
