@@ -15,12 +15,21 @@ PROGRAM = r"""
 #include "port.h"
 #include "spy.h"
 #include "free.h"
+#include "kernel.h"
+
+uint32_t psx_read_slow(psx_cpu *c, uint32_t addr, int size, uint32_t pc) {
+    (void)c; (void)addr; (void)size; (void)pc; assert(0); return 0;
+}
+void psx_write_slow(psx_cpu *c, uint32_t addr, uint32_t value, int size, uint32_t pc) {
+    (void)c; (void)addr; (void)value; (void)size; (void)pc; assert(0);
+}
 
 static uint64_t event_after(void) { return 900; }
 void psx_events(psx_cpu *c, uint32_t pc) { (void)c; (void)pc; }
 
 uint8_t psx_ram[PSX_RAM_MAX_SIZE], psx_scratchpad[PSX_SCRATCH_SIZE];
 uint32_t psx_ram_mask = PSX_RAM_SIZE - 1u;
+int psx_cache_isolated;
 
 static uint8_t *choose(const uint8_t *in, uint8_t *out) {
     port_cpu->r[5] = 0;                    /* a nested call may clobber the arguments */
@@ -33,6 +42,9 @@ int main(void) {
     const ref base = 0x80010010u, upper = base + PSX_RAM_SIZE;
     uint8_t *low = psx_ram + 0x10010, *high = low + PSX_RAM_SIZE;
     assert(AT(void, 0u) == NULL);
+    assert(port_ram(0) == psx_ram);
+    assert(port_ram(0x1f800000u) == psx_scratchpad);
+    assert(port_ram(0x9f8003ffu) == psx_scratchpad + 0x3ff);
     assert(AT(void, upper) == low);
     static psx_cpu cpu;
     port_cpu = &cpu;
@@ -49,9 +61,28 @@ int main(void) {
     psx_ram_mask = PSX_RAM_MAX_SIZE - 1u;
     assert(AT(void, upper) == high);
     assert(port_ram(upper) == high);
+    *AT(uint8_t, 0x1f800004u) = 17;
+    assert(*(uint8_t *)port_ram(0x1f800004u) == 17 && !psx_ram[4]);
+    assert(ADDRESS(port_ram(0x1f800004u)) == 0x1f800004u);
     assert(AT(void, upper + PSX_RAM_MAX_SIZE) == high);
     assert(ADDRESS(high) == upper);
     assert(ADDRESS(psx_ram + PSX_RAM_MAX_SIZE - 1u) == 0x80000000u + PSX_RAM_MAX_SIZE - 1u);
+    /* The checker must see the same string operation as the C command
+     * parser, even across the two halves of RAM. Do not pad or overrun. */
+    memcpy(low, "Z+", 3);
+    memcpy(high, "ABCD", 5);
+    low[5] = 0x5a;
+    cpu.r[4] = base;
+    cpu.r[5] = upper;
+    cpu.r[6] = 2;
+    assert(kernel_memory(&cpu, 0x16) && cpu.r[2] == base);
+    assert(!strcmp((char *)low, "Z+AB") && low[5] == 0x5a);
+    cpu.r[6] = 0;
+    assert(kernel_memory(&cpu, 0x16) && low[4] == 0 && low[5] == 0x5a);
+    cpu.r[6] = 16;
+    low[9] = 0x5b;
+    assert(kernel_memory(&cpu, 0x16) && !strcmp((char *)low, "Z+ABABCD") && low[9] == 0x5b);
+    *low = 0;
     *AT(uint8_t, upper) = 91;
     assert(*low == 0 && *high == 91);
     assert(AT(void, 0x1F800010u) == psx_scratchpad + 16);

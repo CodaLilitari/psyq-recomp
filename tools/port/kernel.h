@@ -23,6 +23,17 @@ static int kernel_memory(psx_cpu *c, uint32_t function) {
         if (function == 0x15) a += kernel_length(c, a);
         do psx_sb(c, a + i, psx_lbu(c, b + i, 0), 0); while (psx_lbu(c, b + i++, 0));
         break;
+    case 0x16: {                                                                   /* strncat */
+        a += kernel_length(c, a);
+        while (i < n) {
+            uint32_t x = psx_lbu(c, b + i, 0);
+            if (!x) break;
+            psx_sb(c, a + i, x, 0);
+            ++i;
+        }
+        psx_sb(c, a + i, 0, 0);
+        break;
+    }
     case 0x17: case 0x18:                                                           /* strcmp, strncmp */
         result = 0;
         for (; function == 0x17 || i < n; i++) {
