@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import sys
 import tarfile
 import tempfile
@@ -15,6 +16,23 @@ sys.path.insert(0, str(KIT / "tools"))
 import psxpackage as windows  # noqa: E402
 import psxpackage_linux as linux  # noqa: E402
 import psxupdate as update  # noqa: E402
+
+
+def windows_lines(source):
+    """The lines that a compiler for Windows reads. Only the question for the system is answered, all others stay open."""
+    answers = []
+    for line in source.splitlines():
+        word = re.match(r"\s*#\s*(ifdef|ifndef|if|elif|else|endif)\b(.*)", line)
+        if not word:
+            if False not in answers:
+                yield line
+        elif word[1].startswith("if"):
+            system = re.fullmatch(r"\s*(!?)\s*(?:defined\s*\(?)?\s*(_WIN32|__linux__|__GLIBC__)\s*\)?\s*", word[2])
+            answers.append((system[2] == "_WIN32") != (system[1] == "!" or word[1] == "ifndef") if system else None)
+        elif word[1] == "endif":
+            answers.pop()
+        elif answers[-1] is not None:
+            answers[-1] = not answers[-1]
 
 
 class Packages(unittest.TestCase):
@@ -61,6 +79,18 @@ class Packages(unittest.TestCase):
             (self.root / "good-1.0-cp313.whl").write_bytes(b"something else")
             with self.assertRaisesRegex(ValueError, "Expected good-1.0"):
                 windows.add_wheels(["good"], "windows", self.root, app, app / "again")
+
+    def test_the_engine_finds_its_headers_on_windows(self):
+        """Its build there has the headers that the package brings for setup, and those that psxpackage.py names."""
+        listed = (KIT / "tools/windows/llvm-mingw-files.txt").read_text(encoding="utf-8").split()
+        there = {name.partition("include/")[2] for name in listed if name.endswith(".h")} | set(windows.MORE_HEADERS)
+        asked = {}
+        for path in sorted((KIT / "runtime").glob("*.[ch]")):
+            for line in windows_lines(path.read_text(encoding="utf-8")):
+                if include := re.match(r"\s*#\s*include\s*<([\w/.]+)>", line):
+                    asked.setdefault(include[1], path.name)
+        self.assertGreater(len(asked), 10)
+        self.assertEqual({name: file for name, file in asked.items() if not name.startswith("SDL3/") and name not in there}, {})
 
     def test_the_wheels_are_for_the_python_in_the_packages(self):
         self.assertTrue(windows.PYTHON[0].startswith("python-3.13.") and linux.PYTHON[0].startswith("cpython-3.13."))

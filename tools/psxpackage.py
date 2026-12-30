@@ -56,6 +56,9 @@ WHEELS = {
 }
 # What only their developers need.
 WHEEL_LEFTOVERS = re.compile(r"(.*/)?(tests|include|f2py|sboms)/.*|.*\.(pyi|pxd|a|lib|h)")
+# Headers that building on Windows needs besides those of the smaller compiler (windows/llvm-mingw-files.txt), which the
+# package has for setup: the first two for the engine's failure.h, the others for a port's sources and programs.
+MORE_HEADERS = ("signal.h", "pthread_signal.h", "errno.h", "fcntl.h", "math.h")
 RECOMP = ("recomp/__init__.py recomp/psxrecomp.py recomp/system12.py recomp/mips/__init__.py recomp/mips/isa.py "
           "recomp/mips/emit.py recomp/mips/analysis.py tools/psxdisc.py tools/psxruns.py tools/psxhost.py").split()
 HEADERS = "psx.h runtime.h runner.h agent.h devices.h net.h cdda.h png_io.h audio_pack.h gpu_hw.h gpu_hw_shaders.h".split()
@@ -328,11 +331,10 @@ def program_sources(root, programs):
 
 
 def development_headers(work, archive):
-    """What a port's sources and programs may include besides the headers of the smaller compiler that a package has for
-    setup. dependencies() has verified the archive."""
+    """MORE_HEADERS, for the build only. dependencies() has verified the archive."""
     if os.name == "nt":
         with zipfile.ZipFile(archive) as z:
-            for header in ("errno.h", "fcntl.h", "math.h"):
+            for header in MORE_HEADERS:
                 extract(z, LLVM[0][:-4] + "/include/" + header, work / "include" / header)
 
 
