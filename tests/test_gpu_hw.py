@@ -115,6 +115,10 @@ class HardwareRenderer(unittest.TestCase):
                 self.assertTrue(all(lit(x, y) for x in (x0, x1 - 1) for y in (y0, y1 - 1)), name)
                 self.assertFalse(any(lit(x, h // 2) for x in (x0 - 1, x1) if 0 <= x < w), name)
                 self.assertFalse(any(lit(w // 2, y) for y in (y0 - 1, y1) if 0 <= y < h), name)
+            # Enlarged, the picture is smooth, but nothing of what lies beside it in video memory gets into its edges.
+            for name in ("framed", "framed2x"):
+                rgb = (work / f"{name}.ppm").read_bytes().split(b"\n", 3)[3]
+                self.assertEqual({rgb[i:i + 3] for i in range(0, len(rgb), 3)}, {b"\xff\0\0"}, name)
             # The port's own drawing in the window, over a red picture: in the same units on every screen, from the picture's edge.
             for name, right in [("tv-boxes", 1120), ("wide-boxes", 1280)]:
                 rgb = (work / f"{name}.ppm").read_bytes().split(b"\n", 3)[3]

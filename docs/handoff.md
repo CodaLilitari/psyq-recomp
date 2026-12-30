@@ -20,9 +20,11 @@ On the main branch, after Preview 6. [OpenTerasKasi v0.4.0](https://github.com/C
 
 **Not done.** No graphics card has drawn under Linux yet. The texture cache and the older GPU's coarser colors are not modelled. The `tests/gpu/raster` folder of [nugget](https://github.com/pcsx-redux/nugget) (MIT) has many more values measured on a console, among them blended and dithered polygons and steep edges. They have not been compared with this renderer.
 
-**Since then, on the branch `overlay`:** a port can [draw over the finished picture](presentation.md#a-drawing-over-the-picture), at the window's resolution. OpenTerasKasi has a new display for its fights with it, and the [Picture page](packaging.md#the-picture-page) of the Linux launcher a row to choose it. An NVIDIA card in a Windows PC has drawn it, through Direct3D 12 and Vulkan, in recorded fights at 4× and 8×.
+**Since then:** a port can [draw over the finished picture](presentation.md#a-drawing-over-the-picture), at the window's resolution. OpenTerasKasi has a new display for its fights with it, and the [Picture page](packaging.md#the-picture-page) of the Linux launcher a row to choose it. An NVIDIA card in a Windows PC has drawn it, through Direct3D 12 and Vulkan, in recorded fights at 4× and 8×.
 
 That was also the first time that Vulkan drew on a graphics card, at more than 600 frames a second. One fault came up: if the picture is not a whole number of the window's pixels high, the card draws the last line anyway, with colors from beside the picture in video memory. The picture now begins and ends with a whole pixel. At 1× Vulkan and Direct3D 12 give the same picture, to the bit.
+
+**The picture's edges are its own now.** A smooth sampler enlarges the picture to the window. In the outermost half pixel it mixed in what lies beside the picture in video memory. That was a thin line of stray colors at the bottom and the sides, in every version up to Preview 6 and in OpenTerasKasi up to v0.5.0. It shows whenever the window has more pixels than the picture, so also at 4× on a 4K screen. The shader now stays inside the picture. All other pixels are the same as before.
 
 ### A port that makes more of its game
 

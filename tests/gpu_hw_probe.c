@@ -201,6 +201,12 @@ static void televised(int movie) {
     psx_gpu_gp1(movie ? 0x08000012 : 0x08000002);
     psx_gpu_gp0(movie ? 0x02ffffff : 0x020000ff); psx_gpu_gp0(0); psx_gpu_gp0(movie ? 128 << 16 | 768 : 240 << 16 | 512);
 }
+/* The same red picture with green all around it in video memory. */
+static void framed(void) {
+    static const uint32_t places[3] = {0x00000200, 0x00f00000, 0x00f00200};
+    televised(0);
+    for (unsigned i = 0; i < 3; ++i) { psx_gpu_gp0(0x0200ff00); psx_gpu_gp0(places[i]); psx_gpu_gp0(272 << 16 | 512); }
+}
 static void nothing(psx_render_vertex *v, psx_render_edit *edits, uint32_t n) { (void)v; (void)edits; (void)n; }
 
 /* The port's own drawing: three boxes of 20 units, one that hides the picture, one that lets half of it through and one that
@@ -324,6 +330,12 @@ int main(void) {
     psx_gpu_hw_set_aspect(ctx, PSX_ASPECT_4_3);
     televised(0);
     if (window(ctx, "tv.ppm", 640, 480) || window(ctx, "tv-odd.ppm", 639, 480) || window(ctx, "tv-odd-wide.ppm", 1279, 720)) return 1;
+    framed();
+    if (window(ctx, "framed.ppm", 1600, 1200)) return 1;
+    psx_gpu_hw_set_res_scale(ctx, 2);
+    if (window(ctx, "framed2x.ppm", 1600, 1200)) return 1;
+    psx_gpu_hw_set_res_scale(ctx, 1);
+    televised(0);
     psx_render_overlay = boxes;
     if (window(ctx, "tv-boxes.ppm", 1280, 720) || !asked_for(640, 480.0f / 720.0f) || capture(ctx, "drawn.ppm")) return 1;
     psx_gpu_hw_set_aspect(ctx, PSX_ASPECT_16_9_WIDE);

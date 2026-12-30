@@ -43,8 +43,10 @@ float4 main(PSIn inp) : SV_Target0 {
         float b = float(fetch_vram_byte(base + 2u, vh)) / 255.0;
         return float4(r, g, b, 1.0);
     }
-    float2 vram_uv = (float2(float(disp_x), float(disp_y)) +
-                      inp.uv * float2(float(disp_w), float(disp_h))) / float2(1024.0, float(vh));
+    /* A smooth sampler mixes neighbours. Those of the outermost pixels lie beside the picture in video memory. */
+    float2 size = float2(float(disp_w), float(disp_h));
+    float2 middle = float2(0.5, 0.5) / float(res_scale);
+    float2 vram_uv = (float2(float(disp_x), float(disp_y)) + clamp(inp.uv * size, middle, size - middle)) / float2(1024.0, float(vh));
     float3 rgb = vram_color.Sample(vram_color_samp, vram_uv).rgb;
     return float4(rgb, 1.0);
 }

@@ -43,8 +43,10 @@ void main() {
         out_color = vec4(r, g, b, 1.0);
         return;
     }
-    vec2 vram_uv = (vec2(float(u.disp_x), float(u.disp_y)) +
-                    in_uv * vec2(float(u.disp_w), float(u.disp_h))) / vec2(1024.0, float(vh));
+    /* A smooth sampler mixes neighbours. Those of the outermost pixels lie beside the picture in video memory. */
+    vec2 size = vec2(float(u.disp_w), float(u.disp_h));
+    vec2 middle = vec2(0.5 / float(u.res_scale));
+    vec2 vram_uv = (vec2(float(u.disp_x), float(u.disp_y)) + clamp(in_uv * size, middle, size - middle)) / vec2(1024.0, float(vh));
     vec3 rgb = texture(vram_color, vram_uv).rgb;
     out_color = vec4(rgb, 1.0);
 }
