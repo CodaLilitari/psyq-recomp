@@ -11,6 +11,7 @@
  *   sync with native drawing without flattening the HD presentation into 15-bit pixels.
  */
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -144,6 +145,11 @@ typedef struct vram_region {
     uint16_t x, y, w, h;
 } vram_region;
 
+typedef struct pack_alias {
+    uint64_t hash;
+    int index;
+} pack_alias;
+
 typedef struct pack_entry {
     uint64_t hash;
     char *path;
@@ -232,6 +238,8 @@ struct psx_gpu_hw_ctx {
     uint32_t pack_count, pack_cap;
     int *pack_htab;                  /* open-addressed hash table -> index into pack_entries, -1 empty */
     uint32_t pack_hcap;
+    pack_alias *pack_aliases;
+    uint32_t alias_count;
     int pack_enabled;
     uint32_t pack_hits;
 
@@ -928,7 +936,7 @@ static int dumped_set_contains_or_insert(psx_gpu_hw_ctx *ctx, uint64_t hash) {
     return 0;
 }
 
-static int pack_find(const psx_gpu_hw_ctx *ctx, uint64_t hash) {
+static int pack_find_file(const psx_gpu_hw_ctx *ctx, uint64_t hash) {
     if (!ctx->pack_htab || !ctx->pack_hcap) return -1;
     uint32_t mask = ctx->pack_hcap - 1u;
     uint32_t s = (uint32_t)(hash ^ (hash >> 32)) & mask;
@@ -958,7 +966,7 @@ static void pack_rebuild_htab(psx_gpu_hw_ctx *ctx) {
     ctx->pack_hcap = cap;
 }
 
-static int parse_hex64_prefix(const char *name, uint64_t *out_hash) {
+static int parse_hex64(const char *name, uint64_t *out_hash) {
     uint64_t h = 0;
     for (int i = 0; i < 16; i++) {
         char c = name[i];
@@ -969,14 +977,74 @@ static int parse_hex64_prefix(const char *name, uint64_t *out_hash) {
         else return 0;
         h = (h << 4) | d;
     }
-    if (name[16] != '_' && name[16] != '.') return 0;
+    *out_hash = h;
+    return 1;
+}
+
+static int parse_hex64_prefix(const char *name, uint64_t *out_hash) {
+    if (!parse_hex64(name, out_hash) || (name[16] != '_' && name[16] != '.')) return 0;
     size_t len = strlen(name);
     if (len < 20u) return 0;
     const char *ext = name + len - 4u;
     if ((ext[0] != '.') || ((ext[1] | 0x20) != 'p') || ((ext[2] | 0x20) != 'n') || ((ext[3] | 0x20) != 'g'))
         return 0;
-    *out_hash = h;
     return 1;
+}
+
+/* Small and optional. A tile hash can point at another tile's PNG, never
+ * another alias or a path. Resolve each target against the physical index
+ * once, so all users share the decoded pixels and the same GPU texture. */
+static int alias_compare(const void *a, const void *b) {
+    const pack_alias *x = a, *y = b;
+    return (x->hash > y->hash) - (x->hash < y->hash);
+}
+
+static void pack_read_aliases(psx_gpu_hw_ctx *ctx, const char *dir) {
+    static const char suffix[] = "/texture-aliases.tsv";
+    size_t len = strlen(dir);
+    char *file = malloc(len + sizeof suffix);
+    if (!file) return;
+    memcpy(file, dir, len);
+    memcpy(file + len, suffix, sizeof suffix);
+    FILE *fp = fopen(file, "rb");
+    free(file);
+    if (!fp) return;
+
+    char row[128];
+    uint32_t capacity = 0;
+    for (unsigned line = 0; line < 65536u && fgets(row, sizeof row, fp); line++) {
+        uint64_t hash, target;
+        if (!strchr(row, '\n') && !feof(fp)) break;
+        size_t end = strcspn(row, "\r\n");
+        if (end != 33u || (row[end] && strcmp(row + end, "\n") && strcmp(row + end, "\r\n")) ||
+            row[16] != '\t' ||
+            !parse_hex64(row, &hash) || !parse_hex64(row + 17, &target)) continue;
+        int index = pack_find_file(ctx, target);
+        if (index < 0 || pack_find_file(ctx, hash) >= 0) continue;
+        if (!grow_array((void **)&ctx->pack_aliases, &capacity, ctx->alias_count + 1u, sizeof(pack_alias))) break;
+        ctx->pack_aliases[ctx->alias_count++] = (pack_alias){hash, index};
+    }
+    fclose(fp);
+    if (ctx->alias_count < 2u) return;
+    pack_alias *rows = ctx->pack_aliases;
+    qsort(rows, ctx->alias_count, sizeof(pack_alias), alias_compare);
+    /* Drop ambiguous keys so file order and library sort order never decide a picture. */
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < ctx->alias_count; ) {
+        uint32_t end = i + 1u;
+        while (end < ctx->alias_count && rows[i].hash == rows[end].hash) end++;
+        if (end == i + 1u) rows[kept++] = rows[i];
+        i = end;
+    }
+    ctx->alias_count = kept;
+}
+
+static int pack_find(const psx_gpu_hw_ctx *ctx, uint64_t hash) {
+    int found = pack_find_file(ctx, hash);
+    if (found >= 0 || !ctx->alias_count) return found;
+    pack_alias key = {hash, 0};
+    const pack_alias *alias = bsearch(&key, ctx->pack_aliases, ctx->alias_count, sizeof(pack_alias), alias_compare);
+    return alias ? alias->index : -1;
 }
 
 static SDL_EnumerationResult SDLCALL scan_pack_dir_cb(void *userdata, const char *dirname, const char *fname) {
@@ -1330,6 +1398,7 @@ psx_gpu_hw_ctx *psx_gpu_hw_create(SDL_Window *window, const psx_gpu_hw_config *c
         SDL_EnumerateDirectory(ctx->cfg.texture_pack_dir, scan_pack_dir_cb, ctx);
         if (ctx->pack_count > 0) {
             pack_rebuild_htab(ctx);
+            pack_read_aliases(ctx, ctx->cfg.texture_pack_dir);
             ctx->pack_enabled = 1;
         }
     }
@@ -1405,6 +1474,7 @@ void psx_gpu_hw_destroy(psx_gpu_hw_ctx *ctx) {
     free(ctx->dump_dir);
     free(ctx->dumped_hashes);
     free(ctx->pack_entries);
+    free(ctx->pack_aliases);
     free(ctx->pack_htab);
     free(ctx->tri_binds);
     free(ctx->upload_queue);

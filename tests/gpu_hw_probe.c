@@ -263,8 +263,19 @@ int main(void) {
         psx_gpu_vram_hash() != reference) return 1;
     /* Pack keys for a 15-bit red rectangle, dimensions 2x2 and 4x4. */
     uint8_t green[] = {0,255,0,255}, blue[] = {0,0,255,255};
-    if (psx_png_write_rgba("8762326be9dc40d5.png", green, 1, 1) ||
+    if (psx_png_write_rgba("bbbbbbbbbbbbaaaa.png", green, 1, 1) ||
         psx_png_write_rgba("9a6bf92f86e8a495.png", blue, 1, 1)) return 1;
+    /* A VRAM key can share a PNG. A direct file must still win for the larger
+     * tile. Ignore missing targets, chains and malformed records. */
+    FILE *aliases = fopen("texture-aliases.tsv", "wb");
+    if (!aliases) return 1;
+    fputs("# key and PNG key\n"
+          "8762326be9dc40d5\t1111111111111111\n"
+          "1111111111111111\t9a6bf92f86e8a495\n"
+          "8762326be9dc40d5\t9a6bf92f86e8a495junk\n"
+          "8762326be9dc40d5\tBBBBBBBBBBBBAAAA\r\n"
+          "9a6bf92f86e8a495\tbbbbbbbbbbbbaaaa\n", aliases);
+    if (fclose(aliases)) return 1;
     psx_gpu_hw_config cfg = {.res_scale = 1, .texture_pack_dir = ".", .shown_w = 1280, .shown_h = 720};
     psx_gpu_hw_ctx *ctx = psx_gpu_hw_create(NULL, &cfg);
     if (!ctx) { fprintf(stderr, "GPU creation failed: %s\n", SDL_GetError()); return 1; }
