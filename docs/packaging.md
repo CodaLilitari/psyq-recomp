@@ -57,6 +57,9 @@ The Linux launcher has a page for the picture if the game's launcher header defi
 | Steady 3D | `--plain-3d` if it is off |
 | Smooth textures | `--smooth-textures` |
 | Full screen | `--fullscreen` |
+| Life bars and names, or whatever `GAME_DISPLAY` is called | `--display WORD` |
+
+The last row is only there if the header defines `GAME_DISPLAY`, its title, with `GAME_DISPLAY_OPTIONS`, the words, and `GAME_DISPLAY_NAMES`, what the page calls them. It is for games that can [draw their display anew](presentation.md#a-drawing-over-the-picture). The first word is what a player gets at first, and the last one the game's own display, for those who have chosen the console's sharpness. This choice has a line of its own in `launcher.ini`, so that an older launcher still reads the other one.
 
 The script translates them for the player, because only the port knows what "steady" means for its game: OpenTerasKasi passes `--option smooth=1`. Both launchers keep the choice in the same line of `launcher.ini`. Online, both players need the same screen shape. The rest is up to each of them.
 
