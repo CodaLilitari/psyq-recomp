@@ -55,6 +55,10 @@ typedef struct options {
     const char *display;
 #endif
 #endif
+#ifdef GAME_ADDON
+    bool addon, build_addon;
+    const char *sources[2];
+#endif
     float scale;
 } options;
 
@@ -84,6 +88,12 @@ static int display_number(const char *text) {
 #endif
 #endif
 
+#ifdef GAME_ADDON
+/* The options for the folders of the other games that the add-on is made from, and what the page calls them. */
+static const char *const source_options[] = {GAME_SOURCES};
+static const char *const source_names[] = {GAME_SOURCE_NAMES};
+#endif
+
 static bool number(const char *text, long most) {
     size_t digits = strspn(text, "0123456789");
     return digits && digits < 8 && !text[digits] && atol(text) >= 1 && atol(text) <= most;
@@ -104,6 +114,9 @@ static const char *problem(const options *o) {
 #endif
     const char *address = o->host ? o->host : o->join ? o->join : o->relay;
     if (address) {
+#ifdef GAME_ADDON
+        if (o->addon) return GAME_ADDON_OFFLINE;
+#endif
         if (o->mode && strcmp(o->mode, "solo")) return "Use one local player for online play.";
         if (o->host && !number(o->host, 65535)) return "Port must be between 1 and 65535.";
         char allowed[80];
@@ -133,6 +146,9 @@ static const char *parse(int argc, char **argv, options *o) {
         {"--widescreen", &o->widescreen}, {"--smooth-textures", &o->smooth_textures}, {"--fullscreen", &o->fullscreen},
         {"--plain-3d", &o->plain_3d},
 #endif
+#ifdef GAME_ADDON
+        {"--" GAME_ADDON, &o->addon}, {"--build-" GAME_ADDON, &o->build_addon},
+#endif
         {"--setup", &o->setup}, {"--setup-only", &o->prepare}, {"--check-updates", &o->check}, {"--help", &o->help},
         {"--verify-reference", &o->verify}, {"--smoke-test", &o->smoke}, {"--play", &o->play}, {"--relay-host", &o->relay_host}};
     const char *scale = NULL;
@@ -145,6 +161,9 @@ static const char *parse(int argc, char **argv, options *o) {
 #ifdef GAME_DISPLAY
         {"--display", &o->display},
 #endif
+#endif
+#ifdef GAME_ADDON
+        {source_options[0], &o->sources[0]}, {source_options[1], &o->sources[1]},
 #endif
         {"--disc", &o->disc}, {"--mode", &o->mode}, {"--kb-layout", &o->layout}, {"--host", &o->host}, {"--join", &o->join},
         {"--relay", &o->relay}, {"--room", &o->room}, {"--input-delay", &o->delay}, {"--preview", &o->preview},
@@ -164,6 +183,10 @@ static const char *parse(int argc, char **argv, options *o) {
     if (!(o->scale >= 0.75f && o->scale <= 3)) return "Invalid preview scale.";
     if (o->check && argc != 2) return "Run --check-updates by itself.";
     bool checks = o->prepare || o->smoke || o->verify;
+#ifdef GAME_ADDON
+    checks = checks || o->build_addon;
+    if ((o->sources[0] || o->sources[1]) && !o->build_addon) return "The folders of other games go with --build-" GAME_ADDON ".";
+#endif
     if (o->play && checks) return "Choose play or setup checks.";
     if (o->host || o->join || o->relay) {
         if (checks) return "Setup checks cannot start an online match.";
@@ -228,7 +251,7 @@ static const char *find_places(void) {
 }
 
 /* ---- running the Python tools in app/ ------------------------------------------------------------------------ */
-enum { SETUP_JOB, CHECK_JOB, INSTALL_JOB };
+enum { SETUP_JOB, CHECK_JOB, INSTALL_JOB, LOOK_JOB, ADDON_JOB, JOBS };     /* the last two are for an add-on */
 typedef struct job {
     int kind;
     pid_t pid;
@@ -278,6 +301,9 @@ static void add_player_options(const options *o) {
     if (o->plain_3d) add("--plain-3d");
     if (o->smooth_textures) add("--smooth-textures");
     if (o->fullscreen) add("--fullscreen");
+#endif
+#ifdef GAME_ADDON
+    if (o->addon) add("--" GAME_ADDON);
 #endif
     add_value("--mode", o->mode);
     add_value("--kb-layout", o->layout);
@@ -372,6 +398,10 @@ static void setup_arguments(const options *o) {
     add_value(GAME_ARCHIVE, o->archive);
     add_value(GAME_VARIANT, o->variant);
 #endif
+#ifdef GAME_ADDON
+    if (o->build_addon) add("--build-" GAME_ADDON);
+    for (int i = 0; i < 2; i++) add_value(source_options[i], o->sources[i]);
+#endif
     if (o->prepare) add("--setup-only");
     if (o->verify) add("--verify-reference");
     if (o->smoke) add("--smoke-test");
@@ -392,8 +422,9 @@ static bool lock_game(void) {
 }
 
 /* ---- the pages ---------------------------------------------------------------------------------------------- */
-typedef enum page { MAIN, NETWORK, LOG, CONTROLS, UPDATES, MEDIA, PICTURE } page;
+typedef enum page { MAIN, NETWORK, LOG, CONTROLS, UPDATES, MEDIA, PICTURE, ADDON } page;
 enum { LINE_EVENT, EXIT_EVENT, FILE_EVENT };
+enum { SOURCE_SLOT = 8 };             /* browse_for: from here on it is a folder for the add-on */
 static Uint32 our_event;
 
 static page shown;
@@ -401,7 +432,7 @@ static bool quit, busy, playing, choosing, installed, automatic, wasd, checking,
 static bool check_was_manual;
 static int mode, role, result;
 static char status[1024], check_status[200], offer[32], network_error[160], update_text[1200], setup_label[24];
-static char errors[3][1024];          /* the last error of each kind of job */
+static char errors[JOBS][1024];       /* the last error of each kind of job */
 static bool status_is_error;
 static int progress_done, progress_total;
 static field disc, address, room_code, delay;
@@ -415,6 +446,10 @@ static char next_path[PATH + 256];
 
 #ifdef GAME_PICTURE
 static struct { bool widescreen, plain_3d, smooth_textures, fullscreen; int sharpness, display; } picture = {.sharpness = 2};
+#endif
+
+#ifdef GAME_ADDON
+static struct { bool on, built, asked, wrong; char text[1024]; field sources[2]; } addon = {.on = true};
 #endif
 
 static const char *const roles[] = {"Direct host", "Direct join", "Relay host", "Relay join"};
@@ -449,6 +484,12 @@ static void usual_status(void) {
     if (busy) return;
 #ifdef GAME_EDITIONS
     if (edition_status()) return;
+#endif
+#ifdef GAME_ADDON
+    if (addon.on && addon.built && !choosing && (online || !mode)) {
+        say_status(online ? "Use matching builds. " GAME_ADDON_OFFLINE : GAME_ADDON_USED, false);
+        return;
+    }
 #endif
     say_status(online ? "Use matching builds. Network play is experimental." : mode ? GAME_JOIN :
                choosing ? "The first build may take a few minutes." :
@@ -500,6 +541,9 @@ static bool save_settings(void) {
     fprintf(f, "display=%s\n", displays[picture.display]);
 #endif
 #endif
+#ifdef GAME_ADDON
+    fprintf(f, GAME_ADDON "=%s\n", addon.on ? "on" : "off");
+#endif
     return !fclose(f);
 }
 
@@ -550,6 +594,9 @@ static void load_settings(options *o) {
     load_display(lines, 12, o);
 #endif
 #endif
+#ifdef GAME_ADDON
+    for (int i = 0; i < 12; i++) if (!strcmp(lines[i], GAME_ADDON "=off")) addon.on = false;
+#endif
     if (!o->mode && mode_number(lines[0]) >= 0) o->mode = modes[mode_number(lines[0])];
     if (!o->layout && !strcmp(lines[1], "wasd")) o->layout = "wasd";
 }
@@ -568,6 +615,9 @@ static options selected(void) {
 #ifdef GAME_DISPLAY
     o.display = displays[picture.display];
 #endif
+#endif
+#ifdef GAME_ADDON
+    o.addon = addon.on && addon.built && !online;
 #endif
     if (online) {
         if (connection.role == 0) o.host = connection.address;
@@ -596,9 +646,9 @@ static int SDLCALL follow(void *data) {
 }
 
 static void begin(int kind) {
-    static job jobs[3];               /* an update check may still run when the game starts */
+    static job jobs[JOBS];            /* an update check may still run when the game starts */
     job *j = &jobs[kind];
-    *j = (job){.kind = kind, .line = push_line, .log = kind == SETUP_JOB ? open_log() : NULL};
+    *j = (job){.kind = kind, .line = push_line, .log = kind == SETUP_JOB || kind == ADDON_JOB ? open_log() : NULL};
     SDL_Thread *thread = launch(j) ? SDL_CreateThread(follow, "setup", j) : NULL;
     if (thread) SDL_DetachThread(thread);
     else push(EXIT_EVENT, kind, NULL, FAILED);
@@ -612,6 +662,13 @@ static void SDLCALL on_file(void *data, const char *const *files, int filter) {
 }
 
 static void browse_for(int slot) {
+#ifdef GAME_ADDON
+    if (slot >= SOURCE_SLOT) {
+        const char *from = addon.sources[slot - SOURCE_SLOT].text;
+        SDL_ShowOpenFolderDialog(on_file, (void *)(intptr_t)slot, window, from[0] ? from : NULL, false);
+        return;
+    }
+#endif
     static const SDL_DialogFileFilter filters[] = {{GAME_FILTER_NAME, GAME_FILTER}, {"All files", "*"}};
 #ifdef GAME_EDITIONS
     static const SDL_DialogFileFilter other[] = {{GAME_ARCHIVE_LABEL, GAME_ARCHIVE_FILTER}, {"All files", "*"}};
@@ -625,6 +682,22 @@ static void browse_for(int slot) {
     SDL_ShowOpenFileDialog(on_file, NULL, window, filters, 2, NULL, false);
 }
 
+/* A path as somebody has pasted it, without the blanks and quotation marks around it. */
+[[maybe_unused]] static const char *trimmed(const char *text, char *path, size_t size) {
+    snprintf(path, size, "%s", text + strspn(text, " \"'"));
+    for (size_t n = strlen(path); n && strchr(" \"'", path[n - 1]);) path[--n] = 0;
+    return path;
+}
+
+/* A job that the player waits for. */
+static void begin_work(int kind) {
+    busy = true;
+    progress_total = 0;
+    errors[kind][0] = 0;
+    session_length = 0;
+    if (session) session[0] = 0;
+}
+
 static void begin_play(void) {
     if (busy || previewing || installing) return;
     static options o;
@@ -634,22 +707,61 @@ static void begin_play(void) {
     show(MAIN);
 #else
     static char path[1024];
-    snprintf(path, sizeof path, "%s", disc.text + strspn(disc.text, " \"'"));
-    for (size_t n = strlen(path); n && strchr(" \"'", path[n - 1]);) path[--n] = 0;
+    trimmed(disc.text, path, sizeof path);
     if (choosing && !path[0]) { browse_for(0); return; }
     o.disc = choosing ? path : NULL;
 #endif
     save_settings();
-    busy = true;
-    progress_total = 0;
-    errors[SETUP_JOB][0] = 0;
-    session_length = 0;
-    if (session) session[0] = 0;
+    begin_work(SETUP_JOB);
     say_status("Checking local files\u2026", false);
     snprintf(setup_label, sizeof setup_label, "%s", choosing ? "Setting up\u2026" : "Starting\u2026");
     setup_arguments(&o);
     begin(SETUP_JOB);
 }
+
+#ifdef GAME_ADDON
+static void say_addon(const char *text, bool wrong) {
+    snprintf(addon.text, sizeof addon.text, "%s", text);
+    addon.wrong = wrong;
+}
+
+/* Setup knows where games are usually installed, and what it has built. */
+static void open_addon(void) {
+    show(ADDON);
+    if (addon.asked || previewing) return;
+    addon.asked = true;
+    say_addon("Looking for your games\u2026", false);
+    python("setup_game.py");
+    add("--" GAME_ADDON "-state");
+    begin(LOOK_JOB);
+}
+
+static void begin_addon(void) {
+    static char folders[2][1024];
+    options o = {.build_addon = true};
+    if (busy || previewing || installing) return;
+    if (!installed) { say_addon("Set the game up with your disc first.", true); return; }
+    for (int i = 0; i < 2; i++)
+        if (trimmed(addon.sources[i].text, folders[i], sizeof folders[i])[0]) o.sources[i] = folders[i];
+    if (!o.sources[0] && !o.sources[1]) { say_addon("Choose the folder of at least one game.", true); return; }
+    begin_work(ADDON_JOB);
+    say_addon("Reading your games\u2026", false);
+    setup_arguments(&o);
+    begin(ADDON_JOB);
+}
+
+static void addon_ended(int code) {
+    busy = false;
+    if (!code) {                      /* setup's last line says what there is now */
+        addon.on = addon.built = true;
+        save_settings();
+        usual_status();
+    } else {
+        say_addon(errors[ADDON_JOB][0] ? errors[ADDON_JOB] : code == NEEDS_DISC ? "Set the game up with your disc first." :
+                  "This did not work. See the log for details.", true);
+    }
+}
+#endif
 
 static void show_offer(void) {
     snprintf(update_text, sizeof update_text, "Install the new release in a separate folder next to this one?\n\n"
@@ -717,6 +829,13 @@ static void set_mode(int index) {
     usual_status();
 }
 
+static void progress_bar(float y) {
+    fill(40, y, 768, 6, GAME_SURFACE);
+    if (progress_total > 0) { fill(40, y, 768 * (float)progress_done / (float)progress_total, 6, GAME_ACCENT); return; }
+    float at = previewing ? .3f : (float)(SDL_GetTicks() % 1800) / 1800, from = SDL_max(0, at * 968 - 200), to = SDL_min(768, at * 968);
+    if (to > from) fill(40 + from, y, to - from, 6, GAME_ACCENT);
+}
+
 static void main_page(void) {
     static const char *const names[] = {"Solo", "Two players", "Keyboard + pad", "Online\u2026"};
     const float top = BANNER;
@@ -764,18 +883,18 @@ static void main_page(void) {
                   "P1 uses the keyboard. The first connected gamepad controls P2.");
     write_text(hint, 40, players + 60, 768, 14, 0, GAME_SOFT);
     write_text(status, 40, top + 276, 768, 14, 0, status_is_error ? GAME_GOLD : busy ? GAME_ACCENT : GAME_TEXT);
-    if (busy) {
-        fill(40, top + 287, 768, 6, GAME_SURFACE);
-        if (progress_total > 0) fill(40, top + 287, 768 * (float)progress_done / (float)progress_total, 6, GAME_ACCENT);
-        else {
-            float at = previewing ? .3f : (float)(SDL_GetTicks() % 1800) / 1800, from = SDL_max(0, at * 968 - 200), to = SDL_min(768, at * 968);
-            if (to > from) fill(40 + from, top + 287, to - from, 6, GAME_ACCENT);
-        }
-    }
+    if (busy) progress_bar(top + 287);
+#ifdef GAME_ADDON                           /* four buttons in the room of three */
+    if (button("Controls", 40, top + 306, 109, 47, still)) { show(CONTROLS); return; }
+    if (button("View log", 157, top + 306, 109, 47, 0)) { read_log(); show(LOG); return; }
+    if (button("Picture", 274, top + 306, 109, 47, still)) { show(PICTURE); return; }
+    if (button(GAME_ADDON_BUTTON, 391, top + 306, 109, 47, still)) { open_addon(); return; }
+#else
     if (button("Controls", 40, top + 306, 129, 47, still)) { show(CONTROLS); return; }
     if (button("View log", 178, top + 306, 123, 47, 0)) { read_log(); show(LOG); return; }
 #ifdef GAME_PICTURE
     if (button("Picture", 310, top + 306, 123, 47, still)) { show(PICTURE); return; }
+#endif
 #endif
     if (button(setup_label, 510, top + 302, 298, 54, PRIMARY | still)) begin_play();
 }
@@ -895,6 +1014,33 @@ static void picture_page(void) {
 }
 #endif
 
+#ifdef GAME_ADDON
+/* What setup makes for this game from the player's own copies of others (docs/packaging.md). */
+static void addon_page(void) {
+    const float top = BANNER;
+    int still = busy ? DISABLED : 0;
+    write_text(GAME_ADDON_TITLE, 40, top + 19, 768, 24, 1, GAME_TEXT);
+    write_text(GAME_ADDON_TEXT, 40, top + 54, 768, 14, 0, GAME_SOFT);
+    for (int i = 0; i < 2; i++) {
+        float y = top + 90 + 79 * (float)i;
+        write_text(source_names[i], 40, y, 600, 12, 1, GAME_ACCENT);
+        text_field(&addon.sources[i], "The folder where it is installed", 40, y + 13, 601, !busy);
+        named = source_names[i];
+        if (button("Browse\u2026", 653, y + 13, 155, 46, still)) browse_for(SOURCE_SLOT + i);
+    }
+    if (check_box(GAME_ADDON_USE, 40, top + 232, 170, 32, addon.on && addon.built, addon.built && !busy)) {
+        addon.on = !addon.on;
+        save_settings();
+        usual_status();
+    }
+    write_text(GAME_ADDON_NOTE, 230, top + 248, 578, 13, 0, GAME_SOFT);
+    write_text(addon.text, 40, top + 276, 768, 14, 0, addon.wrong ? GAME_GOLD : busy ? GAME_ACCENT : GAME_TEXT);
+    if (busy) progress_bar(top + 287);
+    if (button("Back", 40, top + 306, 127, 47, still)) { show(MAIN); return; }
+    if (button(busy ? "Building\u2026" : addon.built ? "Build again" : "Build", 510, top + 302, 298, 54, PRIMARY | still)) begin_addon();
+}
+#endif
+
 static void log_page(void) {
     const float top = BANNER, spacing = 19;
     const char *user = getenv("HOME");
@@ -950,6 +1096,9 @@ static void run_page(void) {
 #ifdef GAME_PICTURE
         [PICTURE] = picture_page,
 #endif
+#ifdef GAME_ADDON
+        [ADDON] = addon_page,
+#endif
     };
     ui.count = 0;
     ui.typing = false;
@@ -971,12 +1120,15 @@ static void back(void) {
 #ifdef GAME_EDITIONS
     if (shown == MEDIA) select_edition(edition);
 #endif
-    if (shown != MAIN && !installing) show(MAIN);
+    if (shown != MAIN && !installing && !(busy && shown == ADDON)) show(MAIN);
 }
 
 static void primary(void) {
     if (shown == MAIN || shown == MEDIA) begin_play();
     else if (shown == NETWORK) use_connection();
+#ifdef GAME_ADDON
+    else if (shown == ADDON) begin_addon();
+#endif
     else back();
 }
 
@@ -1025,12 +1177,27 @@ static void on_line(int kind, const char *text, bool error) {
         if (!error) snprintf(next_path, sizeof next_path, "%s", text);
         return;
     }
+#ifdef GAME_ADDON
+    if (kind == LOOK_JOB) {
+        for (int i = 0; !error && i < 2; i++) {
+            const char *option = source_options[i] + 2;             /* the same name without its dashes */
+            size_t n = strlen(option);
+            if (!strncmp(text, option, n) && text[n] == '=' && !addon.sources[i].text[0]) set_field(&addon.sources[i], text + n + 1);
+        }
+        if (!error && !strncmp(text, GAME_ADDON "=", sizeof GAME_ADDON)) say_addon(text + sizeof GAME_ADDON, false);
+        return;
+    }
+#endif
     if (!error && !strcmp(text, "PLAYING")) {
         playing = true;
         SDL_HideWindow(window);
         return;
     }
     keep_log(text);
+#ifdef GAME_ADDON
+    if (kind == ADDON_JOB) say_addon(text, false);
+    else
+#endif
     say_status(text, false);
     const char *open = strrchr(text, '(');
     int done, total;
@@ -1094,6 +1261,9 @@ static void install_ended(int code) {
 
 static void close_window(void) {
     if (installing) snprintf(update_text, sizeof update_text, "Wait for installation to finish before closing.");
+#ifdef GAME_ADDON
+    else if (busy && shown == ADDON) say_addon("Wait until everything is built before closing.", false);
+#endif
     else if (busy) { show(MAIN); say_status("Wait for setup to finish before closing.", false); }
     else quit = true;
 }
@@ -1105,8 +1275,17 @@ static void on_event(const SDL_Event *e) {
         if (e->user.code == LINE_EVENT) on_line(kind, text, value);
         else if (e->user.code == EXIT_EVENT) {
             if (kind == SETUP_JOB) setup_ended(value);
+#ifdef GAME_ADDON
+            else if (kind == ADDON_JOB) addon_ended(value);
+            else if (kind == LOOK_JOB) { if (value) say_addon(errors[LOOK_JOB][0] ? errors[LOOK_JOB] : "Choose the folders of your games.", true); }
+#endif
             else if (kind == CHECK_JOB) check_ended(value);
             else install_ended(value);
+#ifdef GAME_ADDON
+        } else if (kind >= SOURCE_SLOT) {
+            if (value) say_addon("No file chooser is installed. Drop the folder here, or paste its path.", true);
+            else if (!busy) set_field(&addon.sources[kind - SOURCE_SLOT], text);
+#endif
         } else if (!busy) {
 #ifdef GAME_EDITIONS
             accept_file(kind, text);
@@ -1148,6 +1327,12 @@ static void on_event(const SDL_Event *e) {
 #else
         if (!busy && e->drop.data && (shown == MAIN)) { choose_disc(true); set_field(&disc, e->drop.data); }
 #endif
+#ifdef GAME_ADDON
+        if (!busy && e->drop.data && shown == ADDON) {               /* into the field that is nearer */
+            mouse(e->drop.x, e->drop.y);
+            set_field(&addon.sources[ui.y > BANNER + 165], e->drop.data);
+        }
+#endif
         break;
     case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e->gdevice.which); break;
     case SDL_EVENT_GAMEPAD_REMOVED: SDL_CloseGamepad(SDL_GetGamepadFromID(e->gdevice.which)); break;
@@ -1165,6 +1350,9 @@ static bool load_art(void) {
 static void prepare_pages(options *o) {
     if (!previewing) {
         installed = exists(in(home, "game/ready.json"));
+#ifdef GAME_ADDON
+        addon.built = exists(in(home, GAME_ADDON_FILE));
+#endif
         load_settings(o);
     }
     mode = SDL_max(0, mode_number(o->mode));
@@ -1192,6 +1380,15 @@ static int preview(options *o) {
     else if (!strcmp(o->state, "controls")) show(CONTROLS);
 #ifdef GAME_PICTURE
     else if (!strcmp(o->state, "picture")) show(PICTURE);
+#endif
+#ifdef GAME_ADDON
+    else if (!strcmp(o->state, GAME_ADDON)) {
+        static const char *const examples[] = {GAME_ADDON_EXAMPLES};
+        for (int i = 0; i < 2; i++) set_field(&addon.sources[i], examples[i]);
+        say_addon(GAME_ADDON_READY, false);
+        addon.built = true;
+        show(ADDON);
+    }
 #endif
     else if (!strcmp(o->state, "log")) { keep_log("Checking the disc and local installation\u2026"); show(LOG); }
     else if (!strcmp(o->state, "update")) { snprintf(offer, sizeof offer, "v9.9.9"); show_offer(); }
@@ -1229,7 +1426,7 @@ static int run_window(options *o) {
     while (!quit) {
         SDL_Event e;
         if (!playing && !present()) { fprintf(stderr, "Could not draw the window: %s\n", SDL_GetError()); if (!busy) return FAILED; }
-        bool moving = busy && !playing && !progress_total && shown == MAIN;       /* the bar without an end */
+        bool moving = busy && !playing && !progress_total && (shown == MAIN || shown == ADDON);       /* the bar without an end */
         bool got = moving ? SDL_WaitEventTimeout(&e, 60) : SDL_WaitEvent(&e);
         if (got) do on_event(&e); while (!quit && SDL_PollEvent(&e));
     }
@@ -1256,6 +1453,9 @@ static void help(void) {
     puts("]");
 #endif
 #endif
+#ifdef GAME_ADDON
+    puts(GAME_ADDON_HELP);
+#endif
 }
 
 int main(int argc, char **argv) {
@@ -1267,6 +1467,11 @@ int main(int argc, char **argv) {
     bool quiet = o.check || o.smoke || o.verify || o.prepare || o.play;
     static char full[PATH];
     if (o.disc && realpath(o.disc, full)) o.disc = full;
+#ifdef GAME_ADDON
+    static char source_paths[2][PATH];
+    quiet = quiet || o.build_addon;
+    for (int i = 0; i < 2; i++) if (o.sources[i] && realpath(o.sources[i], source_paths[i])) o.sources[i] = source_paths[i];
+#endif
 #ifdef GAME_EDITIONS
     static char archive_path[PATH], variant_path[PATH];
     if (o.archive && realpath(o.archive, archive_path)) o.archive = archive_path;

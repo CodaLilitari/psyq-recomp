@@ -78,6 +78,18 @@ The last row is only there if the header defines `GAME_DISPLAY`, its title, with
 
 The script translates them for the player, because only the port knows what "steady" means for its game: OpenTerasKasi passes `--option smooth=1`. Both launchers keep the choice in the same line of `launcher.ini`. Online, both players need the same screen shape. The rest is up to each of them.
 
+## A page for what is made from other games
+
+A port can add to its game from the player's own copies of other games, as [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/roster.md) does with fighters from *Jedi Knight*. Both of its launchers have a page for that: a folder for each of two games, filled in if setup can find them, a button that builds, and a switch to play with the result. The Linux launcher has it if the game's launcher header defines `GAME_ADDON`, a word for the files. For `roster` it runs `setup_game.py` in these ways:
+
+| Command | What it does |
+| --- | --- |
+| `--roster-state` | Prints a line for each of the two games, `NAME=FOLDER`, with nothing behind the `=` if it is not found, and `roster=` with a sentence about what has been built. The names are those of the options in `GAME_SOURCES`, without their dashes. |
+| `--build-roster`, with the folders as given in `GAME_SOURCES` | Builds and exits. A line that ends with `(3 of 40)...` moves the progress bar, and the last line stays on the page. |
+| `--roster` | Plays with it. Online it is left out. |
+
+The page offers to play with it once `GAME_ADDON_FILE` is there, a file in the folder of the installed game. The choice is a line of `launcher.ini`, `roster=on` or `roster=off`. The other definitions are texts: see [the header](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/launcher/linux/launcher.h).
+
 ## The Linux player
 
 Linking a program normally needs a distribution's development packages. Setup must not ask for those, so the package brings the three things that linking would take from them:
