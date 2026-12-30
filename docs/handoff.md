@@ -22,15 +22,26 @@ On the main branch, after Preview 6. [OpenTerasKasi v0.4.0](https://github.com/C
 
 ### Tools for a port
 
-A game that runs can now go on to a port: each of its own functions written in C, until nothing recompiled is left ([port.md](port.md)). **[OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/port.md) is the first, and its retail game is there:** 1,855 functions in C, and 58 recorded runs that come out the same with nothing recompiled in the program. Most of these tools were made better by what its functions asked for.
+A game that runs can now go on to a port: each of its own functions written in C, until nothing recompiled is left ([port.md](port.md)). **[OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/port.md) is the first, and its retail game is there:** 1,855 functions in C, and 59 recorded runs that come out the same with nothing recompiled in the program. Most of these tools were made better by what its functions asked for.
 
 - **[tools/port](../tools/port)** reads the port's headers, shows a function as pseudo-code with the names in them, captures calls while recorded runs play, compares the C with the original on those calls and on many that are made from them, plays whole runs with the C and without it, and says which functions no run reaches.
 - **[runtime/port.h](../runtime/port.h)** is what the C is written with. A build takes the C with `psxrecomp.py --port FOLDER`: every call of such a function, from recompiled code too, goes to the C then.
 - **[psxport.py](../recomp/psxport.py)** takes the recompiler's place once all is in C. It writes what lies between the port and the runtime from the port's headers alone, so such a game builds without a disc ([port.md](port.md#all-of-it-in-c)).
-- **The library functions that only compute are in C** for ports ([psyq.h](../runtime/psyq.h)): what *Special Forces* calls of libgte, and of libgpu, libpress and libspu beside what is native, 54 functions. They were written from behaviour and compared with the originals, sines and roots for every number there is ([port.md](port.md#the-libraries)). A game that calls others needs those as well.
+- **The library functions that only compute are in C** for ports ([psyq.h](../runtime/psyq.h)): what *Special Forces* calls of libgte, and of libgpu, libpress and libspu beside what is native, 53 functions. They were written from behaviour and compared with the originals, sines and roots for every number there is ([port.md](port.md#the-libraries)). A game that calls others needs those as well.
 - **Packages can have such a game in them, finished** (`ports`, [packaging.md](packaging.md#a-game-that-is-all-c)). Setup checks the disc then and compiles nothing.
 - **Tried** with a small made-up game in [the tests](../tests/test_port.py), and with all of OpenMKSF's retail edition. The comparing only works on Linux, or in WSL. Not tried with a System 12 game, nor with one that keeps its own code in more than one overlay at a time.
 - **Two things of the runtime changed with it.** Lines of the trace are no longer written when nobody traces, which took half of a headless run. And a loop that has gone round for long without a native call lets time go on to the next event (`PSX_LOOP`, `psx_idle`), so that one that waits for an interrupt gets it even where code takes no time.
+
+### Gamepads
+
+These came out of the check of OpenMKSF's finished game, and every port gets them with this version.
+
+- **A game can begin with the analog pad on** (`psx_libpad_begin_analog`, [devices.h](../runtime/devices.h)). Some games read the sticks only once the player has pressed ANALOG, and a gamepad of today has no such button. In *Special Forces* the sticks did nothing.
+- **A gamepad vibrates** as the game has its motors turn, if the port uses the native `libpad`.
+- **The dead zone goes by the distance from the middle.** It went by each axis, so a direction near one of the four became that one.
+- **Recorded inputs can push the sticks** (`15000 left-stick=0,-127 60`) and take the controller away (`15000 unplugged 60`). The format is in [runner.h](../runtime/runner.h).
+- **Tried** with SDL's made-up gamepads in [the tests](../tests/test_frontends.py), and with scripts. Nobody has held a real one.
+- **What works beside a port's C must not go by the console's registers.** OpenMKSF's mouse did, by the pointer to the game's variables. Only recompiled code sets that, so in the C the mouse did nothing, and no comparison showed it.
 
 ### A check for graphics cards
 

@@ -2,7 +2,7 @@
 
 A recompiled game runs, but nobody can read it. This page is about the step after: writing each of the game's own functions in C, one at a time, until nothing recompiled is left. The game stays playable all the way, and every function is compared with the one it replaces.
 
-*Mortal Kombat: Special Forces* was the first to go all the way, on 29 December 2026: 1,855 functions of its own, 121,000 instructions, and 54 of the libraries. It is built [without a disc](#all-of-it-in-c) now.
+*Mortal Kombat: Special Forces* was the first to go all the way, on 29 December 2026: 1,855 functions of its own, 121,000 instructions, and 53 of the libraries. It is built [without a disc](#all-of-it-in-c) now.
 
 The idea is that of [katana-recomp's port](https://github.com/CodaLilitari/katana-recomp/blob/main/docs/port.md), which OpenDemolition and OpenMKGold went through. The tools here are other ones, since PlayStation games gave the chance to do two things differently: the C looks like a program of its own, without registers or addresses in it, and a function is compared outside of the running game, thousands of times in a second. [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/port.md) uses them.
 
