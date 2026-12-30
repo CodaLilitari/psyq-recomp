@@ -67,6 +67,25 @@ class Psyq(unittest.TestCase):
         self.assertTrue(found)
         return found
 
+    def test_fixed_mdec_tail(self):
+        # One block with and without a nonzero AC. The command is preserved
+        # even when its size is smaller or larger than the padded result.
+        self.assertEqual(self.ask("padding").splitlines(),
+                         [f"{n} 3800 c00 {tail}" for tail in ("fe00 68 65", "1 70 66") for n in (1, 8, 64)])
+
+    def test_pad_and_card_bios_protocol(self):
+        # Independent port sizes, a second-slot clear and clobbered argument registers.
+        calls = self.ask("pads").replace("BIOS function ", "").replace("system call ", "SYS ").splitlines()
+        self.assertEqual(calls, [
+            "SYS 1", "B0:57", "A0:44", "B0:5B 0", "B0:15 20000001 80040000", "B0:5B 0",
+            "SYS 1", "B0:57", "A0:44", "B0:5B 0", "B0:12 80050000 22 80050022 20", "ports 112",
+            "B0:13", "B0:5B 0", "start 15b",
+            "B0:5B 0", "SYS 1", "B0:4A 1", "SYS 1", "B0:56", "A0:44", "SYS 1", "B0:57", "A0:44", "SYS 2",
+            "SYS 1", "B0:4B", "B0:5B 0", "SYS 2",
+            "B0:50 10", "B0:4E 10 3f 0", "clear 14e",
+            "SYS 1", "B0:4C", "SYS 2", "SR 401",
+        ])
+
     def test_planes_transform_stack_and_image_stream(self):
         # Observed at the US Teras Kasi entry points with made-up arguments.
         # Empty pops and truncated or overflowing blocks have defined safe results.

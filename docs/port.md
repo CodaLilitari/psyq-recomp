@@ -58,6 +58,23 @@ int32_t rsin(int32_t angle) { return psyq_rsin(angle); }
 - **[test_psyq.py](../tests/test_psyq.py)** keeps it that way without a game. Its checksums are the library's own, those of *Special Forces* (SLUS_008.24). Another game may have another version. [psyq_probe.c](../tests/psyq_probe.c) says how to print that one's.
 - **Not all functions are there**, only those that a port has needed so far. The next ones are written the same way ([AGENTS.md](../AGENTS.md#how-a-replacement-is-written)).
 
+### Pads, cards and still images
+
+The US edition of *Masters of Teräs Käsi* uses two controller interfaces during startup. The legacy one
+takes an address for the button word. The other takes two buffer addresses with independent lengths.
+The port supplies these addresses in game memory. See [the BIOS function summary](https://psx-spx.consoledev.net/kernelbios/)
+and [psyq_api.c](../runtime/psyq_api.c). At the call boundaries for `8006cb24`, `8006c9f4`, `8006ca5c`,
+`80075d54`, `80075da8` and `80075d0c`, we recorded the order of system calls, table inquiries and pad or
+card operations. The host BIOS owns the handlers. It needs no firmware patches. The synthetic
+`pads` probe in [test_psyq.py](../tests/test_psyq.py) also checks a stop, unequal lengths and slot two.
+
+For the stills, [psyq_press.c](../runtime/psyq_press.c) has two endings for the same
+[BS bitstream](https://psx-spx.consoledev.net/cdromfileformats/). The default fills to the requested
+transfer count. On `SLUS_005.62`, calling `8006bd40` on synthetic one- and six-block inputs produced
+a whole final word and a further 32 words of end markers, even when we varied the transfer count
+from 1 to 128. Use `psyq_dec_dct_vlc_block` for that convention. The `padding` probe checks both an
+odd and an even code count. Neither convention changes the header that the video device receives.
+
 ### Selecting a rotation convention
 
 The US `SLUS_005.62` black-box comparisons exposed a second convention in the matrix functions. A quarter turn is reflected around entry 1023 there. The `psyq_rot_matrix_1023`, `psyq_rot_matrix_zyx_1023` and `psyq_rot_axis_1023` entry points keep that choice local to the game. The previous functions and standalone sine and cosine retain their existing results. [The small library test](../tests/test_psyq.py) covers this version, including axis order, local and world scaling, matrix registers, and textured packets with and without a window. Its [probe](../tests/psyq_probe.c) uses synthetic inputs.

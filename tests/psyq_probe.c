@@ -31,7 +31,20 @@ uint32_t psx_function_owner(uint32_t address) { return address; }
 void psx_overlay_is_loaded(const char *name) { (void)name; }
 uint32_t psx_mfc0(psx_cpu *c, int number, uint32_t pc) { (void)pc; return c->cop0[number]; }
 void psx_mtc0(psx_cpu *c, int number, uint32_t value, uint32_t pc) { (void)pc; c->cop0[number] = value; }
-void psx_call(psx_cpu *c, uint32_t address, uint32_t pc) { (void)pc; printf("BIOS function %02X:%02X\n", address, c->r[9]); }
+static int trace_pads;
+void psx_call(psx_cpu *c, uint32_t address, uint32_t pc) {
+    (void)pc;
+    uint32_t op = c->r[9];
+    printf("BIOS function %02X:%02X", address, op);
+    if (trace_pads) {
+        int count = op == 0x12 ? 4 : op == 0x4e ? 3 : op == 0x15 ? 2 : (op == 0x5b || op == 0x4a || op == 0x50);
+        for (int i = 0; i < count; ++i) printf(" %x", c->r[4 + i]);
+        /* The firmware is free to use the argument registers. */
+        for (int i = 4; i < 8; ++i) c->r[i] = 0xaaaaaaaa;
+        c->r[2] = 0x100 + op;
+    }
+    putchar('\n');
+}
 void psx_syscall(psx_cpu *c, uint32_t pc) {
     (void)pc;
     printf("system call %u\n", c->r[4]);
@@ -441,6 +454,36 @@ static void print_start(void) {
 }
 
 #ifndef ANOTHER_LIBRARY
+static void print_pads(void) {
+    trace_pads = 1;
+    psyq_pad_init(0x80040000);
+    printf("ports %x\n", (unsigned)psyq_init_pad(0x80050000, 34, 0x80050022, 32));
+    printf("start %x\n", (unsigned)psyq_start_pad());
+    psyq_init_card(1);
+    psyq_start_card();
+    printf("clear %x\n", (unsigned)psyq_card_clear(0x10));
+    psyq_stop_card();
+    printf("SR %x\n", port_cpu->cop0[COP0_SR]);
+}
+
+static void print_padding(void) {
+    for (int ac = 0; ac < 2; ++ac) {
+        for (int words = 1; words <= 128; words *= 8) {
+            begin_frame(words, 3, 2);
+            put_bits(0, 10);                  /* DC */
+            if (ac) put_bits(6, 3);           /* +1 at the next position */
+            put_bits(2, 2);
+            put_bits(0x1ff, 10);
+            psyq_dec_dct_vlc_block(frame, codes);
+            unsigned n = 2;
+            while (n < 100 && codes[n]) n++;
+            unsigned end = n;
+            while (n > 2 && codes[n - 1] == 0xfe00) --n;
+            printf("%u %x %x %x %u %u\n", codes[0], codes[1], codes[2], codes[3], end, end - n);
+        }
+    }
+}
+
 static void print_planes(void) {
     psyq_matrix_stack saved = {0};
     for (int n = 1; n <= 2; ++n) {
@@ -500,6 +543,8 @@ int main(int argc, char **argv) {
     int known = 1;
     library_begin();
 #ifndef ANOTHER_LIBRARY
+    if (!strcmp(name, "padding")) { print_padding(); return 0; }
+    if (!strcmp(name, "pads")) { print_pads(); return 0; }
     if (!strcmp(name, "planes")) { print_planes(); return 0; }
 #endif
     if (!strcmp(name, "early")) { print_early(); return 0; }

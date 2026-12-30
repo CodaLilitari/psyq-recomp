@@ -166,6 +166,10 @@ void psyq_set_draw_tpage(void *packet, int32_t draw_shown, int32_t dither, uint3
  * word. Both are in the game's memory. A frame that has no end stops at the end of it; the library writes on. */
 void psyq_dec_dct_vlc(const uint16_t *frame, uint16_t *codes);
 
+/* As above, with the fixed extra block seen on SLUS_005.62. Allow space for the command, all decoded codes rounded
+ * to a whole word, then 32 more words. The word count sent to the MDEC still comes from the input header. */
+void psyq_dec_dct_vlc_block(const uint16_t *frame, uint16_t *codes);
+
 /* ---- libspu (psyq_spu.c) ---------------------------------------------------------------------------------------------- */
 
 /* Begins a list of what is free in the sound chip's memory, for a number of blocks: a first entry of two words, which are where
@@ -181,6 +185,15 @@ int32_t psyq_spu_set_transfer_mode(int32_t mode);
 /* No interrupts from here on: gives 1 if there were any before. And on again, whatever was before. */
 int32_t psyq_enter_critical_section(void);
 void psyq_exit_critical_section(void);
+
+/* Pad buffers and the legacy button word are addresses in game memory. */
+void psyq_pad_init(uint32_t destination);
+int32_t psyq_init_pad(uint32_t first, int32_t first_size, uint32_t second, int32_t second_size);
+int32_t psyq_start_pad(void);
+void psyq_init_card(int32_t mode);
+void psyq_start_card(void);
+void psyq_stop_card(void);
+int32_t psyq_card_clear(int32_t channel);
 
 #ifdef __cplusplus
 }

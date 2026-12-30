@@ -10,11 +10,18 @@
 enum { END_OF_BLOCK = 0xFE00, BLOCKS = 6 };             /* of a macroblock: one for Cr, one for Cb, and four for the light */
 
 /* Halfwords, the highest bit first */
-typedef struct stream { const uint16_t *next; uint64_t bits; unsigned count; } stream;
+typedef struct stream { const uint16_t *next; uint64_t bits; unsigned count, exhausted; } stream;
 
 /* The next bits, 32 at most */
 static uint32_t peek(stream *s, unsigned count) {
-    for (; s->count < count; s->count += 16) s->bits |= (uint64_t)*s->next++ << (48 - s->count);
+    for (; s->count < count; s->count += 16) {
+        if (s->next == (const uint16_t *)(const void *)(psx_ram + psx_ram_size())) {
+            s->count = count;   /* zero-fill the final partial code only */
+            s->exhausted = 1;
+            break;
+        }
+        s->bits |= (uint64_t)*s->next++ << (48 - s->count);
+    }
     return (uint32_t)(s->bits >> (64 - count));
 }
 static uint32_t take(stream *s, unsigned count) {
@@ -98,25 +105,38 @@ static int32_t next_difference(stream *s, int is_light) {
 
 /* ---- a frame ------------------------------------------------------------------------------------------------------------ */
 
-void psyq_dec_dct_vlc(const uint16_t *frame, uint16_t *codes) {
+static void unpack(const uint16_t *frame, uint16_t *codes, int trailing_block) {
     enum { WORDS, COMMAND, SCALE, VERSION, HEAD };
     enum { LEVEL_BITS = 10 };
-    const uint16_t *const end_of_memory = (const uint16_t *)(const void *)(psx_ram + PSX_RAM_SIZE);
+    const uint16_t *const end_of_memory = (const uint16_t *)(const void *)(psx_ram + psx_ram_size());
+    if (frame > end_of_memory - HEAD || codes > end_of_memory - 2) return;
     const int differences = frame[VERSION] >= 3;
     const uint32_t scale = (uint32_t)frame[SCALE] << LEVEL_BITS, words = frame[WORDS];
-    stream s = {frame + HEAD, 0, 0};
+    stream s = {frame + HEAD, 0, 0, 0};
     int32_t levels[3] = {0, 0, 0};
     *codes++ = (uint16_t)words;
     *codes++ = frame[COMMAND];
-    const uint16_t *end = codes + 2 * words;
+    const uint16_t *start = codes;
     const uint32_t last = differences ? 0x3FF : 0x1FF;
-    for (int block = 0; peek(&s, LEVEL_BITS) != last && codes < end_of_memory; block = (block + 1) % BLOCKS) {
+    for (int block = 0; codes < end_of_memory && peek(&s, LEVEL_BITS) != last && !s.exhausted; block = (block + 1) % BLOCKS) {
         int kind = block < 2 ? block : 2;
         uint32_t level;
         if (differences) level = (uint32_t)(levels[kind] += next_difference(&s, kind == 2)) * 4;
         else level = take(&s, LEVEL_BITS);
         *codes++ = (uint16_t)(scale | (level & 0x3FF));
-        while (codes < end_of_memory && next_code(&s, codes++)) {}
+        while (codes < end_of_memory && !s.exhausted && next_code(&s, codes++)) {}
     }
-    while (codes < end && codes < end_of_memory) *codes++ = END_OF_BLOCK;
+    /* Early versions finish the last word and emit a full 32-word
+     * block regardless of how many words the transfer requested. */
+    uint32_t used = (uint32_t)(codes - start);
+    uint32_t total = trailing_block ? ((used + 1u) & ~1u) + 64u : 2 * words;
+    while (used++ < total && codes < end_of_memory) *codes++ = END_OF_BLOCK;
+}
+
+void psyq_dec_dct_vlc(const uint16_t *frame, uint16_t *codes) {
+    unpack(frame, codes, 0);
+}
+
+void psyq_dec_dct_vlc_block(const uint16_t *frame, uint16_t *codes) {
+    unpack(frame, codes, 1);
 }
