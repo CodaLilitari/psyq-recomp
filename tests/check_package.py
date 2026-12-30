@@ -83,6 +83,10 @@ def check_players(app: Path, setup, host, work: Path, gpu: bool):
         if colours(work / "frame.ppm") != {SHOWN}:
             raise SystemExit(f"{player.name} drew something else: {sorted(colours(work / 'frame.ppm'))[:4]}")
         print(f"{player.name}: built and run", flush=True)
+        if hasattr(setup, "picture_options"):                # with all that the launcher asks for, and no graphics driver
+            run([player, "TEST.EXE", *setup.picture_options(4, True), "--unthrottled", "--frames", "10"], work,
+                expected=6, env=dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy"))
+            print(f"{player.name}: starts as from the launcher, without a graphics driver", flush=True)
     for target in getattr(setup, "FINISHED", ()):            # a game that is all C: nothing is built for it, and it plays only itself
         finished = app / "engine" / host.program(target)
         done = start([finished], work)
