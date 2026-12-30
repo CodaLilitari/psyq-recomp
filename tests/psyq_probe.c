@@ -345,6 +345,34 @@ enum { TURNS = sizeof turns / sizeof turns[0] };
 
 static void print_matrix(const psyq_matrix *m) { for (int i = 0; i < 9; i++) printf(" %d", m->m[i / 3][i % 3]); }
 
+/* Short, independently observed examples of the earlier routines in SLUS_005.62. */
+static void print_early(void) {
+    const int16_t angles[][3] = {{1, 1, 1}, {256, 256, 256}, {2848, 1023, 338}};
+    psyq_matrix m = {{{0}}, 0, {0}};
+    for (unsigned i = 0; i < sizeof angles / sizeof *angles; ++i) {
+        psyq_rot_matrix_1023(angles[i], &m);
+        print_matrix(&m);
+        psyq_rot_matrix_zyx_1023(angles[i], &m);
+        print_matrix(&m);
+        puts("");
+    }
+
+    for (int i = 0; i < 9; ++i) m.m[i / 3][i % 3] = (int16_t)(i + 1);
+    psyq_transpose_matrix(&m, &m);
+    print_matrix(&m);
+    puts("");
+    for (int i = 0; i < 2; ++i) {
+        uint32_t packet[3] = {0x12456789, 0xa4a3a2a1, 0xbbbbbbbb};
+        const psyq_rect window = {16, 24, 8, 32};
+        psyq_set_shade_tex(packet, i);
+        printf("%x ", packet[1]);
+        psyq_set_tex_window(packet, i ? &window : NULL);
+        printf("%x %x %x ", packet[0], packet[1], packet[2]);
+        psyq_set_draw_mode(packet, 1, 0, 0xabcd, i ? &window : NULL);
+        printf("%x %x %x\n", packet[0], packet[1], packet[2]);
+    }
+}
+
 /* A vector turned by a matrix, moved, and seen on the screen */
 static void print_vectors(void) {
     for (int i = 0; i < 40; i++) {
@@ -418,6 +446,7 @@ int main(int argc, char **argv) {
     static const char *const products[] = {"mul_matrix0", "mul_matrix", "mul_matrix2", "apply_matrix_sv", "apply_matrix_lv"};
     int known = 1;
     library_begin();
+    if (!strcmp(name, "early")) { print_early(); return 0; }
     if (!strcmp(name, "numbers")) { print_numbers(); return 0; }
     if (!strcmp(name, "vectors")) { print_vectors(); print_surface(); return 0; }
     if (!strcmp(name, "start")) { print_start(); return 0; }

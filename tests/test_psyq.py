@@ -67,6 +67,21 @@ class Psyq(unittest.TestCase):
         self.assertTrue(found)
         return found
 
+    def test_earlier_turns_and_packets(self):
+        # Compare outputs of the two orders, the same-buffer transpose, and
+        # drawing with and without a window against calls on SLUS_005.62.
+        lines = [line.split() for line in self.ask("early").splitlines()]
+        self.assertEqual([list(map(int, line)) for line in lines[:4]], [
+            [4096, -6, 6, 7, 4095, -6, -6, 7, 4096, 4096, -6, 6, 6, 4096, -6, -6, 6, 4096],
+            [3492, -1447, 1567, 2000, 3262, -1447, -738, 2001, 3492, 3492, -893, 1934, 1446, 3721, -893, -1567, 1446, 3492],
+            [0, 0, 4096, -4028, 718, 0, -720, -4028, 0, 0, -2667, -3105, 0, -3105, 2667, -4096, 0, 0],
+            [1, 4, 7, 4, 5, 8, 7, 8, 9],
+        ])
+        self.assertEqual(lines[4:], [
+            "a4a3a2a1 2456789 0 0 2456789 e1000dcd 0".split(),
+            "a5a3a2a1 2456789 e2018b9f 0 2456789 e1000dcd e2018b9f".split(),
+        ])
+
     def test_everything_is_the_librarys(self):
         for name, checksum in LIBRARY.items():
             with self.subTest(name):

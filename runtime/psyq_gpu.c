@@ -55,6 +55,20 @@ void psyq_set_poly_f4(void *packet) { begin(packet, 5, POLYGON | FOUR_CORNERS); 
 void psyq_set_poly_ft3(void *packet) { begin(packet, 7, POLYGON | TEXTURED); }
 void psyq_set_poly_ft4(void *packet) { begin(packet, 9, POLYGON | FOUR_CORNERS | TEXTURED); }
 void psyq_set_poly_g4(void *packet) { begin(packet, 8, POLYGON | FOUR_CORNERS | SHADED); }
+void psyq_set_poly_gt4(void *packet) { begin(packet, 12, POLYGON | FOUR_CORNERS | SHADED | TEXTURED); }
+void psyq_set_sprt16(void *packet) { begin(packet, 3, 0x7C); }
+void psyq_set_tile(void *packet) { begin(packet, 3, 0x60); }
+
+void psyq_set_line_g4(void *packet) {
+    begin(packet, 9, 0x5C);
+    set_word(packet, 9, 0x55555555);
+}
+
+void psyq_set_shade_tex(void *packet, int32_t raw) {
+    uint8_t *command = (uint8_t *)packet + COMMAND;
+    *command = (uint8_t)(raw ? *command | 1 : *command & ~1);
+}
+
 void psyq_set_line_f2(void *packet) { begin(packet, 3, LINE); }
 void psyq_set_line_g2(void *packet) { begin(packet, 4, LINE | SHADED); }
 
@@ -89,7 +103,30 @@ void psyq_set_draw_offset(void *packet, const int16_t offset[2]) {
     set_word(packet, 2, 0);                             /* a command that does nothing */
 }
 
+static uint32_t draw_mode(int32_t draw_shown, int32_t dither, uint32_t texture_page) {
+    return setting(SET_MODE, (draw_shown ? 0x400u : 0) | (dither ? 0x200u : 0) | (texture_page & 0x9FF));
+}
+
+static uint32_t texture_window(const psyq_rect *window) {
+    if (!window) return 0;
+    uint32_t w = ((uint32_t)-window->w >> 3) & 31u, h = ((uint32_t)-window->h >> 3) & 31u;
+    uint32_t x = ((uint32_t)window->x >> 3) & 31u, y = ((uint32_t)window->y >> 3) & 31u;
+    return setting(0xE2, w | h << 5 | x << 10 | y << 15);
+}
+
+void psyq_set_tex_window(void *packet, const psyq_rect *window) {
+    ((uint8_t *)packet)[WORDS] = 2;
+    set_word(packet, 1, texture_window(window));
+    set_word(packet, 2, 0);
+}
+
+void psyq_set_draw_mode(void *packet, int32_t draw_shown, int32_t dither, uint32_t texture_page, const psyq_rect *window) {
+    ((uint8_t *)packet)[WORDS] = 2;
+    set_word(packet, 1, draw_mode(draw_shown, dither, texture_page));
+    set_word(packet, 2, texture_window(window));
+}
+
 void psyq_set_draw_tpage(void *packet, int32_t draw_shown, int32_t dither, uint32_t texture_page) {
     ((uint8_t *)packet)[WORDS] = 1;
-    set_word(packet, 1, setting(SET_MODE, (draw_shown ? 0x400u : 0) | (dither ? 0x200u : 0) | (texture_page & 0x9FF)));
+    set_word(packet, 1, draw_mode(draw_shown, dither, texture_page));
 }

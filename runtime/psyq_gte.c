@@ -160,14 +160,66 @@ static void put(psyq_matrix *to, const int32_t m[9]) {
 }
 
 /* It matters where a minus stands, since a product is cut off downwards. */
-void psyq_rot_matrix(const int16_t angles[3], psyq_matrix *result) {
-    turns t = turns_of(angles);
+static void rotate_xyz(turns t, psyq_matrix *result) {
     int32_t a = mul(-t.s2, t.c3), b = mul(-t.s2, t.s3);
     put(result, (const int32_t[9]){
         mul(t.c2, t.c3), mul(-t.c2, t.s3), t.s2,
         mul(t.c1, t.s3) - mul(a, t.s1), mul(t.c1, t.c3) + mul(b, t.s1), mul(-t.c2, t.s1),
         mul(t.s1, t.s3) + mul(a, t.c1), mul(t.s1, t.c3) - mul(b, t.c1), mul(t.c1, t.c2)});
 }
+
+void psyq_rot_matrix(const int16_t angles[3], psyq_matrix *result) { rotate_xyz(turns_of(angles), result); }
+
+/* For the earlier matrix API a quarter turn has 1024 samples, endpoints
+ * included. The two complementary angles then add up to 1023. Negative
+ * angles first use their magnitude, then reverse the sine. */
+static int32_t quarter_sine(int32_t angle, int cosine) {
+    uint32_t phase = angle < 0 ? 0u - (uint32_t)angle : (uint32_t)angle;
+    if (cosine) phase += QUARTER;
+    int32_t offset = (int32_t)(phase & (QUARTER - 1));
+    int32_t value = psyq_rsin(phase & QUARTER ? QUARTER - 1 - offset : offset);
+    return ((phase & (QUARTER * 2)) != 0) != (!cosine && angle < 0) ? -value : value;
+}
+
+static turns early_turns(const int16_t v[3]) {
+    return (turns){quarter_sine(v[0], 0), quarter_sine(v[0], 1), quarter_sine(v[1], 0), quarter_sine(v[1], 1),
+                   quarter_sine(v[2], 0), quarter_sine(v[2], 1)};
+}
+
+void psyq_rot_matrix_1023(const int16_t angles[3], psyq_matrix *result) { rotate_xyz(early_turns(angles), result); }
+
+void psyq_rot_matrix_zyx_1023(const int16_t angles[3], psyq_matrix *result) {
+    turns t = early_turns(angles);
+    int32_t a = mul(t.s2, t.s1), b = mul(t.s2, t.c1);
+    put(result, (const int32_t[9]){
+        mul(t.c2, t.c3), mul(a, t.c3) - mul(t.c1, t.s3), mul(b, t.c3) + mul(t.s1, t.s3),
+        mul(t.c2, t.s3), mul(a, t.s3) + mul(t.c1, t.c3), mul(b, t.s3) - mul(t.s1, t.c3),
+        -t.s2, mul(t.c2, t.s1), mul(t.c1, t.c2)});
+}
+
+void psyq_rot_axis_1023(int axis, int32_t angle, psyq_matrix *m) {
+    if ((unsigned)axis > 2) return;
+    int32_t s = quarter_sine(angle, 0), c = quarter_sine(angle, 1);
+    int a = (axis + 1) % 3, b = (axis + 2) % 3;
+    for (int j = 0; j < 3; ++j) {
+        int32_t u = m->m[a][j], v = m->m[b][j];
+        m->m[a][j] = (int16_t)((u * c - v * s) >> 12);
+        m->m[b][j] = (int16_t)((u * s + v * c) >> 12);
+    }
+}
+
+static void scale_axes(psyq_matrix *m, const psyq_vector *scale, int local) {
+    int32_t factors[3] = {scale->x, scale->y, scale->z};
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) {
+        uint32_t product = (uint32_t)m->m[i][j] * (uint32_t)factors[local ? j : i];
+        m->m[i][j] = (int16_t)(product >> 12);
+        /* The ninth entry is written as a signed word, including any overflow. */
+        if (i == 2 && j == 2) m->pad = (int16_t)((int32_t)product >> 28);
+    }
+}
+
+void psyq_scale_matrix(psyq_matrix *m, const psyq_vector *scale) { scale_axes(m, scale, 0); }
+void psyq_scale_matrix_local(psyq_matrix *m, const psyq_vector *scale) { scale_axes(m, scale, 1); }
 
 void psyq_rot_matrix_yxz(const int16_t angles[3], psyq_matrix *result) {
     turns t = turns_of(angles);
@@ -249,12 +301,43 @@ static void get_ir(int16_t to[3]) {
     for (int i = 0; i < 3; i++) to[i] = (int16_t)gte_get(GTE_IR1 + i);
 }
 
-void psyq_set_rot_matrix(const psyq_matrix *m) {
-    gte_set_control(GTE_RT11_12, two(m->m[0][0], m->m[0][1]));
-    gte_set_control(GTE_RT13_21, two(m->m[0][2], m->m[1][0]));
-    gte_set_control(GTE_RT22_23, two(m->m[1][1], m->m[1][2]));
-    gte_set_control(GTE_RT31_32, two(m->m[2][0], m->m[2][1]));
-    gte_set_control(GTE_RT33, two(m->m[2][2], m->pad));
+/* Rotation, lighting and color use the same packed layout. */
+static void set_matrix(int base, const psyq_matrix *m) {
+    gte_set_control(base,     two(m->m[0][0], m->m[0][1]));
+    gte_set_control(base + 1, two(m->m[0][2], m->m[1][0]));
+    gte_set_control(base + 2, two(m->m[1][1], m->m[1][2]));
+    gte_set_control(base + 3, two(m->m[2][0], m->m[2][1]));
+    gte_set_control(base + 4, two(m->m[2][2], m->pad));
+}
+
+void psyq_set_rot_matrix(const psyq_matrix *m) { set_matrix(GTE_RT11_12, m); }
+void psyq_set_light_matrix(const psyq_matrix *m) { set_matrix(GTE_L11_12, m); }
+void psyq_set_color_matrix(const psyq_matrix *m) { set_matrix(GTE_LR1_2, m); }
+
+static void set_rgb(int base, int32_t r, int32_t g, int32_t b) {
+    gte_set_control(base,     (uint32_t)r << 4);
+    gte_set_control(base + 1, (uint32_t)g << 4);
+    gte_set_control(base + 2, (uint32_t)b << 4);
+}
+
+void psyq_set_back_color(int32_t r, int32_t g, int32_t b) { set_rgb(GTE_RBK, r, g, b); }
+void psyq_set_far_color(int32_t r, int32_t g, int32_t b) { set_rgb(GTE_RFC, r, g, b); }
+
+void psyq_get_geom_offset(int32_t *x, int32_t *y) {
+    *x = (int32_t)gte_get_control(GTE_OFX) >> 16;
+    *y = (int32_t)gte_get_control(GTE_OFY) >> 16;
+}
+
+void psyq_transpose_matrix(const psyq_matrix *m, psyq_matrix *result) {
+    /* Columns are read in succession. With the same input and output the
+     * upper triangle has already been overwritten when it is read. */
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) result->m[i][j] = m->m[j][i];
+}
+
+void psyq_trans_matrix(psyq_matrix *m, const psyq_vector *v) {
+    m->t[0] = v->x;
+    m->t[1] = v->y;
+    m->t[2] = v->z;
 }
 
 void psyq_set_trans_matrix(const psyq_matrix *m) {
@@ -283,6 +366,15 @@ static void product(const psyq_matrix *a, const psyq_matrix *b, psyq_matrix *res
 void psyq_mul_matrix0(const psyq_matrix *a, const psyq_matrix *b, psyq_matrix *result) { product(a, b, result); }
 void psyq_mul_matrix(psyq_matrix *a, const psyq_matrix *b) { product(a, b, a); }
 void psyq_mul_matrix2(const psyq_matrix *a, psyq_matrix *b) { product(a, b, b); }
+
+void psyq_apply_matrix(const psyq_matrix *m, const int16_t v[3], psyq_vector *result) {
+    int32_t output[3];
+    psyq_set_rot_matrix(m);
+    set_vector_0(v[0], v[1], v[2]);
+    gte_do(GTE_MVMVA(1, ROTATION, ITS_VECTOR_0, ALONE, 0));
+    get_mac(output);
+    memcpy(result, output, sizeof output);
+}
 
 void psyq_apply_matrix_sv(const psyq_matrix *m, const int16_t v[3], int16_t result[3]) {
     psyq_set_rot_matrix(m);

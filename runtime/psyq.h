@@ -48,6 +48,13 @@ int32_t psyq_vector_normal_ss(const int16_t v[3], int16_t result[3]);
 void psyq_rot_matrix(const int16_t angles[3], psyq_matrix *result);
 void psyq_rot_matrix_yxz(const int16_t angles[3], psyq_matrix *result);
 void psyq_rot_matrix_zxy(const int16_t angles[3], psyq_matrix *result);
+/* Some versions reflect each quarter turn about 1023 rather than 1024.
+ * These affect matrices only. rsin and rcos stay the same. */
+void psyq_rot_matrix_1023(const int16_t angles[3], psyq_matrix *result);
+void psyq_rot_matrix_zyx_1023(const int16_t angles[3], psyq_matrix *result);
+void psyq_rot_axis_1023(int axis, int32_t angle, psyq_matrix *m);
+void psyq_scale_matrix(psyq_matrix *m, const psyq_vector *scale);
+void psyq_scale_matrix_local(psyq_matrix *m, const psyq_vector *scale);
 void psyq_rot_matrix_gte(const int16_t angles[3], psyq_matrix *result);
 void psyq_rot_matrix_yxz_gte(const int16_t angles[3], psyq_matrix *result);
 void psyq_rot_matrix_zyx_gte(const int16_t angles[3], psyq_matrix *result);
@@ -57,6 +64,7 @@ void psyq_mul_matrix0(const psyq_matrix *a, const psyq_matrix *b, psyq_matrix *r
 void psyq_mul_matrix(psyq_matrix *a, const psyq_matrix *b);
 void psyq_mul_matrix2(const psyq_matrix *a, psyq_matrix *b);
 /* A rotation applied to a vector, without what the matrix adds. It stays set in the GTE. */
+void psyq_apply_matrix(const psyq_matrix *m, const int16_t v[3], psyq_vector *result);
 void psyq_apply_matrix_sv(const psyq_matrix *m, const int16_t v[3], int16_t result[3]);
 void psyq_apply_matrix_lv(const psyq_matrix *m, const psyq_vector *v, psyq_vector *result);
 
@@ -68,6 +76,13 @@ void psyq_init_geom(void);
  * nothing changes. The library stops the program if the distance is 0; this changes nothing. */
 void psyq_set_fog_near_far(int32_t begins, int32_t full, int32_t distance);
 void psyq_set_rot_matrix(const psyq_matrix *m);
+void psyq_set_light_matrix(const psyq_matrix *m);
+void psyq_set_color_matrix(const psyq_matrix *m);
+void psyq_set_back_color(int32_t r, int32_t g, int32_t b);
+void psyq_set_far_color(int32_t r, int32_t g, int32_t b);
+void psyq_get_geom_offset(int32_t *x, int32_t *y);
+void psyq_transpose_matrix(const psyq_matrix *m, psyq_matrix *result);
+void psyq_trans_matrix(psyq_matrix *m, const psyq_vector *v);
 void psyq_set_trans_matrix(const psyq_matrix *m);
 void psyq_read_rot_matrix(psyq_matrix *result);         /* and what it adds */
 void psyq_set_geom_offset(int32_t x, int32_t y);        /* where the middle of the picture is */
@@ -110,12 +125,19 @@ void psyq_set_poly_f4(void *packet);
 void psyq_set_poly_ft3(void *packet);
 void psyq_set_poly_ft4(void *packet);
 void psyq_set_poly_g4(void *packet);
+void psyq_set_poly_gt4(void *packet);
+void psyq_set_sprt16(void *packet);
+void psyq_set_tile(void *packet);
+void psyq_set_line_g4(void *packet);
+void psyq_set_shade_tex(void *packet, int32_t raw);    /* raw texture, ignoring the packet's color */
 void psyq_set_line_f2(void *packet);
 void psyq_set_line_f3(void *packet);                    /* with the word that ends a line of any length */
 void psyq_set_line_g2(void *packet);
 void psyq_set_semi_trans(void *packet, int32_t on);     /* lets the picture behind it show through */
 /* Whole packets, for settings: the part of video memory that is drawn in, what is added to all places, and a texture page */
 void psyq_set_draw_area(void *packet, const psyq_rect *area);
+void psyq_set_tex_window(void *packet, const psyq_rect *window);
+void psyq_set_draw_mode(void *packet, int32_t draw_shown, int32_t dither, uint32_t texture_page, const psyq_rect *window);
 void psyq_set_draw_offset(void *packet, const int16_t offset[2]);
 void psyq_set_draw_tpage(void *packet, int32_t draw_shown, int32_t dither, uint32_t texture_page);
 
