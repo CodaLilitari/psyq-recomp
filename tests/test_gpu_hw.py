@@ -105,8 +105,9 @@ class HardwareRenderer(unittest.TestCase):
                             for i in range(256 * 240) for k in range(3))
             self.assertLess(different, 256 * 240 * 3 // 100, "of 184320 values, most of them in lines")
             # The picture on the screen: 4:3 whatever its pixels are, with bars beside it on a wide screen unless the game's port
-            # arranges flat pictures itself. A movie of 128 lines keeps its cinema shape, as wide as the window is.
-            for name, x0, y0, x1, y1 in [("tv", 0, 0, 640, 480), ("tv-flat", 160, 0, 1120, 720), ("tv-arranged", 0, 0, 1280, 720),
+            # arranges flat pictures itself. A movie of 128 lines keeps its cinema shape, as wide as the window is. In a window of
+            # an odd size the picture still begins and ends with a whole pixel.
+            for name, x0, y0, x1, y1 in [("tv", 0, 0, 640, 480), ("tv-odd", 0, 0, 639, 479), ("tv-odd-wide", 159, 0, 1119, 720), ("tv-flat", 160, 0, 1120, 720), ("tv-arranged", 0, 0, 1280, 720),
                                          ("movie", 0, 112, 640, 368), ("movie-wide", 0, 104, 1280, 616)]:
                 dims, _, rgb = (work / f"{name}.ppm").read_bytes().split(b"\n", 3)[1:]
                 w, h = map(int, dims.split())

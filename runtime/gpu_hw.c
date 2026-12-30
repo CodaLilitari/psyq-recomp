@@ -2246,16 +2246,16 @@ static void encode_present(psx_gpu_hw_ctx *ctx, SDL_GPUCommandBuffer *cmd,
 
     SDL_GPUViewport vp = {0.0f, 0.0f, (float)tw, (float)th, 0.0f, 1.0f};
     if (apply_aspect && ctx->last_disp.w > 0 && ctx->last_disp.h > 0) {
+        /* In whole pixels. Some graphics cards also draw a pixel that is only partly in the viewport, and it shows what lies
+         * beside the picture in video memory. */
         float target_ar = shown_shape(ctx, &ctx->last_disp, ctx->fills_wide);
         float win_ar = (float)tw / (float)th;
         if (win_ar > target_ar) {
-            float vw = (float)th * target_ar;
-            vp.x = ((float)tw - vw) * 0.5f;
-            vp.w = vw;
+            vp.w = SDL_max(1.0f, SDL_floorf((float)th * target_ar + 0.5f));
+            vp.x = SDL_floorf(((float)tw - vp.w) * 0.5f);
         } else {
-            float vh = (float)tw / target_ar;
-            vp.y = ((float)th - vh) * 0.5f;
-            vp.h = vh;
+            vp.h = SDL_max(1.0f, SDL_floorf((float)tw / target_ar + 0.5f));
+            vp.y = SDL_floorf(((float)th - vp.h) * 0.5f);
         }
     }
     SDL_SetGPUViewport(rp, &vp);

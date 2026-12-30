@@ -323,7 +323,7 @@ int main(void) {
     if (!out || fclose(out)) return 1;
     psx_gpu_hw_set_aspect(ctx, PSX_ASPECT_4_3);
     televised(0);
-    if (window(ctx, "tv.ppm", 640, 480)) return 1;
+    if (window(ctx, "tv.ppm", 640, 480) || window(ctx, "tv-odd.ppm", 639, 480) || window(ctx, "tv-odd-wide.ppm", 1279, 720)) return 1;
     psx_render_overlay = boxes;
     if (window(ctx, "tv-boxes.ppm", 1280, 720) || !asked_for(640, 480.0f / 720.0f) || capture(ctx, "drawn.ppm")) return 1;
     psx_gpu_hw_set_aspect(ctx, PSX_ASPECT_16_9_WIDE);
