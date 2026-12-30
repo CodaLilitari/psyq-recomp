@@ -88,7 +88,7 @@ A port can add to its game from the player's own copies of other games, as [Open
 | `--build-roster`, with the folders as given in `GAME_SOURCES` | Builds and exits. A line that ends with `(3 of 40)...` moves the progress bar, and the last line stays on the page. |
 | `--roster` | Plays with it. Online it is left out. |
 
-The page offers to play with it once `GAME_ADDON_FILE` is there, a file in the folder of the installed game. The choice is a line of `launcher.ini`, `roster=on` or `roster=off`. The other definitions are texts: see [the header](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/launcher/linux/launcher.h).
+The page offers to play with it once `GAME_ADDON_FILE` is there, a file in the folder of the installed game. The choice is a line of `launcher.ini`, `roster=on` or `roster=off`. If `setup_game.py` has `ASKS = (("&Fighters", "Nothing is built yet"),)`, [check_package.py](../tests/check_package.py) presses that button of a Windows launcher made with Windows Forms and waits for the answer. The other definitions are texts: see [the header](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/launcher/linux/launcher.h).
 
 ## The Linux player
 

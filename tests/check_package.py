@@ -193,7 +193,7 @@ class Page:
         return self.ask(25, self.child(number))
 
 
-def check_window(launcher: Path, work: Path):
+def check_window(launcher: Path, work: Path, asks=()):
     """Windows only. The window belongs in the middle of the screen at every display scale, where all of it can be
     reached, and its buttons take a click while another window is on top, as programs that control the screen send it.
     A launcher that draws its buttons itself tells other programs their names, and those can press them."""
@@ -264,6 +264,13 @@ def check_window(launcher: Path, work: Path):
             if process.wait(15):
                 raise SystemExit(f"{launcher.name} ended with {process.returncode}")
             said = f", takes clicks, and tells the names of {len(names)} buttons and fields"
+        for label, answer in asks:
+            button, = (child for child in inside if words(child) == label)
+            for message, held in ((0x201, 1), (0x202, 0)):
+                user.PostMessageW(win.HWND(button), message, held, 10 << 16 | 10)
+            wait(f"{label} does not say {answer!r}",
+                 lambda: any(answer in words(child) for child in search(lambda *call: user.EnumChildWindows(window, *call), words)))
+            print(f"{launcher.name}: {label} says {answer!r}", flush=True)
         if buttons:
             cover = user.CreateWindowExW(0x08000088, "BUTTON", "", 0x90000000, box.left, box.top, box.right - box.left,
                                          box.bottom - box.top, None, None, None, None)
@@ -320,7 +327,7 @@ def main():
         check_launcher(folder / psxhost.program(setup_game.PROJECT), (args.pictures or work / "pictures").resolve(), work,
                        getattr(setup_game, "PAGES", PAGES), getattr(setup_game, "EDITION_PAGES", ()))
         if os.name == "nt":
-            check_window(folder / psxhost.program(setup_game.PROJECT), work)
+            check_window(folder / psxhost.program(setup_game.PROJECT), work, getattr(setup_game, "ASKS", ()))
         check_updater(app)
     print("The package works here.")
 
