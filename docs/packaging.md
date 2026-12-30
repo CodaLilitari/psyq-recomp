@@ -23,6 +23,10 @@ Every download is pinned by its SHA-256. [get_build_tools.py](../tools/get_build
 - **[psxmcp.py](../tools/psxmcp.py)** offers the installed game to a local MCP client ([agent.md](agent.md)), if the port has a `launcher/agent.json`.
 - **Online play.** Both packages of a release translate the game with the same recompiler, so a Windows and a Linux player can meet.
 
+## Python packages for a port's own tools
+
+The Python in both packages has the standard library only. If something a port does on the player's computer needs more, its packagers name it: `wheels=("numpy", "pillow")`. [psxpackage.py](../tools/psxpackage.py) has the list to choose from (`WHEELS`), with the files on PyPI for both systems and their SHA-256, and `get_build_tools.py windows|linux FOLDER numpy pillow` downloads them. Setup installs nothing. The files go where the package's own Python finds them, without tests, type stubs and headers, and the licences go into `app/notices` too. NumPy and Pillow take 45 MB more on Windows and 65 MB on Linux, a third of that in the download. If `setup_game.py` names the modules in `MODULES`, [check_package.py](../tests/check_package.py) imports them.
+
 ## A game that is all C
 
 Once a project has written its whole game in C ([port.md](port.md#all-of-it-in-c)), the program is made with the package, like any other. Both packagers take such games as `ports`, by the name they have in `app/engine`:

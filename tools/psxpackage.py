@@ -11,6 +11,8 @@ A game that is recompiled is compiled on the player's computer, from his own cop
 the engine's object files and a compiler. A game that is all C (docs/port.md, "All of it in C") needs none of that. Those
 in `ports` are in the package as finished programs, app/engine/TARGET(.exe), and all that setup does is to take the
 game's files from the player's disc.
+
+A port whose own tools need more than Python's standard library names what in `wheels`: see WHEELS below.
 """
 from __future__ import annotations
 
@@ -36,6 +38,24 @@ PYTHON = ("python-3.13.15-embed-amd64.zip", "d1f04d990aee1253d8569e8e5104e30fa9f
 SDL = ("SDL3-devel-3.4.2-VC.zip", "fd4c60400634df13a86b69432b22b32f23bccd6a2f4c6a34b42b471c65eb4fd2")
 LLVM = ("llvm-mingw-20261215-ucrt-x86_64.zip", "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797")
 CSC = Path(os.environ.get("SystemRoot", "C:/Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+# Python packages that a port's own tools may ask for by name (`wheels`), for the Python in the package: where PyPI keeps
+# the files under https://files.pythonhosted.org/packages/, and their hashes.
+WHEELS = {
+    "numpy": {
+        "windows": ("f3/ec/100f2b1794ede74a9b3d7ec6b9736927f56713414c1dfe19ab6c383494bf/numpy-2.5.3-cp313-cp313-win_amd64.whl",
+                    "71cad2b2a7451ab79d8f5e71b453485b6775963d5cf794179144a7463fe6e8ec"),
+        "linux": ("3a/1b/3b16a9bc514a440a7a0883684111dcb1ef1aee960af2ca95da8fc775f124/"
+                  "numpy-2.5.3-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+                  "a5fa86b80fd24bcd1aff83ad23be44ea323de3f787be8f8b15d4a65621e25321")},
+    "pillow": {
+        "windows": ("d7/ed/1b16fb66a37e1b9e41370b93b2c614c7da761a5b2a41dc333f7af4639962/pillow-13.0.0-cp313-cp313-win_amd64.whl",
+                    "9dda0788a9932776a75d8bcc020076edc308ce2508b51f6739a45e3158b3fc42"),
+        "linux": ("ef/fe/f5cdaa2d1c4086e757430f368c271a58ee29cfe7378e7ae7b9d964015c25/"
+                  "pillow-13.0.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+                  "5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582")},
+}
+# What only their developers need.
+WHEEL_LEFTOVERS = re.compile(r"(.*/)?(tests|include|f2py|sboms)/.*|.*\.(pyi|pxd|a|lib|h)")
 RECOMP = ("recomp/__init__.py recomp/psxrecomp.py recomp/system12.py recomp/mips/__init__.py recomp/mips/isa.py "
           "recomp/mips/emit.py recomp/mips/analysis.py tools/psxdisc.py tools/psxruns.py tools/psxhost.py").split()
 HEADERS = "psx.h runtime.h runner.h agent.h devices.h net.h cdda.h png_io.h audio_pack.h gpu_hw.h gpu_hw_shaders.h".split()
@@ -94,6 +114,24 @@ def dependencies(app, work, args):
         for name in z.namelist():
             if name.startswith(prefix + "include/SDL3/") and name.endswith(".h"):
                 extract(z, name, work / name[len(prefix):])
+
+
+def add_wheels(names, system, downloads, app, place):
+    """Put the Python packages `names` in `place`, where the package's own Python finds them, and their licences in notices/."""
+    for name in names:
+        source, expected = WHEELS[name][system]
+        wheel = downloads / source.rpartition("/")[2]
+        if digest(wheel) != expected:
+            raise ValueError(f"Expected {wheel.name} with SHA-256 {expected}")
+        with zipfile.ZipFile(wheel) as z:
+            for member in z.namelist():
+                if ".." in Path(member).parts or Path(member).is_absolute():
+                    raise ValueError(f"Invalid path in {wheel.name}")
+                if member.endswith("/") or WHEEL_LEFTOVERS.fullmatch(member):
+                    continue
+                extract(z, member, place / member)
+                if licence := re.fullmatch(r"[^/]+\.dist-info/licenses/(.+)", member):
+                    extract(z, member, app / "notices" / name / licence[1])
 
 
 def engine_units(root, runtime, sources):
@@ -331,9 +369,10 @@ def own_launcher(root):
     return (root / "launcher/launcher.c").is_file()
 
 
-def package(root, title, define, runtime, sources, extras, work, args, helpers=(), programs=(), region="-US", ports=None):
+def package(root, title, define, runtime, sources, extras, work, args, helpers=(), programs=(), region="-US", ports=None, wheels=()):
     launch, app = root / "launcher", work / title / "app"
     dependencies(app, work, args)
+    add_wheels(wheels, "windows", args.python_zip.parent, app, app / "python")     # its python313._pth names this folder
     compiler = windows_compiler(app, work, args)
     folder = prepare_payload(root, title, runtime, sources, extras, work, args, compiler, helpers, programs, region, ports)
     if own_launcher(root):
@@ -370,7 +409,7 @@ def run(parser, build):
         build(args, Path(temp))
 
 
-def main(root, title, define, runtime, sources, extras, *, helpers=(), programs=(), region="-US", ports=None):
+def main(root, title, define, runtime, sources, extras, *, helpers=(), programs=(), region="-US", ports=None, wheels=()):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--downloads", type=Path, help="folder with the three files below, and on Linux what "
                         "psxpackage_linux.py takes (tools/get_build_tools.py)")
@@ -384,5 +423,5 @@ def main(root, title, define, runtime, sources, extras, *, helpers=(), programs=
                 if args.downloads is None:
                     parser.error("Give --downloads, or all of --python-zip, --sdl and --compiler")
                 setattr(args, name, args.downloads / file)
-        package(root.resolve(), title, define, runtime, sources, extras, work, args, helpers, programs, region, ports)
+        package(root.resolve(), title, define, runtime, sources, extras, work, args, helpers, programs, region, ports, wheels)
     run(parser, build)

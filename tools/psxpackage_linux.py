@@ -19,7 +19,7 @@ import tarfile
 import time
 
 import psxhost
-from psxpackage import (KIT, copy, digest, engine_units, helper_sources, launcher_notices, own_launcher, port_units,
+from psxpackage import (KIT, add_wheels, copy, digest, engine_units, helper_sources, launcher_notices, own_launcher, port_units,
                         program_sources, run, seal, shared_payload, write)
 
 LINUX = KIT / "tools/linux"
@@ -229,10 +229,11 @@ def pack(folder: Path, dest: Path, stamp: int):
                 archive.add(path, path.relative_to(folder.parent).as_posix(), recursive=False, filter=clean)
 
 
-def package(root, title, runtime, sources, extras, args, work, helpers=(), programs=(), region="-US", ports=None):
+def package(root, title, runtime, sources, extras, args, work, helpers=(), programs=(), region="-US", ports=None, wheels=()):
     folder = work / title
     app = folder / "app"
     llvm = dependencies(app, work, args)
+    add_wheels(wheels, "linux", args.downloads, app, app / "python/lib/python3.13/site-packages")
     build = Build(llvm, work, args.sdl, {KIT: "psyq-recomp", root: "port", work: "work"})
     shared_payload(root, title, sources, extras, app, region)
     build_engine(root, app, build, runtime, sources)
@@ -266,7 +267,7 @@ def package(root, title, runtime, sources, extras, args, work, helpers=(), progr
     print(line, flush=True)
 
 
-def main(root, title, runtime, sources, extras, *, helpers=(), programs=(), region="-US", ports=None):
+def main(root, title, runtime, sources, extras, *, helpers=(), programs=(), region="-US", ports=None, wheels=()):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--downloads", type=Path, required=True,
                         help=f"folder with {PYTHON[0]} and {LLVM[0]} (tools/get_build_tools.py)")
@@ -274,5 +275,5 @@ def main(root, title, runtime, sources, extras, *, helpers=(), programs=(), regi
 
     def build(args, work):
         args.sdl, args.python, args.compiler = args.sdl.resolve(), args.downloads / PYTHON[0], args.downloads / LLVM[0]
-        package(root.resolve(), title, runtime, sources, extras, args, work, helpers, programs, region, ports)
+        package(root.resolve(), title, runtime, sources, extras, args, work, helpers, programs, region, ports, wheels)
     run(parser, build)

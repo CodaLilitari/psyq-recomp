@@ -279,6 +279,14 @@ def check_window(launcher: Path, work: Path):
     print(f"{launcher.name}: opens in the middle of the screen" + (said or ", takes clicks" * bool(buttons)), flush=True)
 
 
+def check_modules(names, work: Path):
+    """The Python packages that the port's own tools use."""
+    for name in names:
+        run([sys.executable, "-I", "-B", "-X", "utf8", "-c", f"import {name}"], work)
+    if names:
+        print(f"Python has {', '.join(names)}", flush=True)
+
+
 def check_updater(app: Path):
     import psxupdate
     if psxupdate.installed() != (app / "release.txt").read_text(encoding="ascii").strip():
@@ -308,6 +316,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="check ") as temp:
         work = Path(temp).resolve()
         check_players(app, setup_game, psxhost, work, args.gpu)
+        check_modules(getattr(setup_game, "MODULES", ()), work)
         check_launcher(folder / psxhost.program(setup_game.PROJECT), (args.pictures or work / "pictures").resolve(), work,
                        getattr(setup_game, "PAGES", PAGES), getattr(setup_game, "EDITION_PAGES", ()))
         if os.name == "nt":

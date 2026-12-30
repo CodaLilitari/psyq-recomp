@@ -8,6 +8,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 KIT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(KIT / "tools"))
@@ -37,6 +38,35 @@ class Packages(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+
+    def wheel(self, name, *members):
+        path = self.root / name
+        with zipfile.ZipFile(path, "w") as z:
+            for member in members:
+                z.writestr(member, member)
+        return {"windows": ("aa/bb/" + name, windows.digest(path))}
+
+    def test_python_packages_go_where_python_finds_them(self):
+        """Without what only their developers need, and with their licences among the notices."""
+        good = self.wheel("good-1.0-cp313.whl", "good/__init__.py", "good/lib/files.py", "good/lib/help.lib", "good/tests/test_it.py",
+                          "good/core.pyi", "good/include/good.h", "good.libs/one.dll", "good-1.0.dist-info/licenses/LICENSE", "good-1.0.dist-info/METADATA")
+        app = self.root / "app"
+        with patch.object(windows, "WHEELS", {"good": good, "bad": self.wheel("bad.whl", "../outside.py")}):
+            windows.add_wheels(["good"], "windows", self.root, app, app / "python")
+            self.assertEqual({p.relative_to(app).as_posix() for p in app.rglob("*") if p.is_file()}, {
+                "python/good/__init__.py", "python/good/lib/files.py", "python/good.libs/one.dll", "python/good-1.0.dist-info/licenses/LICENSE",
+                "python/good-1.0.dist-info/METADATA", "notices/good/LICENSE"})
+            with self.assertRaisesRegex(ValueError, "Invalid path"):
+                windows.add_wheels(["bad"], "windows", self.root, app, app / "elsewhere")
+            (self.root / "good-1.0-cp313.whl").write_bytes(b"something else")
+            with self.assertRaisesRegex(ValueError, "Expected good-1.0"):
+                windows.add_wheels(["good"], "windows", self.root, app, app / "again")
+
+    def test_the_wheels_are_for_the_python_in_the_packages(self):
+        self.assertTrue(windows.PYTHON[0].startswith("python-3.13.") and linux.PYTHON[0].startswith("cpython-3.13."))
+        for name, files in windows.WHEELS.items():
+            for system, platform in (("windows", "win_amd64"), ("linux", "x86_64")):
+                self.assertRegex(files[system][0], rf"^[0-9a-f/]+/{name}-[\d.]+-cp313-cp313-.*{platform}\.whl$")
 
     def test_the_updater_takes_a_linux_package(self):
         folder = self.root / "ExamplePort"
