@@ -47,6 +47,10 @@ These came out of the check of OpenMKSF's finished game, and every port gets the
 - **Tried** with SDL's made-up gamepads in [the tests](../tests/test_frontends.py), and with scripts. Nobody has held a real one.
 - **What works beside a port's C must not go by the console's registers.** OpenMKSF's mouse did, by the pointer to the game's variables. Only recompiled code sets that, so in the C the mouse did nothing, and no comparison showed it.
 
+### When the C fails
+
+Recompiled code cannot leave the game's memory without a message. C can, and OpenMKSF's finished game would have been gone without a word then. Now [the log says where](port.md#when-the-program-fails): the function, who called it, the frame. A port that is linked with its glue has that without doing anything, on Windows and Linux. The [test](../tests/test_psxport.py) lets a small game divide by 0, read from nowhere on a fiber, and call what is not there. On macOS the lines have no file names, and nobody has tried it.
+
 ### A check for graphics cards
 
 Until now only a person could tell how a build does on a real card: everything the tools drew came from the processor.

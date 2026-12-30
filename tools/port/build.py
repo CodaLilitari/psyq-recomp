@@ -313,7 +313,7 @@ class Watch:
                                    "const unsigned port_entry_count = 0, port_shape_count = 0, port_type_count = 1, port_datum_count = 0;\n")
             jobs, program = [(none, build / "none.o", flags)], build / "distill"
         else:
-            flags = ["-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", runtime, "-I", port, "-I", folder, "-I", HERE]
+            flags = ["-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-DSPY_REPLAY", "-I", runtime, "-I", port, "-I", folder, "-I", HERE]
             jobs = [(s, folder / "obj" / f"{s.stem}.o", flags)
                     for s in (*sorted(port.glob("*.c")), folder / "port_glue.c", folder / "port_shapes.c")]
             program = folder / "check"

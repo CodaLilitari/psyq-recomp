@@ -150,16 +150,15 @@ const char *psx_stop_name(psx_stop_kind kind) {
 }
 
 /* The recompiled functions on the host stack, innermost first: f_XXXXXXXX names, where the
- * C library can name frames (glibc; the program linked with -rdynamic). */
+ * C library can name frames (glibc; the program linked with -rdynamic). Else what psx_name_callers finds. */
 static void call_chain(char *out, size_t size) {
     out[0] = 0;
 #if defined(__GLIBC__)
     void *frames[64];
     int n = backtrace(frames, 64);
     char **names = backtrace_symbols(frames, n);
-    if (!names) return;
     size_t used = 0;
-    for (int i = 0; i < n && used + 40 < size; i++) {
+    for (int i = 0; names && i < n && used + 40 < size; i++) {
         const char *f = strstr(names[i], "(f_");
         if (!f) continue;
         f += 3;                                   /* an overlay's functions are f_<overlay>_XXXXXXXX */
@@ -171,9 +170,8 @@ static void call_chain(char *out, size_t size) {
             used += (size_t)snprintf(out + used, size - used, "%s%.8s", used ? " < " : "", f);
     }
     free(names);
-#else
-    (void)size;
 #endif
+    if (!out[0]) psx_name_callers(out, size);
 }
 
 void psx_stop(psx_stop_kind kind, uint32_t pc, const char *fmt, ...) {
@@ -309,6 +307,28 @@ uint32_t psx_function_owner(uint32_t address) {
 /* ---- overlays ------------------------------------------------------------------------------- */
 static const psx_overlay *const *overlay_list;
 static unsigned overlay_list_count;
+
+static const psx_code *known_code;
+static unsigned known_code_count;
+void psx_code_known(const psx_code *known, unsigned count) { known_code = known; known_code_count = count; }
+
+static void nearer(psx_code *found, const void *place, psx_code code) {
+    if (code.start && (uintptr_t)code.start <= (uintptr_t)place && (uintptr_t)code.start > (uintptr_t)found->start) *found = code;
+}
+
+psx_code psx_code_at(const void *place) {
+    psx_code found = {0};
+    for (unsigned i = 0; i < known_code_count; i++) nearer(&found, place, known_code[i]);
+    for (uint32_t i = 0; slots && i <= slot_mask; i++)
+        nearer(&found, place, (psx_code){(const void *)(uintptr_t)slots[i].func, slots[i].address, NULL});
+    for (unsigned i = 0; i < overlay_list_count; i++)
+        for (unsigned k = 0; k < overlay_list[i]->function_count; k++) {
+            const psx_overlay_function *f = &overlay_list[i]->functions[k];
+            nearer(&found, place, (psx_code){(const void *)(uintptr_t)f->func, f->address, NULL});
+        }
+    return found;
+}
+
 static const psx_overlay *overlay_in_use[16];    /* the last one seen in each region, for the trace */
 static uint32_t overlay_region[16];
 static unsigned overlay_regions;

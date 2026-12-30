@@ -407,6 +407,7 @@ static int run(int argc, char **argv, int agent) {
 }
 
 int main(int argc, char **argv) {
+    psx_watch_failures();
     agent_cpu = &headless_cpu;
     int agent = 0;
     for (int i = 1; i < argc; i++) agent |= !strcmp(argv[i], "--agent-stdio");

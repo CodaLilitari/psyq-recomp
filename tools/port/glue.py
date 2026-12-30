@@ -513,7 +513,7 @@ def glue(symbols: Symbols, symbol: Callable[[int], str | None], stub: Callable[[
             out += [f'_Static_assert(offsetof(struct {name}, {field}) == {offset:#x}, "{name}.{field}");\n'
                     for offset, (_, field, _) in sorted(fields.items())]
             out.append(f'_Static_assert(sizeof(struct {name}) == {symbols.sizes[name]}, "the size of struct {name}");\n')
-    rows = []
+    rows, places = [], []
     for key, f in sorted(symbols.functions.items()):
         if key in without:
             continue
@@ -525,12 +525,17 @@ def glue(symbols: Symbols, symbol: Callable[[int], str | None], stub: Callable[[
         if key in symbols.ported:
             out.append(entry(f))
             rows.append(f'    {{0x{key & MASK:08X}u, {key >> 32}u, "{f.name}", port_{f.name}}},\n')
+            places.append(f'    {{(const void *){f.name}, 0x{key & MASK:08X}u, "{f.name}"}},\n')
         else:
             out.append(bridge(f, name, stub(key)))
         if key in symbols.called_as:
             out.append(bridge(f, None))
     out.append("const port_entry port_entries[] = {\n" + "".join(rows) + "    {0, 0, 0, 0}\n};\n"
                f"const unsigned port_entry_count = {len(rows)};\n")
+    if places:                                                      # their names, if the program itself fails (failure.h)
+        out.append("#ifndef SPY_REPLAY\n#include \"runtime.h\"\nstatic const psx_code port_code[] = {\n" + "".join(places) + "};\n"
+                   f"__attribute__((constructor)) static void port_code_is_known(void) {{ psx_code_known(port_code, {len(places)}); }}\n"
+                   "#endif\n")
     return "".join(out)
 
 

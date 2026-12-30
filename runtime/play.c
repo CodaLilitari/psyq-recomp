@@ -400,6 +400,7 @@ static int run_guest(void) {
 
 static int SDLCALL guest_thread(void *unused) {
     (void)unused;
+    psx_watch_failures();                                   /* this thread has a stack of its own */
     int result = run_guest();
     if (net_log_file && finish_output(net_log_file, arg_net_log)) result = PSX_RUN_ERROR;
     SDL_SetAtomicInt(&guest_done, 1);
@@ -680,6 +681,7 @@ static int comfortable_scale(int unit_w) {
 }
 
 int main(int argc, char **argv) {
+    psx_watch_failures();
     psx_quiet_allowed = 1;           /* a still picture is not a fault here: whoever plays decides */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--agent")) return run_agent(argc, argv, 0);
@@ -1076,17 +1078,18 @@ int main(int argc, char **argv) {
         if (SDL_GetAtomicInt(&guest_done)) {
             if (gpu_hw) while (psx_gpu_hw_step(gpu_hw, 0)) {}
             /* A failed launch has no final frame to hold on screen. */
-            if (guest_stop == PSX_STOP_NONE || psx_frame_budget || psx_loop_budget || guest_stop == PSX_STOP_EXEC)
-                break;
+            if (guest_stop == PSX_STOP_NONE || guest_stop == PSX_STOP_BUDGET || guest_stop == PSX_STOP_EXEC) break;
             if (!announced) {
                 announced = 1;
                 char title[640];
                 snprintf(title, sizeof title, "%s — stopped: %s at %08x: %s", arg_title,
                          psx_stop_name(guest_stop), psx_last_run.stop_pc, psx_last_run.message);
                 SDL_SetWindowTitle(window, title);
+                if (psx_last_run.chain[0]) fprintf(stderr, "called from: %s\n", psx_last_run.chain);
                 fprintf(stderr, "stop: %s at %08x: %s\n", psx_stop_name(guest_stop),
                         psx_last_run.stop_pc, psx_last_run.message);
             }
+            if (psx_frame_budget || psx_loop_budget) break;
         }
         if (!active) SDL_Delay(gpu_hw ? 1 : 2);
     }

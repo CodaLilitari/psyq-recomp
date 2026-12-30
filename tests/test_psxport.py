@@ -20,6 +20,7 @@ HEADER = '''#include "port.h"
 #include "port_names.h"
 
 /* 80010000 */ void program_start(void);
+/* 80010800 */ void divides(const int32_t *what, int32_t by);
 /* 80020000 A0:2F */ int32_t bios_rand(void);
 /* 80020010 */ void show(const char *what, int32_t number);
 /* 80020020 */ int32_t nobody_asks(int32_t for_this);
@@ -33,6 +34,9 @@ SOURCE = '''#include "program.h"
 void program_start(void) {
     port_cpu->r[29] = 0x801FFF00;
     show("in the file", g_number);
+    if (g_number == 43) divides(&g_number, 0);
+    if (g_number == 44) show("on a stack of its own", 0);
+    if (g_number == 45) divides(&g_number, one_last(2));
     port_overlay_loaded("one.ovr");
     show("one", CALL(0x80100000, 5));
     port_overlay_loaded("TWO.OVR");
@@ -45,6 +49,10 @@ void program_start(void) {
     show("fresh", block[0] | block[1]);
     show("the end", 0);
 }
+__attribute__((noinline)) void divides(const int32_t *what, int32_t by) {
+    if (by > 1) show("nobody is there", CALL(0x80040000, by));
+    show("the answer", *(const volatile int32_t *)what / by);
+}
 int32_t one_first(int32_t x) { return 10 + x; }
 int32_t one_last(int32_t x) { return 20 + x; }
 int32_t two_first(int32_t x) { return 30 + x; }
@@ -53,11 +61,14 @@ NATIVE = '''#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "devices.h"
-#include "port.h"
+#include "program.h"
+#include "runtime.h"
 void psx_game_init(psx_cpu *c) { port_cpu = c; }
+static void on_a_fiber(void *nothing) { divides(nothing, 1); }
 void game_show(psx_cpu *c);
 void game_show(psx_cpu *c) {
     printf("%s: %d\\n", AT(const char, c->r[4]), (int)c->r[5]);
+    if (!strcmp(AT(const char, c->r[4]), "on a stack of its own")) psx_fiber_switch(psx_fiber_create(on_a_fiber, NULL));
     if (!strcmp(AT(const char, c->r[4]), "the end")) exit(0);
 }
 '''
@@ -102,9 +113,25 @@ class PsxPort(unittest.TestCase):
                                 "-I", self.out, "-I", self.port, *sources, "-o", binary, *(["-lws2_32"] if WINDOWS else ["-lm"])],
                                capture_output=True, text=True)
         self.assertEqual(built.returncode, 0, built.stderr)
-        said = subprocess.run([binary, self.root / "main.exe", "--stack", "0x801fff00", "--frames", "3"], capture_output=True, text=True)
+        command = [binary, self.root / "main.exe", "--stack", "0x801fff00", "--frames", "3"]
+        said = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(said.stdout.splitlines()[:7], ["in the file: 42", "one: 15", "two: 35", "behind two: 25", "a random number: 1",
                                                         "fresh: 0", "the end: 0"], said.stderr)
+        # If the C itself fails, or the library stops it, the log says where.
+        for number, what, caller in ((43, "a division by 0", "program_start"), (44, "no memory is at 0", ""), (45, None, "")):
+            with self.subTest(what):
+                program = Asm(0x80010000)
+                program.label("start")
+                program.data(0, 0, 0, 0, number)
+                (self.root / "main.exe").write_bytes(program.exe("start"))
+                said = subprocess.run(command, capture_output=True, text=True)
+                if what:
+                    self.assertNotIn(said.returncode, range(256), said.stderr)
+                    self.assertRegex(said.stderr, r"(?m)^  in divides\+0x[0-9a-f]+ \(\S+\+0x[0-9a-f]+\)\n  from " + caller)
+                    self.assertEqual(said.stderr.splitlines()[-1],
+                                     f"The game failed in divides, in frame 0: {what}. Please report it with this log.")
+                else:
+                    self.assertIn("  called from: divides < program_start\n", said.stdout, said.stderr)
 
     def test_what_is_missing_is_named(self):
         self.write(HEADER, SOURCE.replace('show("the end", 0);', 'show("the end", nobody_asks(1));'))
