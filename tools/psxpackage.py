@@ -234,15 +234,16 @@ def program_sources(root, programs):
         yield name, paths, "-D" + define
 
 
-def build_programs(root, app, work, archive, programs, compiler):
-    if not programs:
-        return
-    # dependencies() verified the complete archive. Keep the extra development
-    # headers out of the smaller compiler shipped for one-time setup.
+def development_headers(work, archive):
+    """What a port's sources and programs may include besides the headers of the smaller compiler that a package has for
+    setup. dependencies() has verified the archive."""
     if os.name == "nt":
         with zipfile.ZipFile(archive) as z:
             for header in ("errno.h", "fcntl.h", "math.h"):
                 extract(z, LLVM[0][:-4] + "/include/" + header, work / "include" / header)
+
+
+def build_programs(root, app, work, programs, compiler):
     for name, paths, define in program_sources(root, programs):
         target = app / "engine" / (name + ".exe")
         if target.exists():
@@ -256,13 +257,14 @@ def build_programs(root, app, work, archive, programs, compiler):
 def prepare_payload(root, title, runtime, sources, extras, work, args, compiler, helpers=(), programs=(), region="-US"):
     folder = work / title
     app = folder / "app"
+    development_headers(work, args.compiler)
     build_engine(root, app, work, runtime, sources, compiler)
     shared_payload(root, title, sources, extras, app, region)
     for name, path, define in helper_sources(root, helpers):
         subprocess.run([*compiler, "-std=c11", "-O2", "-fwrapv", "-s", define,
                         "-ffile-prefix-map=" + str(root) + "=port", path, "-o", app / "engine" / (name + ".exe")],
                        cwd=work, timeout=120, check=True)
-    build_programs(root, app, work, args.compiler, programs, compiler)
+    build_programs(root, app, work, programs, compiler)
     if own_launcher(root):
         launcher_notices(folder)
     seal(app)
