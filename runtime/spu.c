@@ -522,6 +522,9 @@ typedef struct own_sound {
 } own_sound;
 static own_sound own_sounds[OWN_SOUNDS];
 static uint32_t own_count;
+static int own_only;
+
+void psx_sound_solo(int enabled) { own_only = enabled != 0; }
 
 static int32_t own_volume(int v) { return (v < 0 ? 0 : v > 0x3FFF ? 0x3FFF : v) * 2; }
 
@@ -621,16 +624,23 @@ static void mix_block(int16_t *out) {
         main_vol_r = volume_tick(reg_at(0x1F801D82u), main_vol_r, &main_sweep_wait_r);
         regs[0xDC] = (uint16_t)main_vol_l;
         regs[0xDD] = (uint16_t)main_vol_r;
+        /* Monitor only the native additions on request. Keep advancing
+         * every source, including reverb and CD audio, in either mode. */
+        if (own_only) sum_l = sum_r = 0;
         own_tick(&sum_l, &sum_r);
         if (!(cnt & 0x4000)) { sum_l = 0; sum_r = 0; }                /* muted: voices only */
-        int32_t l = sum_l * main_vol_l >> 15;
-        int32_t r = sum_r * main_vol_r >> 15;
-        if (cnt & 1) {                                                /* CD audio enabled */
+        /* Even three full-level PCM sounds can overflow a signed
+         * 32-bit product. Retain headroom through the master gain. */
+        int32_t l = (int32_t)((int64_t)sum_l * main_vol_l >> 15);
+        int32_t r = (int32_t)((int64_t)sum_r * main_vol_r >> 15);
+        if (!own_only && (cnt & 1)) {                                                /* CD audio enabled */
             l += cd_in[0] * (int16_t)reg_at(0x1F801DB0u) >> 15;
             r += cd_in[1] * (int16_t)reg_at(0x1F801DB2u) >> 15;
         }
-        l += rev_fir_run(rev_hist_out[0], 14) * rvol(0x1F801D84u) >> 15;   /* reverb out, EVOL */
-        r += rev_fir_run(rev_hist_out[1], 14) * rvol(0x1F801D86u) >> 15;
+        if (!own_only) {
+            l += rev_fir_run(rev_hist_out[0], 14) * rvol(0x1F801D84u) >> 15;   /* reverb out, EVOL */
+            r += rev_fir_run(rev_hist_out[1], 14) * rvol(0x1F801D86u) >> 15;
+        }
         out[2 * s] = (int16_t)sat16(l);
         out[2 * s + 1] = (int16_t)sat16(r);
         stat_samples++;
@@ -786,6 +796,7 @@ void psx_spu_reset(void) {
     psx_audio_pack_spu_reset();
     psx_sound_silence();
     own_count = 0;
+    own_only = 0;
     memset(regs, 0, sizeof regs);
     memset(sound_ram, 0, sizeof sound_ram);
     memset(voices, 0, sizeof voices);

@@ -126,6 +126,9 @@ void psx_sound_volume(int sound, int left, int right);
 void psx_sound_stop(int sound);
 int psx_sound_playing(int sound);
 void psx_sound_silence(void);
+/* Monitor just the sounds started by psx_sound_play, with master volume
+ * and mute intact. Other sources keep running. Reset restores the mix. */
+void psx_sound_solo(int enabled);
 
 /* Settings of the game's own, given to a front end as --option NAME=VALUE. psx_game_init asks for the ones it
  * knows by name and gets NULL for those not given; a front end then refuses any that nobody asked for, or
