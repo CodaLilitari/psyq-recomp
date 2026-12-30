@@ -14,6 +14,12 @@ static void check(bool ok) {
     }
 }
 
+static bool SDLCALL motors(void *unused, Uint16 low, Uint16 high) {
+    (void)unused;
+    if (getenv("TEST_MOTORS")) printf("motors %04x %04x\n", low, high);
+    return true;
+}
+
 static SDL_Joystick *attach(void) {
     SDL_VirtualJoystickDesc d;
     SDL_INIT_INTERFACE(&d);
@@ -22,6 +28,7 @@ static SDL_Joystick *attach(void) {
     d.product_id = 0x1111;
     d.naxes = SDL_GAMEPAD_AXIS_COUNT;
     d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    d.Rumble = motors;
     SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
     check(id && SDL_IsJoystickVirtual(id) && SDL_IsGamepad(id));
     SDL_Joystick *j = SDL_OpenJoystick(id);
@@ -46,6 +53,21 @@ static void print_packet(uint32_t address) {
     if (p[0] == 0xff) { printf(" disconnected"); return; }
     printf(" %02x:%04x", p[1], 0xffff ^ (p[2] | (p[3] << 8)));
     if (p[1] == 0x73) printf(":%02x%02x%02x%02x", p[4], p[5], p[6], p[7]);
+}
+
+/* The game writes how its motors turn: the small one on, the large one halfway, and both off again. */
+static void turn(psx_cpu *c, uint64_t frame) {
+    static const uint8_t align[6] = {1, 0, 255, 255, 255, 255}, on[2] = {0x80, 1}, off[2] = {0, 0};
+    enum { ALIGN = 0x110080, BYTES = 0x110090 };
+    if (frame == 2) {
+        psx_guest_write(ALIGN, align, sizeof align);
+        c->r[4] = 0; c->r[5] = BYTES; c->r[6] = 2;
+        psx_libpad_set_act(c, 0);
+        c->r[4] = 0; c->r[5] = ALIGN;
+        psx_libpad_set_act_align(c, 0);
+    }
+    if (frame == 6) psx_guest_write(BYTES, on, sizeof on);
+    if (frame == 24) psx_guest_write(BYTES, off, sizeof off);
 }
 
 static void sample(psx_cpu *c, uint64_t frame) {
@@ -78,6 +100,9 @@ static void sample(psx_cpu *c, uint64_t frame) {
         /* Physical directions override the opposite stick direction on each axis. */
         check(SDL_SetJoystickVirtualAxis(first, SDL_GAMEPAD_AXIS_LEFTX, -32768));
         check(SDL_SetJoystickVirtualAxis(first, SDL_GAMEPAD_AXIS_LEFTY, 32767));
+        /* Far enough from the middle, though neither axis is by itself. */
+        check(SDL_SetJoystickVirtualAxis(first, SDL_GAMEPAD_AXIS_RIGHTX, 6000));
+        check(SDL_SetJoystickVirtualAxis(first, SDL_GAMEPAD_AXIS_RIGHTY, -6000));
         break;
     case 24:
         detach(first);
@@ -90,7 +115,7 @@ void gamepad_probe(psx_cpu *c) {
     c->r[4] = BUF1; c->r[5] = BUF2;
     psx_libpad_init_direct(c, 0);
     psx_libpad_start_com(c, 0);
-    psx_game_frame_hook = sample;
+    psx_game_frame_hook = getenv("TEST_MOTORS") ? turn : sample;
     first = attach();
     check(SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_SOUTH, true));
     check(SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_LEFT_STICK, true));

@@ -426,7 +426,7 @@ static void agent_frame(uint64_t frame) {
             if (agent_json) {
                 held *last = agent_history.hold_count ? &agent_history.holds[agent_history.hold_count - 1] : NULL;
                 if (last && last->buttons == p1 && last->first + last->frames == frame) last->frames += count;
-                else if (!add_hold(&agent_history, frame, count, buttons[0])) agent_stop(PSX_RUN_ERROR);
+                else if (!add_hold(&agent_history, &(held){.first = frame, .frames = count, .buttons = buttons[0]})) agent_stop(PSX_RUN_ERROR);
             }
         }
     }

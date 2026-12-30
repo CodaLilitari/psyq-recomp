@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "devices.h"
+#include "net.h"
 
 /* Keep setup and output errors distinct from all guest stop codes in runtime.h. */
 enum { PSX_RUN_USAGE = 64, PSX_RUN_ERROR = 70 };
@@ -111,17 +112,23 @@ static int unknown_game_option(void) {
  *
  * One entry per line; '#' starts a comment.
  *
- *     FRAME BUTTON[+BUTTON...] [FRAMES]    the buttons are held from that vblank for FRAMES frames (6 if not given)
+ *     FRAME PART[+PART...] [FRAMES]        held from that vblank for FRAMES frames (6 if not given)
  *     FRAME poke ADDRESS=VALUE             one word of main RAM is written at that vblank
  *
- * Buttons: select l3 r3 start up right down left l2 r2 l1 r1 triangle circle cross square. A poke starts a
- * run from somewhere the buttons alone would take hours to reach, such as a level of the game's own list. */
-typedef struct held { uint64_t first, frames; uint16_t buttons; } held;
+ * A part is a button: select l3 r3 start up right down left l2 r2 l1 r1 triangle circle cross square. Or it is a
+ * stick that is pushed, left-stick=X,Y or right-stick=X,Y, from -128 to 127 each, right and down above 0. Or
+ * unplugged: then no controller is there. A poke starts a run from somewhere the buttons alone would take hours
+ * to reach, such as a level of the game's own list. */
+typedef struct held {
+    uint64_t first, frames;
+    uint16_t buttons;
+    uint8_t unplugged, pushed[2], sticks[4];                /* pushed: the right stick, the left one */
+} held;
 typedef struct poked { uint64_t frame; uint32_t address, value; } poked;
 typedef struct input_script {
     held *holds;
     poked *pokes;
-    unsigned hold_count, poke_count;
+    unsigned hold_count, poke_count, unplugs;
 } input_script;
 
 /* In PSX_PAD_* bit order (devices.h). */
@@ -139,6 +146,34 @@ static int pad_bit(const char *word, size_t length) {
     return -1;
 }
 
+/* "right-stick=X,Y" or "left-stick=X,Y" */
+static int parse_stick(held *h, const char *text, size_t length) {
+    static const char *const names[2] = {"right-stick=", "left-stick="};
+    char copy[32];
+    if (length >= sizeof copy) return 0;
+    memcpy(copy, text, length);
+    copy[length] = 0;
+    for (int stick = 0; stick < 2; stick++) {
+        size_t name = strlen(names[stick]);
+        int x, y, end = 0;
+        if (strncmp(copy, names[stick], name)) continue;
+        if (sscanf(copy + name, "%d,%d%n", &x, &y, &end) != 2 || copy[name + (size_t)end]) return 0;
+        if (x < -128 || x > 127 || y < -128 || y > 127) return 0;
+        h->pushed[stick] = 1;
+        h->sticks[2 * stick] = (uint8_t)(x + 128);
+        h->sticks[2 * stick + 1] = (uint8_t)(y + 128);
+        return 1;
+    }
+    return 0;
+}
+
+static int parse_part(held *h, const char *text, size_t length) {
+    int bit = pad_bit(text, length);
+    if (bit >= 0) { h->buttons |= (uint16_t)bit; return 1; }
+    if (length == 9 && !strncmp(text, "unplugged", length)) { h->unplugged = 1; return 1; }
+    return parse_stick(h, text, length);
+}
+
 /* Room for one more entry in a list that grows by doubling. */
 static int grow(void **list, unsigned count, size_t entry) {
     if (count & (count - 1)) return 1;                      /* not a power of two: there is room */
@@ -147,12 +182,10 @@ static int grow(void **list, unsigned count, size_t entry) {
     return more != NULL;
 }
 
-static int add_hold(input_script *script, uint64_t first, uint64_t frames, uint16_t buttons) {
+static int add_hold(input_script *script, const held *h) {
     if (!grow((void **)&script->holds, script->hold_count, sizeof *script->holds)) return 0;
-    held *h = &script->holds[script->hold_count++];
-    h->first = first;
-    h->frames = frames;
-    h->buttons = buttons;
+    script->holds[script->hold_count++] = *h;
+    script->unplugs += h->unplugged;
     return 1;
 }
 
@@ -216,19 +249,17 @@ static int load_input(const char *path, input_script *script) {
             fclose(f);
             return PSX_RUN_ERROR;
         }
-        uint16_t buttons = 0;
+        held h = {.first = frame, .frames = got >= 3 ? strtoull(rest, NULL, 0) : 6};
         for (const char *p = got < 2 ? "" : what; *p;) {
             size_t length = strcspn(p, "+");
-            int bit = pad_bit(p, length);
-            if (bit < 0) {
+            if (!parse_part(&h, p, length)) {
                 fprintf(stderr, "%s:%u: unknown button '%.*s'\n", path, number_of_line, (int)length, p);
                 fclose(f);
                 return PSX_RUN_ERROR;
             }
-            buttons |= (uint16_t)bit;
             p += length + (p[length] == '+');
         }
-        if (got < 2 || !add_hold(script, frame, got >= 3 ? strtoull(rest, NULL, 0) : 6, buttons)) {
+        if (got < 2 || !add_hold(script, &h)) {
             fprintf(stderr, "%s:%u: expected FRAME BUTTON[+BUTTON...] [FRAMES]\n", path, number_of_line);
             fclose(f);
             return PSX_RUN_ERROR;
@@ -238,13 +269,30 @@ static int load_input(const char *path, input_script *script) {
     return 0;
 }
 
-static uint16_t script_buttons(const input_script *script, uint64_t frame) {
-    uint16_t buttons = 0;
+/* The controller at that frame. A stick that several lines push goes where the last of them says. */
+static psx_net_pad script_pad(const input_script *script, uint64_t frame, int *unplugged) {
+    psx_net_pad pad = {0, {0x80, 0x80, 0x80, 0x80}};
+    if (unplugged) *unplugged = 0;
     for (unsigned i = 0; i < script->hold_count; i++) {
         const held *h = &script->holds[i];
-        if (frame >= h->first && frame - h->first < h->frames) buttons |= h->buttons;
+        if (frame < h->first || frame - h->first >= h->frames) continue;
+        pad.buttons |= h->buttons;
+        for (int stick = 0; stick < 2; stick++)
+            if (h->pushed[stick]) memcpy(pad.sticks + 2 * stick, h->sticks + 2 * stick, 2);
+        if (unplugged && h->unplugged) *unplugged = 1;
     }
-    return buttons;
+    return pad;
+}
+
+/* A port as its script has it at that frame. */
+static void script_port(const input_script *script, uint64_t frame, int port) {
+    int unplugged;
+    psx_net_pad pad = script_pad(script, frame, &unplugged);
+    if (pad.buttons != psx_pad_buttons[port])
+        psx_trace_event(0, "%s: buttons %04x from frame %llu", port ? "pad2" : "pad", pad.buttons, (unsigned long long)frame);
+    psx_pad_buttons[port] = pad.buttons;
+    memcpy(port ? psx_pad_sticks_p2 : psx_pad_sticks, pad.sticks, sizeof pad.sticks);
+    if (script->unplugs) psx_pad_connected[port] = !unplugged;
 }
 
 static void write_ram_word(uint32_t address, uint32_t value) {

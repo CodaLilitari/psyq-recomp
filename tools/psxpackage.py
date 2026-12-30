@@ -6,11 +6,17 @@ psxpackage_linux.py makes the Linux package and shares the parts that are the sa
 
 A port whose launcher is launcher/launcher.c, one program for both systems written with linux/ui.h, can have this
 package built on Linux too. One with a launcher/Launcher.cs needs Windows for its C# compiler.
+
+A game that is recompiled is compiled on the player's computer, from his own copy: for those in `sources` the package has
+the engine's object files and a compiler. A game that is all C (docs/port.md, "All of it in C") needs none of that. Those
+in `ports` are in the package as finished programs, app/engine/TARGET(.exe), and all that setup does is to take the
+game's files from the player's disc.
 """
 from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import dataclasses
 import hashlib
 import json
 import os
@@ -18,10 +24,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 
 KIT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(KIT))
+from recomp import psxport  # noqa: E402
 WINDOWS = KIT / "tools/windows"
 PYTHON = ("python-3.13.15-embed-amd64.zip", "d1f04d990aee1253d8569e8e5104e30fa9f5fa830899f14843448872d936a2cf")
 SDL = ("SDL3-devel-3.4.2-VC.zip", "fd4c60400634df13a86b69432b22b32f23bccd6a2f4c6a34b42b471c65eb4fd2")
@@ -30,6 +39,15 @@ CSC = Path(os.environ.get("SystemRoot", "C:/Windows")) / "Microsoft.NET/Framewor
 RECOMP = ("recomp/__init__.py recomp/psxrecomp.py recomp/system12.py recomp/mips/__init__.py recomp/mips/isa.py "
           "recomp/mips/emit.py recomp/mips/analysis.py tools/psxdisc.py tools/psxruns.py tools/psxhost.py").split()
 HEADERS = "psx.h runtime.h runner.h agent.h devices.h net.h cdda.h png_io.h audio_pack.h gpu_hw.h gpu_hw_shaders.h".split()
+
+
+@dataclasses.dataclass(frozen=True)
+class Port:
+    """A game that is all C. Paths are relative to the project."""
+    config: str                                             # the native functions: config/GAME.json
+    sources: tuple[str, ...]                                # of src/, such as "added/remains.c"
+    overlays: tuple[tuple[str, int, int], ...] = ()         # name, bytes and load address of each
+    folder: str = "port"                                    # its own C and its headers
 
 
 def digest(path):
@@ -98,6 +116,26 @@ def engine_units(root, runtime, sources):
     return units, targets
 
 
+def port_units(root, runtime, port, generated):
+    """What a game that is all C is compiled from, {object: (source, folders with headers)}. What lies between its C and the
+    runtime is written to `generated`."""
+    config = json.loads((root / port.config).read_text(encoding="utf-8"))
+    places = [psxport.glue.Place(name, base, size) for name, size, base in port.overlays]
+    folder = root / port.folder
+    psxport.write_files(generated, psxport.files(folder, config, places)[1])
+    units, _ = engine_units(root, runtime, {"": [name for name in port.sources if "/" not in name]})
+    units = {name: (source, []) for name, source in units.items()}
+    here = [generated, folder]
+    for name in port.sources:
+        if "/" in name:
+            units[f"src_{name.removesuffix('.c').replace('/', '_')}.o"] = root / "src" / name, here
+    units |= {f"game_{path.stem}.o": (path, here) for path in (*sorted(folder.glob("*.c")), *sorted(generated.glob("*.c")))}
+    for name, (source, _) in units.items():
+        if source.suffix != ".c" or not source.is_file():
+            raise ValueError(f"Expected a source file for {name}")
+    return units
+
+
 def windows_compiler(app, work, args):
     """The command of the clang that builds for Windows: the one in the package, or on Linux the same release there."""
     if os.name == "nt":
@@ -112,20 +150,37 @@ def windows_compiler(app, work, args):
     return [folder / "bin/clang", "--target=x86_64-w64-mingw32"]
 
 
+def compile_units(root, work, compiler, units):
+    """Compiles {object file: (source, folders with headers)}."""
+    def compile_one(item):
+        output, (source, folders) = item
+        command = [*compiler, "-std=c11", "-O2", "-fwrapv", "-fno-strict-aliasing",
+                   "-D_CRT_SECURE_NO_WARNINGS", *[part for path in (KIT / "runtime", work / "include", *folders) for part in ("-I", path)],
+                   "-ffile-prefix-map=" + str(KIT) + "=psyq-recomp", "-ffile-prefix-map=" + str(root) + "=port",
+                   "-ffile-prefix-map=" + str(work) + "=work", "-c", source, "-o", output]
+        subprocess.run(command, cwd=work, timeout=180, check=True)
+    with ThreadPoolExecutor(max_workers=max(3, os.cpu_count() or 1)) as pool:
+        list(pool.map(compile_one, units.items()))
+
+
 def build_engine(root, app, work, runtime, sources, compiler):
     units, targets = engine_units(root, runtime, sources)
-
-    def compile_one(item):
-        name, source = item
-        command = [*compiler, "-std=c11", "-O2", "-fwrapv", "-fno-strict-aliasing",
-                   "-D_CRT_SECURE_NO_WARNINGS", "-I", KIT / "runtime", "-I", work / "include",
-                   "-ffile-prefix-map=" + str(KIT) + "=psyq-recomp", "-ffile-prefix-map=" + str(root) + "=port",
-                   "-c", source, "-o", app / "engine" / name]
-        subprocess.run(command, cwd=work, timeout=180, check=True)
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        list(pool.map(compile_one, units.items()))
+    compile_units(root, work, compiler, {app / "engine" / name: (source, []) for name, source in units.items()})
     write(app / "engine/objects.json", json.dumps(targets, indent=2))
     print(f"Compiled {len(units)} native objects for {len(targets)} targets.", flush=True)
+
+
+def build_ports(root, app, work, runtime, ports, compiler):
+    """The finished programs of games that are all C"""
+    for target, port in ports.items():
+        folder = work / f"port-{target}"
+        units = {folder / name: unit for name, unit in port_units(root, runtime, port, folder / "generated").items()}
+        compile_units(root, work, compiler, units)
+        names = folder / "objects.txt"                      # there are more of them than Windows takes in a command
+        write(names, "\n".join(f'"{path.as_posix()}"' for path in units))
+        subprocess.run([*compiler, "-s", "-o", app / "engine" / (target + ".exe"), f"@{names}", app / "engine/SDL3.lib", "-lws2_32"],
+                       cwd=work, timeout=180, check=True)
+        print(f"Built {target}, all of it from {len(units)} sources.", flush=True)
 
 
 def build_gui(launcher, folder, work, title, define):
@@ -254,11 +309,12 @@ def build_programs(root, app, work, programs, compiler):
                        cwd=work, timeout=180, check=True)
 
 
-def prepare_payload(root, title, runtime, sources, extras, work, args, compiler, helpers=(), programs=(), region="-US"):
+def prepare_payload(root, title, runtime, sources, extras, work, args, compiler, helpers=(), programs=(), region="-US", ports=None):
     folder = work / title
     app = folder / "app"
     development_headers(work, args.compiler)
     build_engine(root, app, work, runtime, sources, compiler)
+    build_ports(root, app, work, runtime, ports or {}, compiler)
     shared_payload(root, title, sources, extras, app, region)
     for name, path, define in helper_sources(root, helpers):
         subprocess.run([*compiler, "-std=c11", "-O2", "-fwrapv", "-s", define,
@@ -275,11 +331,11 @@ def own_launcher(root):
     return (root / "launcher/launcher.c").is_file()
 
 
-def package(root, title, define, runtime, sources, extras, work, args, helpers=(), programs=(), region="-US"):
+def package(root, title, define, runtime, sources, extras, work, args, helpers=(), programs=(), region="-US", ports=None):
     launch, app = root / "launcher", work / title / "app"
     dependencies(app, work, args)
     compiler = windows_compiler(app, work, args)
-    folder = prepare_payload(root, title, runtime, sources, extras, work, args, compiler, helpers, programs, region)
+    folder = prepare_payload(root, title, runtime, sources, extras, work, args, compiler, helpers, programs, region, ports)
     if own_launcher(root):
         build_launcher(root, folder, title, work, compiler)
     else:
@@ -314,7 +370,7 @@ def run(parser, build):
         build(args, Path(temp))
 
 
-def main(root, title, define, runtime, sources, extras, *, helpers=(), programs=(), region="-US"):
+def main(root, title, define, runtime, sources, extras, *, helpers=(), programs=(), region="-US", ports=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--downloads", type=Path, help="folder with the three files below, and on Linux what "
                         "psxpackage_linux.py takes (tools/get_build_tools.py)")
@@ -328,5 +384,5 @@ def main(root, title, define, runtime, sources, extras, *, helpers=(), programs=
                 if args.downloads is None:
                     parser.error("Give --downloads, or all of --python-zip, --sdl and --compiler")
                 setattr(args, name, args.downloads / file)
-        package(root.resolve(), title, define, runtime, sources, extras, work, args, helpers, programs, region)
+        package(root.resolve(), title, define, runtime, sources, extras, work, args, helpers, programs, region, ports)
     run(parser, build)

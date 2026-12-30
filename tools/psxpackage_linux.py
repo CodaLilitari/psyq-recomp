@@ -19,8 +19,8 @@ import tarfile
 import time
 
 import psxhost
-from psxpackage import (KIT, copy, digest, engine_units, helper_sources, launcher_notices, own_launcher, program_sources,
-                        run, seal, shared_payload, write)
+from psxpackage import (KIT, copy, digest, engine_units, helper_sources, launcher_notices, own_launcher, port_units,
+                        program_sources, run, seal, shared_payload, write)
 
 LINUX = KIT / "tools/linux"
 PYTHON = ("cpython-3.13.18+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
@@ -143,17 +143,39 @@ def c_library_names(engine: Path, build: Build, wanted: dict[str, tuple[str, str
     output.chmod(0o644)
 
 
-def build_engine(root: Path, app: Path, build: Build, runtime, sources):
-    units, targets = engine_units(root, runtime, sources)
-    engine = app / "engine"
-
+def compile_units(build: Build, units):
+    """Compiles {object file: (source, folders with headers)}."""
     def compile_one(item):
-        name, source = item
-        build.compile(source, engine / name, "-std=c11", "-fwrapv", "-fno-strict-aliasing",
-                      "-fno-direct-access-external-data", "-I", KIT / "runtime")
+        output, (source, folders) = item
+        build.compile(source, output, "-std=c11", "-fwrapv", "-fno-strict-aliasing", "-fno-direct-access-external-data",
+                      *[part for path in (KIT / "runtime", *folders) for part in ("-I", path)])
 
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
         list(pool.map(compile_one, units.items()))
+
+
+def starts(program: Path, env):
+    """Whether a player gets as far as to ask for a game"""
+    usage = subprocess.run([program], env=env, capture_output=True, text=True)
+    if usage.returncode != 64 or not usage.stderr.startswith("usage: play"):
+        raise RuntimeError(f"{program.name} does not start: exit {usage.returncode} {usage.stderr[-300:]}")
+
+
+def build_ports(root: Path, app: Path, build: Build, runtime, ports):
+    """The finished programs of games that are all C"""
+    for target, port in ports.items():
+        folder = build.work / f"port-{target}"
+        units = {folder / name: unit for name, unit in port_units(root, runtime, port, folder / "generated").items()}
+        compile_units(build, units)
+        build.link(app / "engine" / target, "-rdynamic", "-Wl,-rpath,$ORIGIN", *units)
+        starts(app / "engine" / target, build.env)
+        print(f"Built {target}, all of it from {len(units)} sources.", flush=True)
+
+
+def build_engine(root: Path, app: Path, build: Build, runtime, sources):
+    units, targets = engine_units(root, runtime, sources)
+    engine = app / "engine"
+    compile_units(build, {engine / name: (source, []) for name, source in units.items()})
     build.compile(LINUX / "start.s", engine / "start.o")
     write(engine / "objects.json", json.dumps(targets, indent=2))
 
@@ -179,9 +201,7 @@ def build_engine(root: Path, app: Path, build: Build, runtime, sources):
         if set(ours) - set(wanted) or any(ours[name] != wanted[name] for name in ours):
             raise ValueError(f"{target}: the linked player takes something else from the C library")
         for program in (programs[target], player):
-            usage = subprocess.run([program], env=setup.env, capture_output=True, text=True)
-            if usage.returncode != 64 or not usage.stderr.startswith("usage: play"):
-                raise RuntimeError(f"{program.name} does not start: exit {usage.returncode} {usage.stderr[-300:]}")
+            starts(program, setup.env)
     print(f"Compiled {len(units)} native objects for {len(targets)} targets, with {len(wanted)} names of the C library.", flush=True)
 
 
@@ -209,13 +229,14 @@ def pack(folder: Path, dest: Path, stamp: int):
                 archive.add(path, path.relative_to(folder.parent).as_posix(), recursive=False, filter=clean)
 
 
-def package(root, title, runtime, sources, extras, args, work, helpers=(), programs=(), region="-US"):
+def package(root, title, runtime, sources, extras, args, work, helpers=(), programs=(), region="-US", ports=None):
     folder = work / title
     app = folder / "app"
     llvm = dependencies(app, work, args)
     build = Build(llvm, work, args.sdl, {KIT: "psyq-recomp", root: "port", work: "work"})
     shared_payload(root, title, sources, extras, app, region)
     build_engine(root, app, build, runtime, sources)
+    build_ports(root, app, build, runtime, ports or {})
     for name, path, define in helper_sources(root, helpers):
         build.compile(path, work / (name + ".o"), "-std=c11", "-fwrapv", define)
         build.run("clang", "--no-default-config", "--target=x86_64-linux-gnu", "-fuse-ld=lld", "-no-pie", "-s",
@@ -245,7 +266,7 @@ def package(root, title, runtime, sources, extras, args, work, helpers=(), progr
     print(line, flush=True)
 
 
-def main(root, title, runtime, sources, extras, *, helpers=(), programs=(), region="-US"):
+def main(root, title, runtime, sources, extras, *, helpers=(), programs=(), region="-US", ports=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--downloads", type=Path, required=True,
                         help=f"folder with {PYTHON[0]} and {LLVM[0]} (tools/get_build_tools.py)")
@@ -253,5 +274,5 @@ def main(root, title, runtime, sources, extras, *, helpers=(), programs=(), regi
 
     def build(args, work):
         args.sdl, args.python, args.compiler = args.sdl.resolve(), args.downloads / PYTHON[0], args.downloads / LLVM[0]
-        package(root.resolve(), title, runtime, sources, extras, args, work, helpers, programs, region)
+        package(root.resolve(), title, runtime, sources, extras, args, work, helpers, programs, region, ports)
     run(parser, build)

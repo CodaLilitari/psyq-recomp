@@ -1,6 +1,6 @@
 # Packages for Windows and Linux
 
-A port's release has no game code in it. The player gives the launcher their own disc once; the package then translates the game, compiles it and links it with the port's engine, on their computer and without a network. Two packages do that for [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz), [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi) and [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF):
+A port's release has nothing of the game in it. The player gives the launcher their own disc once; the package then translates the game, compiles it and links it with the port's engine, on their computer and without a network. A game that is [all C](#a-game-that-is-all-c) needs only its data from the disc. Two packages do that for [OpenEhrgeiz](https://github.com/CodaLilitari/OpenEhrgeiz), [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi) and [OpenMKSF](https://github.com/CodaLilitari/OpenMKSF):
 
 | | Windows x64 | Linux x64 |
 | --- | --- | --- |
@@ -22,6 +22,17 @@ Every download is pinned by its SHA-256. [get_build_tools.py](../tools/get_build
 - **[psxupdate.py](../tools/psxupdate.py)** looks for a newer release if the player wants that, and installs the file for its own system beside the current folder. It takes regular files only and checks sizes, the SHA-256 that GitHub publishes and the package's own digest first.
 - **[psxmcp.py](../tools/psxmcp.py)** offers the installed game to a local MCP client ([agent.md](agent.md)), if the port has a `launcher/agent.json`.
 - **Online play.** Both packages of a release translate the game with the same recompiler, so a Windows and a Linux player can meet.
+
+## A game that is all C
+
+Once a project has written its whole game in C ([port.md](port.md#all-of-it-in-c)), the program is made with the package, like any other. Both packagers take such games as `ports`, by the name they have in `app/engine`:
+
+```python
+ports={"slus_00824": psxpackage.Port(config="config/slus_00824.json", sources=("process_kernel.c", "added/remains.c", ...),
+                                     overlays=(("level1.ovr", 20596, 0x80122600), ...))}
+```
+
+`sources` are files of the project's `src/`, `folder` is where the game's C is (`port` if nothing is said), and `overlays` have a name, a size and a load address. The build needs no disc. `setup_game.py` copies the program from `app/engine` in place of compiling one, and names it in `FINISHED`, not in `TARGETS`, so that [check_package.py](../tests/check_package.py) starts it. A package can have both kinds: *OpenMKSF* has the finished retail game, and a compiler for the prototype, which has other code.
 
 ## One launcher of the port's own
 

@@ -7,6 +7,7 @@ These rules apply to human contributors and AI agents alike. The design is in [d
 Andrei set this for the PlayStation work on 15 December 2026: a port, "not a glorified emulation", with the same arrangement katana-recomp has had since 14 December.
 
 - **The product:** the game's own MIPS code, recompiled, with the PSY-Q library functions it calls replaced by native code. Replacements are the work.
+- **Then the port:** once a game runs that way, its project can write each of the game's own functions in C and compare it with the original, until nothing recompiled is left ([docs/port.md](docs/port.md)). OpenMKSF does so since 29 December 2026.
 - **The baseline:** the game *and its libraries* recompiled over models of the console's devices (GPU, SPU, CD controller, MDEC, DMA, timers, interrupt controller, controller and memory-card port), with BIOS calls answered natively and no BIOS image. It brings a game up and is the reference replacements are checked against: same code, same runtime, same timing, call by call. It is not the product.
 - Device models go only as deep as the games need to run as that reference. Once a game runs, new model work needs a reason in the commit message: game code that touches that hardware directly, or a fault that stops the baseline serving as the reference.
 - A replacement is finished when the game behaves the same with it as on the baseline, and the model under that family can be switched off.
@@ -19,7 +20,7 @@ This repository holds what every PSY-Q game can use: the recompiler, the runtime
 ## Never commit game files or SDK code
 
 - No retail game data: no disc images, no files from a disc or anything converted from them (a texture saved as a PNG is still the texture), no BIOS images. Screenshots of a build running are documentation and are fine; a game's own repository is the place for them.
-- **No code derived from a game:** recompiler output is generated locally under `generated/` and never committed. Decompiled game code belongs in a separate decompilation repository, never here.
+- **No code derived from a game:** recompiler output and the pseudo-code that `tools/port` prints are made locally and never committed. The C of a port, written by hand from an understanding of what the game does, belongs in that game's own repository, never here.
 - **No code from Sony's or SN Systems' development kits**, leaked or otherwise: no headers, no library objects, no sample code, no decompiled library code, and no dumps of library machine code. That rules out PsyZ's `decomp/` directory, the psxsdk sources in sotn-decomp, and RecompOne's `psyq.json` (over a million instruction words of PSY-Q libraries, about 89% of them unmasked). The replacements are written from what the libraries are observed to do in game binaries and from public documentation such as psx-spx.
 - Library signatures are fine when they are byte patterns with the relocated operands masked, plus hashes, built from game binaries: they identify functions without containing them.
 
@@ -46,7 +47,7 @@ Every claim in `docs/` should point at something checkable: a psx-spx section, a
 ## Code
 
 - Runtime, device models and generated code: C11. The recompiler and the analysis tools: Python 3.10+, standard library preferred; name any extra dependency at the top of the script.
-- Layout: `recomp/mips/` (decoder, analysis, emitter), `recomp/psxrecomp.py` (the recompiler's command line), `runtime/` (C11), `tools/` (disc and survey tools), `tests/` (`python -B -m unittest discover tests`; `test_emit.py` and `test_runtime.py` need a C11 compiler, which `tests/cc.py` finds).
+- Layout: `recomp/mips/` (decoder, analysis, emitter), `recomp/psxrecomp.py` (the recompiler's command line), `runtime/` (C11), `tools/` (disc and survey tools), `tools/port/` (what a port is written and compared with), `tests/` (`python -B -m unittest discover tests`; `test_emit.py` and `test_runtime.py` need a C11 compiler, which `tests/cc.py` finds).
 - A change to the emitter or the runtime's instruction helpers gets a case in `tests/test_emit.py`, checked against `tests/mips_ref.py`. Keep the two written separately: the reference is only worth having if it was not derived from the emitter. A change to the BIOS's interrupt handling or to a device model gets a case in `tests/test_runtime.py`.
 - The runtime and the generated code must build with gcc and clang on Linux and with clang for the MSVC target on Windows. Guard compiler extensions with `__GNUC__ || __clang__` and give `_MSC_VER` a fallback: clang for the MSVC target defines `__clang__` but not `__GNUC__`.
 - Tools that read game files must be read-only.

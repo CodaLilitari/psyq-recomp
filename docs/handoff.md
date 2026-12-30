@@ -24,6 +24,29 @@ On the main branch, after Preview 6. [OpenTerasKasi v0.4.0](https://github.com/C
 
 That was also the first time that Vulkan drew on a graphics card, at more than 600 frames a second. One fault came up: if the picture is not a whole number of the window's pixels high, the card draws the last line anyway, with colors from beside the picture in video memory. The picture now begins and ends with a whole pixel. At 1× Vulkan and Direct3D 12 give the same picture, to the bit.
 
+### Tools for a port
+
+A game that runs can now go on to a port: each of its own functions written in C, until nothing recompiled is left ([port.md](port.md)). **[OpenMKSF](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/port.md) is the first, and its retail game is there:** 1,855 functions in C, and 59 recorded runs that come out the same with nothing recompiled in the program. Most of these tools were made better by what its functions asked for.
+
+- **[tools/port](../tools/port)** reads the port's headers, shows a function as pseudo-code with the names in them, captures calls while recorded runs play, compares the C with the original on those calls and on many that are made from them, plays whole runs with the C and without it, and says which functions no run reaches.
+- **[runtime/port.h](../runtime/port.h)** is what the C is written with. A build takes the C with `psxrecomp.py --port FOLDER`: every call of such a function, from recompiled code too, goes to the C then.
+- **[psxport.py](../recomp/psxport.py)** takes the recompiler's place once all is in C. It writes what lies between the port and the runtime from the port's headers alone, so such a game builds without a disc ([port.md](port.md#all-of-it-in-c)).
+- **The library functions that only compute are in C** for ports ([psyq.h](../runtime/psyq.h)): what *Special Forces* calls of libgte, and of libgpu, libpress and libspu beside what is native, 53 functions. They were written from behaviour and compared with the originals, sines and roots for every number there is ([port.md](port.md#the-libraries)). A game that calls others needs those as well.
+- **Packages can have such a game in them, finished** (`ports`, [packaging.md](packaging.md#a-game-that-is-all-c)). Setup checks the disc then and compiles nothing.
+- **Tried** with a small made-up game in [the tests](../tests/test_port.py), and with all of OpenMKSF's retail edition. The comparing only works on Linux, or in WSL. Not tried with a System 12 game, nor with one that keeps its own code in more than one overlay at a time.
+- **Two things of the runtime changed with it.** Lines of the trace are no longer written when nobody traces, which took half of a headless run. And a loop that has gone round for long without a native call lets time go on to the next event (`PSX_LOOP`, `psx_idle`), so that one that waits for an interrupt gets it even where code takes no time.
+
+### Gamepads
+
+These came out of the check of OpenMKSF's finished game, and every port gets them with this version.
+
+- **A game can begin with the analog pad on** (`psx_libpad_begin_analog`, [devices.h](../runtime/devices.h)). Some games read the sticks only once the player has pressed ANALOG, and a gamepad of today has no such button. In *Special Forces* the sticks did nothing.
+- **A gamepad vibrates** as the game has its motors turn, if the port uses the native `libpad`.
+- **The dead zone goes by the distance from the middle.** It went by each axis, so a direction near one of the four became that one.
+- **Recorded inputs can push the sticks** (`15000 left-stick=0,-127 60`) and take the controller away (`15000 unplugged 60`). The format is in [runner.h](../runtime/runner.h).
+- **Tried** with SDL's made-up gamepads in [the tests](../tests/test_frontends.py), and with scripts. Nobody has held a real one.
+- **What works beside a port's C must not go by the console's registers.** OpenMKSF's mouse did, by the pointer to the game's variables. Only recompiled code sets that, so in the C the mouse did nothing, and no comparison showed it.
+
 ### A check for graphics cards
 
 Until now only a person could tell how a build does on a real card: everything the tools drew came from the processor.
@@ -42,7 +65,7 @@ Made for OpenMKSF's launcher, which plays two editions of the game on Windows an
 - **Clicks in the Linux launchers.** Under a window manager that looks at clicks first, such as Openbox, SDL reported each one twice, and a button could undo itself. `ui.h` counts them once now, which helps the other ports' launchers from their next release on. A first click on a window in the background counts too.
 - **Other programs can use the launcher on Windows** ([packaging.md](packaging.md#one-launcher-of-the-ports-own)). Its texts, buttons and fields have names for screen readers, tests and agents, and can be pressed while the window is in the background. Tried on a Windows PC with a program that works that way. Not tried with a screen reader by ear. On Linux there is nothing like it yet.
 - **A press on Windows counts where it was.** SDL gives it the place where it last saw the mouse. On a busy PC under remote control, a press on *Close* minimized OpenMKSF's launcher.
-- **The branch `openmksf-v0.2`** is the version in OpenMKSF v0.2.0: `f0c5e0b` with these two changes, and without the new rules for the picture. OpenMKSF moves to the main branch once its recorded runs have been looked at with them.
+- **The branch `openmksf-v0.2`** is the version in OpenMKSF v0.2.0: `f0c5e0b` with these two changes, and without the new rules for the picture. OpenMKSF's own main branch has been on this one's since the same day.
 - **The Windows package builds on Linux** for such a port. The result was tried under Wine 9: [check_package.py](../tests/check_package.py), and OpenMKSF's setup from both discs.
 - **Package names without a region**, with `region=""`. The updater then asks for those.
 - **The player** has `--fullscreen`. `--renderer auto` now means it next to `--res-scale`, `--gpu-driver` or a texture pack too: without a driver the player draws with the processor and says so, where it used to stop. The processor's picture is 4:3 at every width; at 512 columns it was too wide.

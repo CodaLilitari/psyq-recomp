@@ -268,6 +268,10 @@ void psx_sio0_report(FILE *out);
 /* ---- native libpad lifecycle hooks (libpad.c; replaces SIO0 pad traffic) ---------------------- */
 void psx_libpad_reset(void);
 void psx_libpad_vblank(void);
+/* For a game that knows the analog pad and leaves it to the player to switch it on: a host's gamepad has no ANALOG
+ * button to do that with. To be called by psx_game_init. A game that sets the mode itself still does. */
+void psx_libpad_begin_analog(int analog);
+void psx_libpad_motors(int slot, uint8_t motors[2]);   /* what the game wants now: the small one, on or off, and the large one */
 void psx_libpad_report(FILE *out);
 
 /* ---- memory cards (card.c; the BIOS file layer in bios.c works through here) -------------------- */
@@ -299,6 +303,7 @@ void psx_libmcrd_reset(void);
 enum { PSX_EXCEPTION_STACK = 0x8000EFF0u };            /* the kernel's own stack, for handlers and callbacks */
 void psx_bios_interrupt(psx_cpu *c, uint32_t pc);      /* an interrupt, as the BIOS handles it */
 int psx_bios_in_exception(void);
+uint32_t psx_bios_random(void);                       /* what the next random number is made of */
 int psx_bios_event_open(uint32_t cls);                 /* has the game opened an event of this class? */
 
 /* ---- native libetc (libetc.c): the game's callbacks, once ResetCallback has run natively -------- */

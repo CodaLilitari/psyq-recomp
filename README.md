@@ -39,6 +39,8 @@ Extract the whole package, open **OpenMKSF** and drop your own disc image on it,
 
 The toolkit includes disc and control-flow analysis, a MIPS recompiler with overlay support, a C11 runtime and two front ends. Use the headless runner for scripted comparisons or the SDL3 player for interactive runs. The [architecture guide](docs/architecture.md) covers the native PSY-Q replacements and reference device models.
 
+Once a game runs on them, its project can go on to a **port**: each of the game's own functions written in C, and compared with the original on calls that were captured while the game played. [docs/port.md](docs/port.md) has the tools for it. OpenMKSF is the first to use them, and its retail edition is the first game that is [all C](https://github.com/CodaLilitari/OpenMKSF/blob/main/docs/port.md): nothing of it is recompiled, and it builds without a disc.
+
 The PlayStation editions of OpenEhrgeiz, OpenTerasKasi and OpenMKSF run through movies, title and gameplay with `--disable-device sio0,cdrom,gpu,mdec,spu,dma,irq,timers`: every model of a PlayStation device is off, and the game's library calls land in native code. Preview 4 is the first release in this state. Each replacement is [checked against the original](#check-a-replacement-against-the-original). The SDL3 GPU renderer supports Vulkan and Direct3D 12, internal scaling from 1× to 8×, expanded widescreen, texture replacement and mouse aiming.
 
 [Roadmap](docs/roadmap.md) · [Architecture](docs/architecture.md) · [Prior art](docs/prior-art.md) · [Developer handoff](docs/handoff.md)
@@ -154,6 +156,8 @@ python -B tools/compare_streams.py --exe GAME.EXE --config game.json --src src -
 The keyboard map uses physical key positions on a US keyboard. With `--kb-layout wasd`, P1 can move with WASD or arrows. E or Space, F, V and C are Cross, Circle, Square and Triangle. Left Ctrl and R are L1 and R1. Q and Left Shift are L2 and R2. Z and X are the stick clicks. Tab or Right Shift selects, and Enter starts. P2 keeps the same keys in both layouts.
 
 Use `--stick-dpad` to translate left-stick motion into digital directions as well as analog readings. Without that flag, use the physical D-pad for digital movement. A keyboard direction or D-pad press takes precedence over the stick on the same axis.
+
+Some games read the sticks only once the player has pressed the controller's ANALOG button, which no gamepad of today has. For such a game a port calls `psx_libpad_begin_analog(1)` in its `psx_game_init`. A gamepad vibrates as the game has its motors turn, if the port uses the native `libpad`.
 
 `--input` and `--input2` replace live input independently on each offline port. An online peer uses the primary controls or `--input`, including when joining as player two. The runner rejects conflicting sources for the remote player. [Frontend tests](tests/test_frontends.py) exercise the guest's BIOS and native library packets using SDL keyboard events and virtual gamepads.
 

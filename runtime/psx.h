@@ -69,6 +69,7 @@ typedef struct psx_overlay {
 } psx_overlay;
 
 extern uint8_t psx_ram[PSX_RAM_MAX_SIZE];
+extern uint8_t psx_scratchpad[PSX_SCRATCH_SIZE];   /* the data cache as memory, at 1F800000h */
 extern uint32_t psx_ram_mask;       /* 0x1FFFFFu default (2 MB mirror); 0x3FFFFFu in 4 MB mode */
 extern int psx_cache_isolated;      /* SR.IsC: stores go to the cache, not to memory */
 extern uint64_t psx_next_event;     /* virtual time of the next device event or runtime check */
@@ -97,6 +98,24 @@ void gte_write_data(psx_cpu *c, int reg, uint32_t value);
 void gte_write_ctrl(psx_cpu *c, int reg, uint32_t value);
 void gte_command(psx_cpu *c, uint32_t command, uint32_t pc);
 
+/* A build that watches the program (tools/port/spy.h) hears of every access to RAM before it happens, and of every basic
+ * block. In all others these are nothing. */
+#ifdef PSX_SPY
+extern int psx_spying;
+extern uint8_t psx_blocks_seen[];
+void psx_spy_read(uint32_t address, uint32_t offset, int size, uint32_t pc);
+void psx_spy_write(psx_cpu *c, uint32_t address, uint32_t offset, int size);
+void psx_spy_block(uint32_t address);
+#define PSX_SAW_READ(address, offset, size, pc) \
+    do { if (PSX_UNLIKELY(psx_spying)) psx_spy_read((address), (offset), (size), (pc)); } while (0)
+#define PSX_SAW_WRITE(c, address, offset, size) do { if (PSX_UNLIKELY(psx_spying)) psx_spy_write((c), (address), (offset), (size)); } while (0)
+#define PSX_BLOCK(address) do { if (PSX_UNLIKELY(psx_spying)) psx_spy_block(address); } while (0)
+#else
+#define PSX_SAW_READ(address, offset, size, pc) ((void)0)
+#define PSX_SAW_WRITE(c, address, offset, size) ((void)0)
+#define PSX_BLOCK(address) ((void)0)
+#endif
+
 /* RAM: 2 MB (or 4 MB when --ram-4mb is active) mirrored through the first 8 MB of KUSEG, KSEG0 and KSEG1.
  * The kernel's first 64 KB, misaligned accesses and everything outside RAM take the slow path. */
 static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
@@ -109,17 +128,20 @@ static inline uint32_t psx_ram_offset(uint32_t address, uint32_t align_mask) {
 static inline uint32_t psx_lw(psx_cpu *c, uint32_t a, uint32_t pc) {
     uint32_t o = psx_ram_offset(a, 3);
     if (PSX_UNLIKELY(o == UINT32_MAX)) return psx_read_slow(c, a, 4, pc);
+    PSX_SAW_READ(a, o, 4, pc);
     uint32_t v; memcpy(&v, psx_ram + o, 4); return v;
 }
 static inline uint32_t psx_lhu(psx_cpu *c, uint32_t a, uint32_t pc) {
     uint32_t o = psx_ram_offset(a, 1);
     if (PSX_UNLIKELY(o == UINT32_MAX)) return psx_read_slow(c, a, 2, pc) & 0xFFFFu;
+    PSX_SAW_READ(a, o, 2, pc);
     uint16_t v; memcpy(&v, psx_ram + o, 2); return v;
 }
 static inline uint32_t psx_lh(psx_cpu *c, uint32_t a, uint32_t pc) { return (uint32_t)(int32_t)(int16_t)psx_lhu(c, a, pc); }
 static inline uint32_t psx_lbu(psx_cpu *c, uint32_t a, uint32_t pc) {
     uint32_t o = psx_ram_offset(a, 0);
     if (PSX_UNLIKELY(o == UINT32_MAX)) return psx_read_slow(c, a, 1, pc) & 0xFFu;
+    PSX_SAW_READ(a, o, 1, pc);
     return psx_ram[o];
 }
 static inline uint32_t psx_lb(psx_cpu *c, uint32_t a, uint32_t pc) { return (uint32_t)(int32_t)(int8_t)psx_lbu(c, a, pc); }
@@ -127,16 +149,19 @@ static inline uint32_t psx_lb(psx_cpu *c, uint32_t a, uint32_t pc) { return (uin
 static inline void psx_sw(psx_cpu *c, uint32_t a, uint32_t v, uint32_t pc) {
     uint32_t o = psx_ram_offset(a, 3);
     if (PSX_UNLIKELY(o == UINT32_MAX || psx_cache_isolated)) { psx_write_slow(c, a, v, 4, pc); return; }
+    PSX_SAW_WRITE(c, a, o, 4);
     memcpy(psx_ram + o, &v, 4);
 }
 static inline void psx_sh(psx_cpu *c, uint32_t a, uint32_t v, uint32_t pc) {
     uint32_t o = psx_ram_offset(a, 1);
     if (PSX_UNLIKELY(o == UINT32_MAX || psx_cache_isolated)) { psx_write_slow(c, a, v & 0xFFFFu, 2, pc); return; }
+    PSX_SAW_WRITE(c, a, o, 2);
     uint16_t h = (uint16_t)v; memcpy(psx_ram + o, &h, 2);
 }
 static inline void psx_sb(psx_cpu *c, uint32_t a, uint32_t v, uint32_t pc) {
     uint32_t o = psx_ram_offset(a, 0);
     if (PSX_UNLIKELY(o == UINT32_MAX || psx_cache_isolated)) { psx_write_slow(c, a, v & 0xFFu, 1, pc); return; }
+    PSX_SAW_WRITE(c, a, o, 1);
     psx_ram[o] = (uint8_t)v;
 }
 
@@ -307,8 +332,17 @@ void psx_libspu_get_all_keys_status(psx_cpu *c, uint32_t pc);
 void psx_libspu_set_voice_attr(psx_cpu *c, uint32_t pc);
 void psx_libspu_set_common_attr(psx_cpu *c, uint32_t pc);
 
-/* At every backward branch: run what is due (device events, interrupts, the wait detectors). */
+/* At every backward branch: run what is due (device events, interrupts, the wait detectors). In a build whose code costs no
+ * time (psxrecomp.py --free) only native functions let time go by, so that it goes by the same way with a port's C in
+ * place. A loop that waits there for an interrupt without calling one shows by going on and on. */
+#ifdef PSX_FREE
+enum { PSX_IDLE_LOOPS = 2000000 };
+extern uint32_t psx_idle_loops;                                 /* since the last native function */
+void psx_idle(psx_cpu *c, uint32_t pc);                         /* lets time go on to the next event */
+#define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY(++psx_idle_loops >= PSX_IDLE_LOOPS)) psx_idle((c), (pc)); } while (0)
+#else
 #define PSX_LOOP(c, pc) do { if (PSX_UNLIKELY((c)->cycles >= psx_next_event)) psx_events((c), (pc)); } while (0)
+#endif
 
 #ifdef __cplusplus
 }

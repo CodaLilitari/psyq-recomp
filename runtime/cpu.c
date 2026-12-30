@@ -1,4 +1,5 @@
 /* psyq-recomp runtime: calls between recompiled functions, COP0, exceptions, stopping, the trace. */
+#include <ctype.h>
 #include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,11 +67,31 @@ static uint32_t line_hash(const char *s) {
 
 int psx_trace_reads;
 
+static uint32_t mix_word(uint32_t h, uint32_t v) { h = (h ^ v) * 2654435761u; return h ^ h >> 15; }
+
+/* The same for the same line, without writing it: that took half of the time of a run that nobody traces. */
+static uint32_t values_hash(uint32_t pc, const char *fmt, va_list ap) {
+    uint32_t h = mix_word(mix_word(2166136261u, pc), (uint32_t)(uintptr_t)fmt);
+    for (const char *f = fmt; (f = strchr(f, '%')) != NULL; f++) {
+        int longs = 0;
+        for (f++; *f && strchr("-+ #0123456789.lz", *f); f++) longs += *f == 'z' ? (sizeof(size_t) > 4 ? 2 : 1) : *f == 'l';
+        if (*f == '%') continue;
+        if (*f == 's') { h = mix_word(h, line_hash(va_arg(ap, const char *))); continue; }
+        uint64_t v = longs > 1 ? va_arg(ap, unsigned long long) : longs ? va_arg(ap, unsigned long) : va_arg(ap, unsigned);
+        h = mix_word(mix_word(h, (uint32_t)v), (uint32_t)(v >> 32));
+        if (!*f) break;
+    }
+    return h;
+}
+
 static void trace_line(int write, uint32_t pc, const char *fmt, va_list ap) {
     char line[LINE];
-    int n = snprintf(line, sizeof line, "%08x ", pc);
-    vsnprintf(line + n, sizeof line - (size_t)n, fmt, ap);
-    uint32_t h = line_hash(line);
+    int written = psx_trace && write;
+    if (written) {
+        int n = snprintf(line, sizeof line, "%08x ", pc);
+        vsnprintf(line + n, sizeof line - (size_t)n, fmt, ap);
+    }
+    uint32_t h = written ? line_hash(line) : values_hash(pc, fmt, ap);
     unsigned i;
     for (i = 0; i < sizeof recent / sizeof recent[0]; i++)
         if (recent[i] == h) break;
@@ -78,7 +99,7 @@ static void trace_line(int write, uint32_t pc, const char *fmt, va_list ap) {
         recent[recent_next++ % (sizeof recent / sizeof recent[0])] = h;
         progress_generation++;
     }
-    if (!psx_trace || !write) return;
+    if (!written) return;
     if (cycle_length) {
         if (strcmp(line, back(cycle_length)) == 0) { push(line); cycle_suppressed++; return; }
         end_cycle();
@@ -292,10 +313,17 @@ static const psx_overlay *overlay_in_use[16];    /* the last one seen in each re
 static uint32_t overlay_region[16];
 static unsigned overlay_regions;
 
+/* A program with nothing recompiled in it has no samples. There the game's own C says what it has loaded, and what was loaded
+ * last is what is there: up to its end, for a larger one that was there before goes on behind it. */
+enum { MOST_OVERLAYS = 64 };
+static unsigned overlay_loads, overlay_loaded_as[MOST_OVERLAYS];        /* 0: not yet */
+
 void psx_register_overlays(const psx_overlay *const *overlays, unsigned count) {
     overlay_list = overlays;
     overlay_list_count = count;
     overlay_regions = 0;
+    overlay_loads = 0;
+    memset(overlay_loaded_as, 0, sizeof overlay_loaded_as);
 }
 
 static uint32_t ram_word(uint32_t address) {
@@ -330,15 +358,46 @@ static int overlay_end_present(const psx_overlay *o, uint32_t address) {
     return samples_match(o, first);
 }
 
+/* Names on a disc are the same in capitals. */
+static int same_name(const char *a, const char *b) {
+    while (*a && toupper((unsigned char)*a) == toupper((unsigned char)*b)) a++, b++;
+    return !*a && !*b;
+}
+
+void psx_overlay_is_loaded(const char *name) {
+    for (unsigned i = 0; i < overlay_list_count && i < MOST_OVERLAYS; i++)
+        if (same_name(overlay_list[i]->name, name)) overlay_loaded_as[i] = ++overlay_loads;
+    psx_trace_event(0, "overlay %s loaded", name);
+}
+
+static const psx_overlay *overlay_told(uint32_t address) {
+    unsigned last = 0;
+    const psx_overlay *found = NULL;
+    for (unsigned i = 0; i < overlay_list_count && i < MOST_OVERLAYS; i++) {
+        const psx_overlay *o = overlay_list[i];
+        if (o->sample_count || overlay_loaded_as[i] <= last || address - o->base >= o->size) continue;
+        last = overlay_loaded_as[i];
+        found = o;
+    }
+    return found;
+}
+
 const psx_overlay *psx_overlay_loaded(uint32_t address) {
+    const psx_overlay *told = overlay_told(address);
+    if (told) return told;
     for (unsigned i = 0; i < overlay_list_count; i++) {
         const psx_overlay *o = overlay_list[i];
-        if (address - o->base < o->size && overlay_present(o)) return o;
+        if (address - o->base < o->size && o->sample_count && overlay_present(o)) return o;
     }
     return NULL;
 }
 
 static psx_func overlay_lookup(uint32_t address, uint32_t pc) {
+    const psx_overlay *told = overlay_told(address);
+    if (told) {
+        const psx_overlay_function *f = overlay_function(told, address);
+        return f ? f->func : NULL;
+    }
     for (unsigned i = 0; i < overlay_list_count; i++) {
         const psx_overlay *o = overlay_list[i];
         if (address - o->base >= o->size) continue;

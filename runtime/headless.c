@@ -44,20 +44,6 @@ static uint32_t number(const char *text) { return (uint32_t)strtoul(text, NULL, 
 /* ---- --input / --input2: what the run is given, by frame (runner.h) ------------------------------- */
 static input_script script, script2;
 
-static void apply_input(uint64_t frame) {
-    uint16_t buttons = script_buttons(&script, frame);
-    if (buttons != psx_pad_buttons[0])
-        psx_trace_event(0, "pad: buttons %04x from frame %llu", buttons, (unsigned long long)frame);
-    psx_pad_buttons[0] = buttons;
-}
-
-static void apply_input2(uint64_t frame) {
-    uint16_t buttons = script_buttons(&script2, frame);
-    if (buttons != psx_pad_buttons[1])
-        psx_trace_event(0, "pad2: buttons %04x from frame %llu", buttons, (unsigned long long)frame);
-    psx_pad_buttons[1] = buttons;
-}
-
 /* ---- --watch FILE:ADDR[,ADDR...]: RAM words logged per frame ------------------------------------
  * For finding what a game keeps where (a player position above all): one line per frame,
  * the frame number then each word in hex. RAM addresses only. */
@@ -83,7 +69,7 @@ static void on_frame(uint64_t frame) {
         }
         psx_net_pad local = {0, {0x80, 0x80, 0x80, 0x80}};
         if (watch_input)
-            local.buttons = script_buttons(&script, frame + psx_net_delay(net_session));
+            local = script_pad(&script, frame + psx_net_delay(net_session), NULL);
         psx_net_local(net_session, frame + psx_net_delay(net_session), &local);
         psx_net_poll(net_session, 0);
         psx_net_pad pads[PSX_NET_PORTS];
@@ -99,8 +85,8 @@ static void on_frame(uint64_t frame) {
         psx_pad_buttons[1] = pads[1].buttons;
         memcpy(psx_pad_sticks_p2, pads[1].sticks, 4);
     } else {
-        if (watch_input) apply_input(frame);
-        if (watch_input2) apply_input2(frame);
+        if (watch_input) script_port(&script, frame, 0);
+        if (watch_input2) script_port(&script2, frame, 1);
     }
     if (watch_file) {
         fprintf(watch_file, "%llu", (unsigned long long)frame);

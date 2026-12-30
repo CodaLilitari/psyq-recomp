@@ -2,7 +2,8 @@
 
 Code translated from a library's machine code keeps its shape: it charges the original's instruction count block by
 block, saves and restores the registers the original saved, and works on the original's variables at their addresses
-in one game. The replacements here have no use for any of that, so these marks are not allowed in runtime/lib*.c."""
+in one game. The replacements here have no use for any of that, so these marks are not allowed in runtime/lib*.c and
+psyq*.c."""
 import re
 import unittest
 from pathlib import Path
@@ -27,8 +28,8 @@ def marks(source: str) -> list[str]:
 
 class CleanRoom(unittest.TestCase):
     def test_no_library_replacement_is_a_translation(self):
-        files = sorted(RUNTIME.glob("lib*.c"))
-        self.assertGreaterEqual(len(files), 8)
+        files = sorted([*RUNTIME.glob("lib*.c"), *RUNTIME.glob("psyq*.c")])
+        self.assertGreaterEqual(len(files), 13)
         for path in files:
             with self.subTest(path.name):
                 self.assertEqual(marks(path.read_text(encoding="utf-8")), [])

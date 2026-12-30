@@ -876,7 +876,7 @@ static uint64_t fnv_u64(uint64_t h, uint64_t v) {
 /* What the runtime itself leaves behind for the same program and the same buttons, be it one pixel of video memory
  * or one cycle. Count it up with every such change. Otherwise builds from before and after connect, for their
  * function tables are the same, and are out of step at the first check. */
-enum { RUNTIME_WORLD = 2 };          /* 2: the drawing rules of 29 December 2026 */
+enum { RUNTIME_WORLD = 3 };          /* 2: the drawing rules of 29 December 2026; 3: a triangle's starting corner */
 
 uint64_t psx_net_identity(const psx_function *funcs, unsigned func_count,
                           const psx_overlay *const *overlays, unsigned overlay_count,

@@ -31,6 +31,7 @@ static int pad_started;
 static int pad_polled;
 static int pad_vblank_flag;
 static uint64_t pad_refreshes;
+static int pad_begins_analog;
 
 static int port_to_slot(uint32_t port) {
     if (port == 0x00u) return 0;
@@ -49,10 +50,16 @@ void psx_libpad_reset(void) {
     for (int i = 0; i < 2; i++) memset(ports[i].act_align, 0xFF, sizeof ports[i].act_align);
     ports[0].connected = psx_pad_connected[0];
     ports[1].connected = psx_pad_connected[1];
+    ports[0].analog = ports[1].analog = pad_begins_analog;
     pad_started = 0;
     pad_polled = 0;
     pad_vblank_flag = 0;
     pad_refreshes = 0;
+}
+
+void psx_libpad_begin_analog(int analog) {
+    pad_begins_analog = analog;
+    ports[0].analog = ports[1].analog = analog;
 }
 
 void psx_libpad_vblank(void) {
@@ -143,6 +150,16 @@ void psx_libpad_set_act(psx_cpu *c, uint32_t pc) {
         ports[slot].act_len = c->r[6];
     }
     c->r[2] = 0u;
+}
+
+/* The library sends the game's bytes to the pad with every vblank, each to the motor that the table of
+ * PadSetActAlign says: 0 for the small one, which only knows on and off, and 1 for the large one. */
+void psx_libpad_motors(int slot, uint8_t motors[2]) {
+    const pad_port *p = &ports[slot];
+    motors[0] = motors[1] = 0;
+    if (!pad_started || !p->connected || !p->act_buf) return;
+    for (uint32_t i = 0; i < p->act_len && i < sizeof p->act_align; i++)
+        if (p->act_align[i] < 2) psx_guest_read(p->act_buf + i, &motors[p->act_align[i]], 1);
 }
 
 /* PadSetActAlign(int port, const uint8_t *align) -> 1 if accepted, else 0. */
