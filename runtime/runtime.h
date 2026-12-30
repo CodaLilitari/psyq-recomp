@@ -59,11 +59,6 @@ void psx_note_progress(void);        /* I/O write, BIOS call: resets the wait de
 void psx_register_functions(const psx_function *table, unsigned count);
 psx_func psx_find_function(uint32_t address);
 uint32_t psx_function_owner(uint32_t address);   /* nearest registered function start at or below */
-/* Which function begins at or below a place in the program itself: `name` is NULL for a recompiled one. A port's port_glue.c
- * makes those known that are in C. */
-typedef struct psx_code { const void *start; uint32_t address; const char *name; } psx_code;
-psx_code psx_code_at(const void *place);
-void psx_code_known(const psx_code *known, unsigned count);
 /* A native function that answers calls to `address` (BIOS vectors, game overrides). */
 typedef void (*psx_native)(psx_cpu *c, uint32_t address, uint32_t pc);
 void psx_register_native(uint32_t address, psx_native native);

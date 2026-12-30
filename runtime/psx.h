@@ -45,6 +45,13 @@ typedef struct psx_cpu {
 
 typedef void (*psx_func)(psx_cpu *c);
 
+/* Which function begins at or below a place in the program itself: `name` is NULL for a recompiled one. A port's port_glue.c
+ * makes those known that are in C. */
+typedef struct psx_code { const void *start; uint32_t address; const char *name; } psx_code;
+psx_code psx_code_at(const void *place);
+void psx_code_known(const psx_code *known, unsigned count);
+
+
 typedef struct psx_function {
     uint32_t address;
     psx_func func;

@@ -275,6 +275,23 @@ def include_updater(app, title, tag, region):
     write(app / "edition.txt", title)
 
 
+def mixed_payload(root, app, extras):
+    """Optional hand-written C for the local compiler alongside its translated units."""
+    wanted = [name for name in extras if name.startswith("port/")]
+    if not wanted:
+        return
+    for name in wanted:
+        source = (root / name).resolve()
+        if (not re.fullmatch(r"port/[a-zA-Z_]\w*\.[ch]", name)
+                or name in ("port/port_glue.c", "port/port_names.h") or source.parent != root.resolve() / "port"
+                or source != root.resolve() / name or not source.is_file()):
+            raise ValueError(f"Invalid C port file {name}")
+    for name in ("runtime/port.h", "runtime/psyq.h", "tools/port/__init__.py", "tools/port/program.py", "tools/port/glue.py"):
+        copy(KIT / name, app / "psyq-recomp" / name)
+    for name in wanted:
+        copy(root / name, app / name)
+
+
 def shared_payload(root, title, sources, extras, app, region):
     """What the packages for both systems contain."""
     launch = root / "launcher"
@@ -289,7 +306,10 @@ def shared_payload(root, title, sources, extras, app, region):
     if (launch / "agent.json").is_file():
         copy(launch / "agent.json", app / "agent.json")
         copy(KIT / "tools/psxmcp.py", app / "psxmcp.py")
+    mixed_payload(root, app, extras)
     for name in ("data/disc-us.json", "data/runs-us.json", "tools/build_headless.py", *extras):
+        if name.startswith("port/"):
+            continue
         if not name.endswith((".tsv", ".json", ".py", ".txt")) or not (root / name).resolve().is_relative_to(root):
             raise ValueError(f"Invalid project file {name}")
         copy(root / name, app / name)

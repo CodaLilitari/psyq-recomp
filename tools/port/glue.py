@@ -542,7 +542,7 @@ def glue(symbols: Symbols, symbol: Callable[[int], str | None], stub: Callable[[
     out.append("const port_entry port_entries[] = {\n" + "".join(rows) + "    {0, 0, 0, 0}\n};\n"
                f"const unsigned port_entry_count = {len(rows)};\n")
     if places:                                                      # their names, if the program itself fails (failure.h)
-        out.append("#ifndef SPY_REPLAY\n#include \"runtime.h\"\nstatic const psx_code port_code[] = {\n" + "".join(places) + "};\n"
+        out.append("#ifndef SPY_REPLAY\nstatic const psx_code port_code[] = {\n" + "".join(places) + "};\n"
                    f"__attribute__((constructor)) static void port_code_is_known(void) {{ psx_code_known(port_code, {len(places)}); }}\n"
                    "#endif\n")
     return "".join(out)

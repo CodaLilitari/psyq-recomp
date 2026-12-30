@@ -121,6 +121,21 @@ class Packages(unittest.TestCase):
         names = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
         self.assertEqual(names, {p.relative_to(self.root / "new").as_posix() for p in (self.root / "new").rglob("*") if p.is_file()})
 
+    def test_mixed_build_carries_just_the_selected_c_and_glue_tools(self):
+        root, app = self.root / "project", self.root / "app"
+        (root / "port").mkdir(parents=True)
+        for name in ("menu.c", "menu.h", "unused.c", "port_names.h", "port_glue.c", "dump.bin"):
+            (root / "port" / name).write_text("test")
+        windows.mixed_payload(root, app, ["readme.txt"])
+        self.assertFalse(app.exists())
+        windows.mixed_payload(root, app, ["port/menu.h", "port/menu.c"])
+        self.assertEqual(sorted(p.name for p in (app / "port").iterdir()), ["menu.c", "menu.h"])
+        self.assertTrue((app / "psyq-recomp/tools/port/glue.py").is_file())
+        self.assertTrue((app / "psyq-recomp/runtime/port.h").is_file())
+        for wrong in ("dump.bin", "../menu.c", "port_names.h", "port_glue.c"):
+            with self.assertRaises(ValueError):
+                windows.mixed_payload(root, app, ["port/" + wrong])
+
     def test_what_both_packages_share_follows_the_port(self):
         """Its own licence before this toolkit's copy, its tables, and an updater that asks for its files."""
         root, app = self.root / "port", self.root / "app"

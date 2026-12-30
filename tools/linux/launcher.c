@@ -39,6 +39,9 @@ extern char **environ;
 
 /* ---- the command line, also what the window's choices turn into --------------------------------------- */
 typedef struct options {
+#ifdef GAME_C_PREVIEW
+    bool c_port;
+#endif
     bool check, smoke, verify, prepare, setup, play, relay_host, help;
     const char *disc, *mode, *layout, *host, *join, *relay, *room, *delay, *preview, *state;
 #ifdef GAME_EDITIONS
@@ -117,6 +120,9 @@ static const char *problem(const options *o) {
 #ifdef GAME_ADDON
         if (o->addon) return GAME_ADDON_OFFLINE;
 #endif
+#ifdef GAME_C_PREVIEW
+        if (o->c_port) return "The experimental C player is for offline play.";
+#endif
         if (o->mode && strcmp(o->mode, "solo")) return "Use one local player for online play.";
         if (o->host && !number(o->host, 65535)) return "Port must be between 1 and 65535.";
         char allowed[80];
@@ -148,6 +154,9 @@ static const char *parse(int argc, char **argv, options *o) {
 #endif
 #ifdef GAME_ADDON
         {"--" GAME_ADDON, &o->addon}, {"--build-" GAME_ADDON, &o->build_addon},
+#endif
+#ifdef GAME_C_PREVIEW
+        {"--port", &o->c_port},
 #endif
         {"--setup", &o->setup}, {"--setup-only", &o->prepare}, {"--check-updates", &o->check}, {"--help", &o->help},
         {"--verify-reference", &o->verify}, {"--smoke-test", &o->smoke}, {"--play", &o->play}, {"--relay-host", &o->relay_host}};
@@ -305,6 +314,9 @@ static void add_player_options(const options *o) {
 #ifdef GAME_ADDON
     if (o->addon) add("--" GAME_ADDON);
 #endif
+#ifdef GAME_C_PREVIEW
+    if (o->c_port) add("--port");
+#endif
     add_value("--mode", o->mode);
     add_value("--kb-layout", o->layout);
     add_value("--host", o->host);
@@ -428,6 +440,9 @@ enum { SOURCE_SLOT = 8 };             /* browse_for: from here on it is a folder
 static Uint32 our_event;
 
 static page shown;
+#ifdef GAME_C_PREVIEW
+static bool c_port;
+#endif
 static bool quit, busy, playing, choosing, installed, automatic, wasd, checking, installing, online, previewing;
 static bool check_was_manual;
 static int mode, role, result;
@@ -544,6 +559,9 @@ static bool save_settings(void) {
 #ifdef GAME_ADDON
     fprintf(f, GAME_ADDON "=%s\n", addon.on ? "on" : "off");
 #endif
+#ifdef GAME_C_PREVIEW
+    fprintf(f, "c-port=%s\n", c_port ? "on" : "off");
+#endif
     return !fclose(f);
 }
 
@@ -583,6 +601,9 @@ static void load_settings(options *o) {
     for (int i = 0; f && i < 12 && fgets(lines[i], sizeof lines[i], f); i++) lines[i][strcspn(lines[i], "\r\n")] = 0;
     if (f) fclose(f);
     automatic = !strcmp(lines[2], "check-updates");
+#ifdef GAME_C_PREVIEW
+    for (int i = 0; i < 12; i++) if (!strcmp(lines[i], "c-port=on")) o->c_port = true;
+#endif
 #ifdef GAME_EDITIONS
     load_edition(o, lines);
 #endif
@@ -618,6 +639,9 @@ static options selected(void) {
 #endif
 #ifdef GAME_ADDON
     o.addon = addon.on && addon.built && !online;
+#endif
+#ifdef GAME_C_PREVIEW
+    o.c_port = c_port && !online && !choosing;
 #endif
     if (online) {
         if (connection.role == 0) o.host = connection.address;
@@ -857,7 +881,11 @@ static void main_page(void) {
     if (edition_panel(top, still)) return;
     const float players = top + 196;
 #else
-    write_text(choosing ? GAME_NEED : "Your disc is installed on this PC. Choose your players, then press Play.",
+    const char *intro = "Your disc is installed on this PC. Choose your players, then press Play.";
+#ifdef GAME_C_PREVIEW
+    if (c_port && !online) intro = "First use builds a separate player with translated fallbacks. Your saves stay shared.";
+#endif
+    write_text(choosing ? GAME_NEED : intro,
                40, top + 53, 768, 14, 0, GAME_SOFT);
     if (choosing) {
         text_field(&disc, GAME_DROP, 40, top + 78, installed ? 450 : 601, !busy);
@@ -865,7 +893,15 @@ static void main_page(void) {
         if (installed && button("Use installed", 653, top + 78, 155, 46, still)) { choose_disc(false); return; }
     } else {
         stroke(46, top + 101, 46, top + 101, 8, GAME_ACCENT);
+#ifdef GAME_C_PREVIEW
+        write_text("Installed   /   " GAME_SERIAL "   /   US", 64, top + 101, 290, 15, 1, GAME_ACCENT);
+        if (check_box(GAME_C_PREVIEW, 365, top + 85, 275, 32, c_port && !online, !busy && !online)) {
+            c_port = !c_port;
+            if (!save_settings()) snprintf(check_status, sizeof check_status, "Could not save preferences. Check folder permissions.");
+        }
+#else
         write_text("Local installation     /     " GAME_SERIAL "     /     US retail", 64, top + 101, 560, 15, 1, GAME_ACCENT);
+#endif
         if (button("Change disc", 653, top + 78, 155, 46, still)) { choose_disc(true); return; }
     }
     const float players = top + 176;
@@ -1355,6 +1391,9 @@ static void prepare_pages(options *o) {
 #endif
         load_settings(o);
     }
+#ifdef GAME_C_PREVIEW
+    c_port = o->c_port;
+#endif
     mode = SDL_max(0, mode_number(o->mode));
     wasd = o->layout && !strcmp(o->layout, "wasd");
     set_field(&address, destinations[0]);
@@ -1455,6 +1494,9 @@ static void help(void) {
 #endif
 #ifdef GAME_ADDON
     puts(GAME_ADDON_HELP);
+#endif
+#ifdef GAME_C_PREVIEW
+    puts("  --port                       Use the offline C port preview with translated fallbacks");
 #endif
 }
 
