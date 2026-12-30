@@ -329,7 +329,10 @@ class Watch:
         Once that has all that the game calls, nothing is recompiled for it. Code takes no virtual time in either."""
         runtime, p = KIT / "runtime", self.program
         natives = {key: f"spy_n{i}" for i, key in enumerate(self.natives)}
-        if port and not not_there_yet(symbols, natives)[1]:
+        # A self-contained subsystem may call only native libraries even
+        # though the executable still boots through recompiled code.
+        entry = p.programs[0].image.entry
+        if port and (entry in symbols.ported or entry in natives) and not not_there_yet(symbols, natives)[1]:
             generated = folder / "whole"
             places = [Place(name, base, Path(path).stat().st_size) for name, path, base in p.overlay_files]
             for name, text in whole(symbols, natives, places).items():

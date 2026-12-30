@@ -29,15 +29,19 @@ static void time_passes(psx_cpu *c) {
  * cannot know what that is: it has 0. So the original finds 0 there, too. */
 static void forget(const psx_cpu *c, const spy_shape *s) {
     const uint32_t from = c->r[29] - s->own_stack;
-    if ((from & 0x1FFFFC00u) != 0x1F800000u) memset(psx_ram + (from & 0x1FFFFCu), 0, s->own_stack);
-    else if ((from & 0x3FFu) + s->own_stack <= PSX_SCRATCH_SIZE) memset(psx_scratchpad + (from & 0x3FCu), 0, s->own_stack);
+    if ((from & 0x1FFFFC00u) != 0x1F800000u) {
+        const uint32_t offset = from & psx_ram_mask & ~3u;
+        if (s->own_stack <= psx_ram_size() - offset) memset(psx_ram + offset, 0, s->own_stack);
+    } else if (s->own_stack <= PSX_SCRATCH_SIZE - (from & 0x3FFu)) {
+        memset(psx_scratchpad + (from & 0x3FCu), 0, s->own_stack);
+    }
 }
 
 /* The same goes for memory that the game gives out (port_fresh). `asked`: what the function was called with. */
 static void make_fresh(const psx_cpu *c, const spy_shape *s, const uint32_t asked[4]) {
     if (!s->gives_memory || !c->r[2]) return;
-    const uint32_t bytes = (asked[s->gives_memory - 1] + 3) & ~3u, memory = c->r[2] & 0x1FFFFFu;
-    if (memory + bytes <= PSX_RAM_SIZE) memset(psx_ram + memory, 0, bytes);
+    const uint32_t bytes = (asked[s->gives_memory - 1] + 3) & ~3u, memory = c->r[2] & psx_ram_mask;
+    if (bytes <= psx_ram_size() - memory) memset(psx_ram + memory, 0, bytes);
 }
 
 #endif

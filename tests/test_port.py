@@ -349,6 +349,10 @@ class Port(unittest.TestCase):
             self.assertRegex(self.run_tool("check", "nobody", code=kind == "CHECK_WITH"), says)
         source.write_text(SOURCE)
 
+    def test_whole_run_with_mixer_comparison(self):
+        said = self.run_tool("runs", "--sound", "--jobs", "1")
+        self.assertRegex(said, r"minute: identical sound, [1-9][0-9]* sample frames, sha256 [0-9a-f]{64}")
+
     def test_whole_runs_and_what_they_reach(self):
         said = self.run_tool("runs")
         self.assertRegex(said, r"minute: the same; \d+ native calls")
@@ -366,6 +370,16 @@ int32_t mix(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e) {
         self.assertRegex(said, r"nobody  4 instructions; no direct caller")
         self.assertIn("8 of 16 functions are called in the 1 recorded runs", said)
         self.assertIn("14 of 16 functions of the game's own are in C", self.run_tool("coverage"))
+
+    def test_only_boot_still_needs_recompilation(self):
+        # With every caller's dependencies met but no game_main yet, runs
+        # must still enter the executable at the original start address.
+        source = self.game.root / "port" / "items.c"
+        source.write_text(SOURCE + MAIN.split("void game_main")[0])
+        try:
+            self.assertRegex(self.run_tool("runs"), r"minute: the same; \d+ native calls")
+        finally:
+            source.write_text(SOURCE)
 
     def test_a_whole_run_with_nothing_recompiled(self):
         header, source = self.game.root / "port" / "items.h", self.game.root / "port" / "items.c"

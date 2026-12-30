@@ -14,6 +14,8 @@ import re
 import shutil
 import subprocess
 import time
+import tempfile
+import wave
 from collections.abc import Callable
 from pathlib import Path
 
@@ -85,6 +87,26 @@ def play(program: Path, arguments: list[str], out: Path) -> None:
     os.replace(part, out)
 
 
+def play_and_listen(program: Path, arguments: list[str], out: Path) -> tuple[str, int]:
+    """Hash the complete recording, including the format. Leave no game audio behind."""
+    with tempfile.TemporaryDirectory(dir=out.parent) as scratch:
+        wav = Path(scratch) / "mix.wav"
+        # Some arguments prepare clean media on iteration (e.g. a blank card).
+        play(program, [*arguments, "--sound", str(wav)], out)
+        try:
+            with wave.open(str(wav), "rb") as recording:
+                frames = recording.getnframes()
+                if not frames:
+                    raise ValueError("empty audio")
+            digest = hashlib.sha256()
+            with wav.open("rb") as f:
+                for block in iter(lambda: f.read(1 << 18), b""):
+                    digest.update(block)
+            return digest.hexdigest(), frames
+        except (OSError, ValueError, EOFError, wave.Error) as exc:
+            raise SystemExit(f"{out.name}: cannot verify mixer output: {exc}") from None
+
+
 def first_difference(a: array.array, b: array.array) -> int | None:
     """the first note that is not the same, by its number"""
     low, high = 0, min(len(a), len(b)) // WORDS
@@ -121,10 +143,14 @@ def compare(name: str, original: Path, ours: Path, show, ask) -> tuple[bool, lis
 def main(game, command, argv):
     parser = argparse.ArgumentParser(prog=f"{game.script} {command}")
     parser.add_argument("--edition")
+    parser.add_argument("--sound", action="store_true",
+                        help="play both runs afresh and compare every byte of the mixed WAV as well")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--frame", type=int, help="show every native call of this frame, in the original and in ours")
     parser.add_argument("what", nargs="*", help="recorded runs; all if there are none")
     args = parser.parse_args(argv)
+    if args.frame is not None and args.sound:
+        parser.error("--sound compares whole runs and cannot be used with --frame")
     edition = game.edition(args.edition)
     watch = build.watch(game, edition)
     symbols = glue.Symbols(game, edition)
@@ -162,11 +188,24 @@ def main(game, command, argv):
     def one(case):
         name, arguments = case
         began, reference = time.time(), kept / f"{name}-{stamp}"
-        if not reference.is_file():
-            play(original, arguments, reference)
-        play(ours, arguments, mine / name)
+        if args.sound:
+            # The regular reference may be cached without audio, or made with
+            # different user assets. A sound check depends on these too.
+            reference = mine / (name + "-reference")
+            before = play_and_listen(original, arguments, reference)
+            after = play_and_listen(ours, arguments, mine / name)
+        else:
+            if not reference.is_file():
+                play(original, arguments, reference)
+            play(ours, arguments, mine / name)
         good, text = compare(name, reference, mine / name, show,
                              lambda which, where, number: who((original, ours)[which], arguments, mine / name, where, number, called))
+        if args.sound:
+            if before != after:
+                good = False
+                text.append(f"{name}: DIFFERENT sound, {before[1]} vs {after[1]} sample frames, {before[0]} vs {after[0]}")
+            else:
+                text.append(f"{name}: identical sound, {before[1]} sample frames, sha256 {before[0]}")
         print("\n".join(text) + f" ({time.time() - began:.0f} s)", flush=True)
         return good
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:

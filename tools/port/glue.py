@@ -486,14 +486,23 @@ def bridge(f: Function, symbol: str | None, stub: tuple[int, int] | None = None)
 
 def entry(f: Function) -> str:
     """what the recompiled game calls when the function is in C"""
-    values = []
+    values, save, aliases = [], [], []
     for i, p in enumerate(f.parameters):
         value = f"c->r[{4 + i}]" if i < 4 else f"port_stacked(c, {i})"
         kind = f"{p.pointee} *" if p.count else p.type
+        # Many functions return their output argument. Converting the host pointer
+        # back to a ref would lose the RAM mirror of the caller's stack. Save the
+        # raw argument before the call, which can use the registers itself.
+        if p.pointer and kind == f.returns:
+            save.append(f"uint32_t address{i} = {value}; ")
+            aliases.append(f"result == port_at(address{i}) ? address{i} : ")
+            value = f"address{i}"
         values.append(f"({kind})port_at({value})" if p.pointer else f"({p.type.removeprefix('const ')}){value}")
     call = f"{f.name}({', '.join(values)})"
     if f.returns == "void":
         body = f"{call};"
+    elif aliases:
+        body = f"{''.join(save)}const void *result = {call}; c->r[2] = {''.join(aliases)}port_address(result);"
     elif f.returns.endswith("*"):
         body = f"c->r[2] = port_address({call});"
     else:

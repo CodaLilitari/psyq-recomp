@@ -59,7 +59,7 @@ static void tell(uint32_t what) {
     void *way[64];
     fprintf(stderr, "AT %08x", what);
     for (int i = 4; caller && i < 8; i++) fprintf(stderr, " %08x", caller->r[i]);
-    for (uint32_t i = 0; caller && i < 4; i++) fprintf(stderr, " %08x", *(const uint32_t *)(const void *)(psx_ram + ((caller->r[29] + 16 + 4 * i) & 0x1FFFFCu)));
+    for (uint32_t i = 0; caller && i < 4; i++) fprintf(stderr, " %08x", *(const uint32_t *)(const void *)(psx_ram + ((caller->r[29] + 16 + 4 * i) & psx_ram_mask & ~3u)));
     fputs("\n", stderr);
     telling = 1;
     if (caller && native_now >= 0) given(caller, (unsigned)native_now);
@@ -129,13 +129,17 @@ static uint32_t given(const psx_cpu *c, unsigned which) {
     uint32_t h = 2166136261u;
     for (unsigned i = 0; i < 4 + SPY_STACKED; i++) {
         if (!(takes >> i & 1)) continue;
-        uint32_t a = i < 4 ? c->r[4 + i] : *(const uint32_t *)(const void *)(psx_ram + ((c->r[29] + 4 * i) & 0x1FFFFCu));
+        uint32_t a = i < 4 ? c->r[4 + i] : *(const uint32_t *)(const void *)(psx_ram + ((c->r[29] + 4 * i) & psx_ram_mask & ~3u));
         uint32_t bytes = s && i < s->count ? s->bytes[i] & 0xFFFFu : 0;
         if (s && i < s->count && s->bytes[i] & PORT_CONSTANT) bytes = port_looks_at(spy_natives[which].address, i, c->r[4], bytes);
-        if (s && i < s->count && s->bytes[i] & PORT_STRING) bytes = a ? (uint32_t)strnlen((const char *)psx_ram + (a & 0x1FFFFFu), 80) : 0;
+        /* A game may enable a second 2 MiB for added characters or levels.
+         * Follow the same mapping the callee sees, even near the upper edge. */
+        uint32_t offset = a & psx_ram_mask, available = psx_ram_size() - offset;
+        if (s && i < s->count && s->bytes[i] & PORT_STRING)
+            bytes = a ? (uint32_t)strnlen((const char *)psx_ram + offset, available < 80 ? available : 80) : 0;
         if (!bytes || !a) h = mix(h, a);
-        else if (s->bytes[i] & PORT_CONSTANT && (a & 0x1FFFFFu) + bytes <= 0x200000u) {
-            const uint8_t *what = psx_ram + (a & 0x1FFFFFu);
+        else if (s->bytes[i] & PORT_CONSTANT && bytes <= available) {
+            const uint8_t *what = psx_ram + offset;
             const uint64_t pads = s->pads[i] | port_ignores(spy_natives[which].address, i, what);
             h = hash_bytes(h, what, bytes, pads);
             if (telling) {

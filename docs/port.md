@@ -58,6 +58,10 @@ int32_t rsin(int32_t angle) { return psyq_rsin(angle); }
 - **[test_psyq.py](../tests/test_psyq.py)** keeps it that way without a game. Its checksums are the library's own, those of *Special Forces* (SLUS_008.24). Another game may have another version. [psyq_probe.c](../tests/psyq_probe.c) says how to print that one's.
 - **Not all functions are there**, only those that a port has needed so far. The next ones are written the same way ([AGENTS.md](../AGENTS.md#how-a-replacement-is-written)).
 
+### Selecting a rotation convention
+
+The US `SLUS_005.62` black-box comparisons exposed a second convention in the matrix functions. A quarter turn is reflected around entry 1023 there. The `psyq_rot_matrix_1023`, `psyq_rot_matrix_zyx_1023` and `psyq_rot_axis_1023` entry points keep that choice local to the game. The previous functions and standalone sine and cosine retain their existing results. [The small library test](../tests/test_psyq.py) covers this version, including axis order, local and world scaling, matrix registers, and textured packets with and without a window. Its [probe](../tests/psyq_probe.c) uses synthetic inputs.
+
 ## The tools
 
 `python3 -B tools/GAME_port.py COMMAND`. What they make from the game stays in a work folder outside of the checkout.
@@ -115,6 +119,10 @@ If every captured call comes out the same, `check` says that the function is `DI
 The two would take different time, since C costs none, and then a game does other things. So in these builds only native functions take time, always the same for a call. Interrupts come at the same moments then, whatever the code in between is made of.
 
 **What nobody has set** is the other thing that differs. The original finds in it what others have left on the stack, and C has no such stack. So in whole runs the original finds 0 there: in all of its own part of the stack as a function begins, and in memory that the game gives out (`gives_memory` in the script, `port_fresh` in the C). Where C has a better answer than 0, it says so, `UNSET(here->y)`, and has 0 only in whole runs.
+
+Use `runs --sound` to compare the complete mixed WAV as well. Each side plays anew, including the reference, so a replaced user sound bank cannot reuse a previous recording. The command reports sample frames and SHA-256, removes its temporary recordings, and fails on an empty, missing or different recording. A match measures agreement. To show that a particular effect is audible, also check what the game actually submitted to the mixer.
+
+For a native call with a selector inside a constant structure, a game may provide `port/allowed.c` with `port_ignores` as declared in [port.h](../runtime/port.h). Both programs use it. Keep the selector and every selected byte in the comparison. The remaining fields of a stack record can contain data the called routine never consults.
 
 **When a run differs**, `runs` shows the first call that does, who makes it in each of the two, and with what:
 
