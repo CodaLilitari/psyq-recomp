@@ -75,6 +75,16 @@ void psyq_init_geom(void);
 /* Fog that begins at one depth and is full at another, for a screen that far from the eye. It has to be 100 deep at least, or
  * nothing changes. The library stops the program if the distance is 0; this changes nothing. */
 void psyq_set_fog_near_far(int32_t begins, int32_t full, int32_t distance);
+/* With only one fog plane the other is five times nearer or farther.
+ * Callers own the stack so separate game instances do not share it. */
+void psyq_set_fog_near(int32_t near_depth, int32_t distance);
+void psyq_set_fog_far(int32_t far_depth, int32_t distance);
+typedef struct psyq_matrix_stack {
+    uint32_t bytes; /* offset of the next slot, relative to matrix */
+    psyq_matrix matrix[20];
+} psyq_matrix_stack;
+void psyq_push_matrix(psyq_matrix_stack *stack);
+void psyq_pop_matrix(psyq_matrix_stack *stack);
 void psyq_set_rot_matrix(const psyq_matrix *m);
 void psyq_set_light_matrix(const psyq_matrix *m);
 void psyq_set_color_matrix(const psyq_matrix *m);
@@ -98,6 +108,14 @@ uint32_t *psyq_divide_f4(const int16_t *const corners[4], uint32_t color, uint32
                          int32_t width, int32_t height);
 
 /* ---- libgpu: what the GPU is given (psyq_gpu.c) ----------------------------------------------------------------------- */
+
+/* A TIM has an optional colour table and one pixel block. Offsets are
+ * relative to the start of this image. A missing table has zero offsets.
+ * Returns the byte offset of the next image, or zero on an invalid header. */
+typedef struct psyq_tim {
+    uint32_t mode, clut_rect, clut_data, pixel_rect, pixel_data;
+} psyq_tim;
+uint32_t psyq_read_tim(const void *source, uint32_t available, psyq_tim *image);
 
 typedef struct psyq_rect { int16_t x, y, w, h; } psyq_rect;
 typedef struct psyq_draw_env {                          /* where and how the GPU draws: Sony's DRAWENV */

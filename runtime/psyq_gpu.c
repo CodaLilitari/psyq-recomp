@@ -130,3 +130,31 @@ void psyq_set_draw_tpage(void *packet, int32_t draw_shown, int32_t dither, uint3
     ((uint8_t *)packet)[WORDS] = 1;
     set_word(packet, 1, draw_mode(draw_shown, dither, texture_page));
 }
+
+/* TIM's block lengths include their own length word and the rectangle
+ * preceding the colour or pixel data. No assumption about host alignment. */
+static uint32_t tim_word(const uint8_t *p) {
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+uint32_t psyq_read_tim(const void *source, uint32_t available, psyq_tim *image) {
+    const uint8_t *p = (const uint8_t *)source;
+    if (!p || !image || available < 8 || tim_word(p) != 16) return 0;
+    psyq_tim result = {tim_word(p + 4), 0, 0, 0, 0};
+    uint32_t offset = 8;
+    for (int clut = !!(result.mode & 8); clut >= 0; --clut) {
+        if (available - offset < 12) return 0;
+        uint32_t size = tim_word(p + offset);
+        if (size < 12 || size > available - offset) return 0;
+        if (clut) {
+            result.clut_rect = offset + 4;
+            result.clut_data = offset + 12;
+        } else {
+            result.pixel_rect = offset + 4;
+            result.pixel_data = offset + 12;
+        }
+        offset += size;
+    }
+    *image = result;
+    return offset;
+}

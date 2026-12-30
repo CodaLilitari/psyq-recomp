@@ -350,6 +350,20 @@ void psyq_read_rot_matrix(psyq_matrix *result) {
     memcpy(result, words, sizeof words);
 }
 
+void psyq_push_matrix(psyq_matrix_stack *stack) {
+    if (stack->bytes >= sizeof stack->matrix || stack->bytes % sizeof(psyq_matrix)) return;
+    psyq_read_rot_matrix(&stack->matrix[stack->bytes / sizeof(psyq_matrix)]);
+    stack->bytes += sizeof(psyq_matrix);
+}
+
+void psyq_pop_matrix(psyq_matrix_stack *stack) {
+    if (!stack->bytes || stack->bytes > sizeof stack->matrix || stack->bytes % sizeof(psyq_matrix)) return;
+    stack->bytes -= sizeof(psyq_matrix);
+    const psyq_matrix *m = &stack->matrix[stack->bytes / sizeof(psyq_matrix)];
+    psyq_set_rot_matrix(m);
+    psyq_set_trans_matrix(m);
+}
+
 /* The product of a and b is a applied to each column of b. */
 static void product(const psyq_matrix *a, const psyq_matrix *b, psyq_matrix *result) {
     int16_t columns[3][3];
@@ -429,6 +443,18 @@ void psyq_init_geom(void) {
 }
 
 /* The GTE makes depth_cue = DQA * distance / depth + DQB, with 4096 for all fog. */
+/* With a fixed 5:1 ratio there is one intercept. Unlike NearFar these
+ * two variants divide toward zero, then write the low 16 bits of DQA. */
+static void one_plane_fog(int32_t depth, uint32_t factor, int32_t distance) {
+    if (!distance) return;
+    int32_t numerator = (int32_t)(0u - (uint32_t)depth * factor);
+    gte_set_control(GTE_DQA, (uint32_t)((int64_t)numerator / distance));
+    gte_set_control(GTE_DQB, 5 * ONE / 4 * ONE);
+}
+
+void psyq_set_fog_far(int32_t depth, int32_t distance) { one_plane_fog(depth, 64, distance); }
+void psyq_set_fog_near(int32_t depth, int32_t distance) { one_plane_fog(depth, 320, distance); }
+
 void psyq_set_fog_near_far(int32_t begins, int32_t full, int32_t distance) {
     int32_t deep = full - begins;
     if (deep < 100 || !distance) return;

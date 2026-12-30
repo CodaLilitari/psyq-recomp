@@ -67,6 +67,18 @@ class Psyq(unittest.TestCase):
         self.assertTrue(found)
         return found
 
+    def test_planes_transform_stack_and_image_stream(self):
+        # Observed at the US Teras Kasi entry points with made-up arguments.
+        # Empty pops and truncated or overflowing blocks have defined safe results.
+        rows = [row.split() for row in self.ask("planes").splitlines()]
+        self.assertEqual(rows[0], "20010 40020 60030 80040 50 c0060 e0070 100080".split())
+        self.assertEqual(rows[1], "10001 20002 30003 40004 5 60006 70007 80008".split())
+        self.assertEqual(rows[2], rows[1])
+        self.assertEqual([list(map(int, line)) for line in rows[3:8]], [
+            [far, 20971520, near, 20971520]
+            for far, near in [(-2304, -11520), (-25, -127), (49, 246), (-497, -2486), (0, 0)]])
+        self.assertEqual(rows[8:], ["72 9 12 20 56 64".split(), "24 2 0 0 12 20".split()])
+
     def test_earlier_turns_and_packets(self):
         # Compare outputs of the two orders, the same-buffer transpose, and
         # drawing with and without a window against calls on SLUS_005.62.

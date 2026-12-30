@@ -440,12 +440,68 @@ static void print_start(void) {
     printf("were on %d, then %d, SR %08x\n", first, second, port_cpu->cop0[COP0_SR]);
 }
 
+#ifndef ANOTHER_LIBRARY
+static void print_planes(void) {
+    psyq_matrix_stack saved = {0};
+    for (int n = 1; n <= 2; ++n) {
+        for (int i = 0; i < 8; ++i)
+            gte_set_control(i, (n == 1 ? 0x10001u : 0x20010u) * (i + 1));
+        psyq_push_matrix(&saved);
+        if (saved.bytes != (uint32_t)n * 32u ||
+            (char *)&saved.matrix[n - 1] - (char *)&saved != 4 + (n - 1) * 32) {
+            puts("unexpected matrix stack layout");
+            return;
+        }
+    }
+    for (int i = 0; i < 8; ++i) gte_set_control(i, 0);
+    for (int n = 0; n < 3; ++n) {
+        psyq_pop_matrix(&saved);
+        if (saved.bytes != (n == 0 ? 32u : 0u) || saved.matrix[1].m[0][0] != 0x10) {
+            puts("invalid matrix cursor or overwritten save");
+            return;
+        }
+        for (int i = 0; i < 8; ++i) printf("%x ", gte_get_control(i));
+        puts("");
+    }
+    static const int32_t inputs[][2] = {{18432,512}, {128,321}, {-383,497}, {777,100}, {0,512}};
+    for (int i = 0; i < 5; ++i) {
+        psyq_set_fog_far(inputs[i][0], inputs[i][1]);
+        printf("%d %d ", (int)gte_get_control(GTE_DQA), (int)gte_get_control(GTE_DQB));
+        psyq_set_fog_near(inputs[i][0], inputs[i][1]);
+        printf("%d %d\n", (int)gte_get_control(GTE_DQA), (int)gte_get_control(GTE_DQB));
+    }
+
+    uint8_t stream[101] = {0};
+    uint8_t *p = stream + 1;    /* exercise unaligned input */
+    p[0] = 16; p[4] = 9; p[8] = 44; p[52] = 20;
+    p[72] = 16; p[76] = 2; p[80] = 16;
+    psyq_tim image = {0};
+    for (int i = 0; i < 2; ++i) {
+        uint32_t size = psyq_read_tim(p, 96 - (uint32_t)(p - stream - 1), &image);
+        printf("%u %u %u %u %u %u\n", size, image.mode, image.clut_rect,
+               image.clut_data, image.pixel_rect, image.pixel_data);
+        p += size;
+    }
+    p = stream + 1;
+    for (int i = 0; i < 72; ++i)
+        if (psyq_read_tim(p, (uint32_t)i, &image)) exit(2);
+    p[8] = 0;
+    if (psyq_read_tim(p, 96, &image)) exit(3);
+    memset(p + 8, 255, 4);
+    if (psyq_read_tim(p, 96, &image)) exit(4);
+    if (image.mode != 2 || image.pixel_data != 20) exit(5);
+}
+#endif
+
 int main(int argc, char **argv) {
     const char *name = argc > 1 ? argv[1] : "";
     static const char *const vectors[] = {"vector_normal", "vector_normal_s", "vector_normal_ss"};
     static const char *const products[] = {"mul_matrix0", "mul_matrix", "mul_matrix2", "apply_matrix_sv", "apply_matrix_lv"};
     int known = 1;
     library_begin();
+#ifndef ANOTHER_LIBRARY
+    if (!strcmp(name, "planes")) { print_planes(); return 0; }
+#endif
     if (!strcmp(name, "early")) { print_early(); return 0; }
     if (!strcmp(name, "numbers")) { print_numbers(); return 0; }
     if (!strcmp(name, "vectors")) { print_vectors(); print_surface(); return 0; }
