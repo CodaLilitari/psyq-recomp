@@ -141,6 +141,21 @@ python -B recomp/psxport.py PORT --out generated/ --config config/game.json --ov
 
 The game's data still comes from the player's disc, at run time: the executable is loaded for its tables and texts, and the overlays for theirs. A package can have the finished program in it then ([packaging](packaging.md)), and setup takes seconds.
 
+## When the program fails
+
+Recompiled code stops with a message before it does any harm. C is a program like any other: an address that is none, or a division by 0, ends it. The log then says where that was ([failure.h](../runtime/failure.h)). Here a pointer of *Special Forces*' sound driver was broken on purpose:
+
+```
+failure: no memory is at 0x1d
+  in chip_track_stop+0x5a (player+0xc9e8a)
+  from player+0x9f4c7
+  from track_stop+0xb3 (player+0x114f63)
+  ...
+The game failed in chip_track_stop, in frame 8027: no memory is at 0x1d. Please report it with this log.
+```
+
+The names come from the port's headers, so a program without symbols has them as well. The last line is the one that a launcher shows. It works on Windows and Linux, also on the stacks that a game's own processes get. If the runtime stops the C, for example because something is missing, `called from` gives the same names.
+
 ## Getting a game started
 
 1. The game has to run natively up to its library boundary, with recorded runs that show much of it.

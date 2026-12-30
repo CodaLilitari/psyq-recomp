@@ -400,6 +400,7 @@ static int run_guest(void) {
 
 static int SDLCALL guest_thread(void *unused) {
     (void)unused;
+    psx_watch_failures();                                   /* this thread has a stack of its own */
     int result = run_guest();
     if (net_log_file && finish_output(net_log_file, arg_net_log)) result = PSX_RUN_ERROR;
     SDL_SetAtomicInt(&guest_done, 1);
@@ -680,6 +681,7 @@ static int comfortable_scale(int unit_w) {
 }
 
 int main(int argc, char **argv) {
+    psx_watch_failures();
     psx_quiet_allowed = 1;           /* a still picture is not a fault here: whoever plays decides */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--agent")) return run_agent(argc, argv, 0);
@@ -1080,6 +1082,7 @@ int main(int argc, char **argv) {
                 snprintf(title, sizeof title, "%s — stopped: %s at %08x: %s", arg_title,
                          psx_stop_name(guest_stop), psx_last_run.stop_pc, psx_last_run.message);
                 SDL_SetWindowTitle(window, title);
+                if (psx_last_run.chain[0]) fprintf(stderr, "called from: %s\n", psx_last_run.chain);
                 fprintf(stderr, "stop: %s at %08x: %s\n", psx_stop_name(guest_stop),
                         psx_last_run.stop_pc, psx_last_run.message);
             }

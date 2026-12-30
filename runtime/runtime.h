@@ -42,6 +42,11 @@ int psx_fiber_finished(const psx_fiber *fiber);                  /* its entry ha
 extern int psx_stop_pending;
 PSX_NORETURN void psx_stop_leave(void);
 
+/* failure.h: if the program itself fails (an address that is none, a division by 0), it says on stderr where that was. For the
+ * thread that calls this, and on Windows for all. */
+void psx_watch_failures(void);
+void psx_name_callers(char *out, size_t size);                   /* "this < that": the game's functions that are being called */
+
 /* ---- logging ------------------------------------------------------------------------------------ */
 extern FILE *psx_trace;              /* every BIOS call and register access, repeats folded; may be NULL */
 extern int psx_trace_reads;          /* also write register reads to the trace (they still count as progress) */
@@ -54,6 +59,11 @@ void psx_note_progress(void);        /* I/O write, BIOS call: resets the wait de
 void psx_register_functions(const psx_function *table, unsigned count);
 psx_func psx_find_function(uint32_t address);
 uint32_t psx_function_owner(uint32_t address);   /* nearest registered function start at or below */
+/* Which function begins at or below a place in the program itself: `name` is NULL for a recompiled one. A port's port_glue.c
+ * makes those known that are in C. */
+typedef struct psx_code { const void *start; uint32_t address; const char *name; } psx_code;
+psx_code psx_code_at(const void *place);
+void psx_code_known(const psx_code *known, unsigned count);
 /* A native function that answers calls to `address` (BIOS vectors, game overrides). */
 typedef void (*psx_native)(psx_cpu *c, uint32_t address, uint32_t pc);
 void psx_register_native(uint32_t address, psx_native native);

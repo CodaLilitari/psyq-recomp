@@ -9,6 +9,9 @@
  * instead of longjmp-ing across stacks; psx_fiber_switch, finding itself back on the main fiber
  * with a stop pending, leaves the run through psx_stop_leave.
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1            /* for failure.h: the state of the processor, the program's files */
+#endif
 #if !defined(_WIN32)
 #ifndef _XOPEN_SOURCE
 #define _XOPEN_SOURCE 700        /* ucontext on glibc and macOS */
@@ -29,6 +32,12 @@
 #include <windows.h>
 #else
 #include <ucontext.h>
+#if defined(__has_include)
+#if __has_include(<execinfo.h>)
+#include <execinfo.h>
+#define HAS_BACKTRACE 1
+#endif
+#endif
 #endif
 
 enum { PSX_FIBER_STACK_BYTES = 512 * 1024 };
@@ -149,3 +158,5 @@ void psx_fiber_switch(psx_fiber *to) {
 }
 
 int psx_fiber_finished(const psx_fiber *fiber) { return fiber && fiber->finished; }
+
+#include "failure.h"
