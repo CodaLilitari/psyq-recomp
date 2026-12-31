@@ -284,6 +284,9 @@ static void on_frame(uint64_t frame) {
         psx_gpu_hw_display_info area;
         psx_gpu_read_display(scratch, &w, &h);
         psx_gpu_get_display_info(&area);
+        /* A game switches the display off while video memory holds no picture, as behind a movie. */
+        if (area.disabled)
+            for (uint32_t i = 0; i < w * h; i++) scratch[i] = 0xFF000000u;
         SDL_LockMutex(lock);
         memcpy(framebuf, scratch, (size_t)w * h * 4);
         fb_w = w;

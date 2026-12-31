@@ -100,6 +100,14 @@ void port_fresh(void *memory, uint32_t bytes);
 #define UNSET(better) (better)
 #endif
 
+/* How often a loop asks a native function for something before it gives up. A call takes 200 cycles here (port.c), often far more
+ * than on the console, so the original's number would take too long. Where the two are compared, both ask alike. */
+#if defined PSX_FREE || defined SPY_REPLAY
+#define TRIES(original, better) (original)
+#else
+#define TRIES(original, better) (better)
+#endif
+
 /* The game has just put the overlay of that name in its place. Where nothing is recompiled there is no other way to tell which of
  * those that share a place is there. */
 void port_overlay_loaded(const char *name);
