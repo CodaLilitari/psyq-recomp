@@ -9,8 +9,8 @@
 
 enum { END_OF_BLOCK = 0xFE00, BLOCKS = 6 };             /* of a macroblock: one for Cr, one for Cb, and four for the light */
 
-/* Halfwords, the highest bit first */
-typedef struct stream { const uint16_t *next; uint64_t bits; unsigned count, exhausted; } stream;
+/* Halfwords, the highest bit first. In a scrambled movie each of them is XORed with the key. */
+typedef struct stream { const uint16_t *next; uint64_t bits; unsigned count, exhausted; uint16_t key; } stream;
 
 /* The next bits, 32 at most */
 static uint32_t peek(stream *s, unsigned count) {
@@ -20,7 +20,7 @@ static uint32_t peek(stream *s, unsigned count) {
             s->exhausted = 1;
             break;
         }
-        s->bits |= (uint64_t)*s->next++ << (48 - s->count);
+        s->bits |= (uint64_t)(uint16_t)(*s->next++ ^ s->key) << (48 - s->count);
     }
     return (uint32_t)(s->bits >> (64 - count));
 }
@@ -105,14 +105,19 @@ static int32_t next_difference(stream *s, int is_light) {
 
 /* ---- a frame ------------------------------------------------------------------------------------------------------------ */
 
-static void unpack(const uint16_t *frame, uint16_t *codes, int trailing_block) {
-    enum { WORDS, COMMAND, SCALE, VERSION, HEAD };
+enum { WORDS, COMMAND, SCALE, VERSION, HEAD };
+/* What follows the codes: ends of blocks up to the number that the head tells the MDEC, or 64 of them, from the next whole word on
+ * or at once */
+enum ending { AS_TOLD, BLOCK_OF_WORDS, BLOCK_AT_ONCE };
+
+/* `version` is 0 where the head says it */
+static void unpack(const uint16_t *frame, uint16_t *codes, enum ending ending, int version, uint16_t key) {
     enum { LEVEL_BITS = 10 };
     const uint16_t *const end_of_memory = (const uint16_t *)(const void *)(psx_ram + psx_ram_size());
     if (frame > end_of_memory - HEAD || codes > end_of_memory - 2) return;
-    const int differences = frame[VERSION] >= 3;
+    const int differences = (version ? version : frame[VERSION]) >= 3;
     const uint32_t scale = (uint32_t)frame[SCALE] << LEVEL_BITS, words = frame[WORDS];
-    stream s = {frame + HEAD, 0, 0, 0};
+    stream s = {frame + HEAD, 0, 0, 0, key};
     int32_t levels[3] = {0, 0, 0};
     *codes++ = (uint16_t)words;
     *codes++ = frame[COMMAND];
@@ -129,14 +134,18 @@ static void unpack(const uint16_t *frame, uint16_t *codes, int trailing_block) {
     /* Early versions finish the last word and emit a full 32-word
      * block regardless of how many words the transfer requested. */
     uint32_t used = (uint32_t)(codes - start);
-    uint32_t total = trailing_block ? ((used + 1u) & ~1u) + 64u : 2 * words;
+    uint32_t total = ending == AS_TOLD ? 2 * words : (ending == BLOCK_OF_WORDS ? (used + 1u) & ~1u : used) + 64u;
     while (used++ < total && codes < end_of_memory) *codes++ = END_OF_BLOCK;
 }
 
 void psyq_dec_dct_vlc(const uint16_t *frame, uint16_t *codes) {
-    unpack(frame, codes, 0);
+    unpack(frame, codes, AS_TOLD, 0, 0);
 }
 
 void psyq_dec_dct_vlc_block(const uint16_t *frame, uint16_t *codes) {
-    unpack(frame, codes, 1);
+    unpack(frame, codes, BLOCK_OF_WORDS, 0, 0);
+}
+
+void psyq_dec_dct_vlc_scrambled(const uint16_t *frame, uint16_t *codes, int version, uint16_t key) {
+    unpack(frame, codes, version >= 3 ? BLOCK_AT_ONCE : BLOCK_OF_WORDS, version, key);
 }

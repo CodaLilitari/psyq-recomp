@@ -498,6 +498,40 @@ static void print_padding(void) {
     }
 }
 
+/* The same frames plain and scrambled. The head of a scrambled one says a wrong number of codes and a wrong version. */
+static void print_scrambled(void) {
+    static uint16_t plain[64];
+    for (int version = 2; version <= 3; ++version) {
+        for (int ac = 0; ac < 2; ++ac) {
+            const uint16_t key = (uint16_t)(0x5A0F + version);
+            for (int turn = 0; turn < 2; ++turn) {
+                begin_frame(turn ? 1 : 32, 9, turn ? 0xBEEF : version);
+                for (int block = 0; block < 7; ++block) {
+                    if (version == 2) put_bits(0x0F0 + block, 10);
+                    else put_bits(block % 6 < 2 ? 3 : 1, 3);        /* one more than the last of its kind */
+                    if (ac) put_bits(6, 3);
+                    put_bits(1, 6), put_bits(0x1234 + block, 16);
+                    put_bits(2, 2);
+                }
+                put_bits(version == 3 ? 0x3FF : 0x1FF, 10);
+                if (!turn) {
+                    psyq_dec_dct_vlc(frame, codes);
+                    memcpy(plain, codes, sizeof plain);
+                    continue;
+                }
+                for (int i = FRAME_HEAD; i < 200; ++i) frame[i] ^= key;
+                psyq_dec_dct_vlc_scrambled(frame, codes, version, key);
+            }
+            unsigned end = 2, same;
+            while (end < 200 && codes[end]) ++end;
+            unsigned used = end;
+            while (used > 2 && codes[used - 1] == 0xfe00 && codes[used - 2] == 0xfe00) --used;
+            for (same = 1; same < used && codes[same] == plain[same];) ++same;
+            printf("%d %d %u %u %s\n", version, codes[0], used, end - used, same == used ? "same" : "different");
+        }
+    }
+}
+
 static void print_planes(void) {
     psyq_matrix_stack saved = {0};
     for (int n = 1; n <= 2; ++n) {
@@ -559,6 +593,7 @@ int main(int argc, char **argv) {
 #ifndef ANOTHER_LIBRARY
     if (!strcmp(name, "polygons")) { print_polygons(); return 0; }
     if (!strcmp(name, "padding")) { print_padding(); return 0; }
+    if (!strcmp(name, "scrambled")) { print_scrambled(); return 0; }
     if (!strcmp(name, "pads")) { print_pads(); return 0; }
     if (!strcmp(name, "planes")) { print_planes(); return 0; }
 #endif

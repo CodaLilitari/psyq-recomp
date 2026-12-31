@@ -173,6 +173,11 @@ void psyq_dec_dct_vlc(const uint16_t *frame, uint16_t *codes);
  * to a whole word, then 32 more words. The word count sent to the MDEC still comes from the input header. */
 void psyq_dec_dct_vlc_block(const uint16_t *frame, uint16_t *codes);
 
+/* For a game that has scrambled its movies: every halfword behind the head of a frame is XORed with a key. The version in the head
+ * may be scrambled as well, so the game says which it is, 2 or 3. 64 ends of blocks follow the codes, in version 2 from the next
+ * whole word on. Seen on SLUS_005.62, whose movies are all of version 3. */
+void psyq_dec_dct_vlc_scrambled(const uint16_t *frame, uint16_t *codes, int version, uint16_t key);
+
 /* ---- libspu (psyq_spu.c) ---------------------------------------------------------------------------------------------- */
 
 /* Begins a list of what is free in the sound chip's memory, for a number of blocks: a first entry of two words, which are where

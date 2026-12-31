@@ -81,6 +81,13 @@ class Psyq(unittest.TestCase):
         self.assertEqual(self.ask("padding").splitlines(),
                          [f"{n} 3800 c00 {tail}" for tail in ("fe00 68 65", "1 70 66") for n in (1, 8, 64)])
 
+    def test_scrambled_frames(self):
+        # Whatever the head says, the codes are those of the plain frame. The version decides where the 64 ends begin.
+        rows = [row.split() for row in self.ask("scrambled").splitlines()]
+        self.assertEqual([(row[0], row[1], row[4]) for row in rows], [(v, "1", "same") for v in "2233"])
+        for version, _, used, ends, _ in rows:
+            self.assertEqual(int(ends), 64 + (int(used) % 2 if version == "2" else 0))
+
     def test_pad_and_card_bios_protocol(self):
         # Independent port sizes, a second-slot clear and clobbered argument registers.
         calls = self.ask("pads").replace("BIOS function ", "").replace("system call ", "SYS ").splitlines()
