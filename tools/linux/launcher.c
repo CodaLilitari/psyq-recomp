@@ -53,6 +53,9 @@ typedef struct options {
 #endif
 #ifdef GAME_PICTURE
     bool widescreen, plain_3d, smooth_textures, fullscreen;
+#ifdef GAME_SKIP_MOVIES
+    bool skip_movies;
+#endif
     const char *res_scale;
 #ifdef GAME_DISPLAY
     const char *display;
@@ -148,6 +151,9 @@ static const char *parse(int argc, char **argv, options *o) {
 #ifdef GAME_PICTURE
         {"--widescreen", &o->widescreen}, {"--smooth-textures", &o->smooth_textures}, {"--fullscreen", &o->fullscreen},
         {"--plain-3d", &o->plain_3d},
+#ifdef GAME_SKIP_MOVIES
+        {"--skip-movies", &o->skip_movies},
+#endif
 #endif
 #ifdef GAME_ADDON
         {"--" GAME_ADDON, &o->addon}, {"--build-" GAME_ADDON, &o->build_addon},
@@ -307,6 +313,9 @@ static void add_player_options(const options *o) {
     if (o->plain_3d) add("--plain-3d");
     if (o->smooth_textures) add("--smooth-textures");
     if (o->fullscreen) add("--fullscreen");
+#ifdef GAME_SKIP_MOVIES
+    if (o->skip_movies) add("--skip-movies");
+#endif
 #endif
 #ifdef GAME_ADDON
     if (o->addon) add("--" GAME_ADDON);
@@ -457,7 +466,7 @@ static const char *next_program[SDL_arraysize(arguments)];  /* the new release's
 static char next_path[PATH + 256];
 
 #ifdef GAME_PICTURE
-static struct { bool widescreen, plain_3d, smooth_textures, fullscreen; int sharpness, display; } picture = {.sharpness = 2};
+static struct { bool widescreen, plain_3d, smooth_textures, fullscreen, skip_movies; int sharpness, display; } picture = {.sharpness = 2};
 #endif
 
 #ifdef GAME_ADDON
@@ -555,6 +564,9 @@ static bool save_settings(void) {
 #ifdef GAME_DISPLAY
     fprintf(f, "display=%s\n", displays[picture.display]);
 #endif
+#ifdef GAME_SKIP_MOVIES
+    fprintf(f, "movies=%s\n", picture.skip_movies ? "off" : "on");
+#endif
 #endif
 #ifdef GAME_ADDON
     fprintf(f, GAME_ADDON "=%s\n", addon.on ? "on" : "off");
@@ -602,7 +614,12 @@ static void load_settings(options *o) {
     if (f) fclose(f);
     automatic = !strcmp(lines[2], "check-updates");
 #ifdef GAME_NATIVE
-    for (int i = 0; i < 12; i++) if (!strcmp(lines[i], "c-port=on")) o->c_port = true;
+    bool chosen = o->c_port;
+    for (int i = 0; i < 12; i++) {
+        if (!strcmp(lines[i], "c-port=on")) o->c_port = true;
+        if (!strncmp(lines[i], "c-port=", 7)) chosen = true;
+    }
+    if (!chosen && !installed) o->c_port = true;                /* what a new installation begins with */
 #endif
 #ifdef GAME_EDITIONS
     load_edition(o, lines);
@@ -613,6 +630,10 @@ static void load_settings(options *o) {
     load_picture(lines[at], o);
 #ifdef GAME_DISPLAY
     load_display(lines, 12, o);
+#endif
+#ifdef GAME_SKIP_MOVIES
+    picture.skip_movies = o->skip_movies;
+    for (int i = 0; i < 12; i++) if (!strcmp(lines[i], "movies=off")) picture.skip_movies = true;
 #endif
 #endif
 #ifdef GAME_ADDON
@@ -635,6 +656,9 @@ static options selected(void) {
     o.res_scale = res_scales[picture.sharpness];
 #ifdef GAME_DISPLAY
     o.display = displays[picture.display];
+#endif
+#ifdef GAME_SKIP_MOVIES
+    o.skip_movies = picture.skip_movies;
 #endif
 #endif
 #ifdef GAME_ADDON
@@ -866,7 +890,7 @@ static void main_page(void) {
     int still = busy ? DISABLED : 0;
     write_text(choosing ? installed ? "Change your files" : "One-time setup" : "Ready to play", 40, top + 19, 440, 24, 1, GAME_TEXT);
 #ifdef GAME_NATIVE
-    if (check_box(GAME_NATIVE, 286, top + 2, 220, 32, c_port, !busy)) {
+    if (check_box(GAME_NATIVE, 286, top + 2, 110, 32, c_port, !busy)) {
         c_port = !c_port;
         usual_status();
         if (!save_settings()) snprintf(check_status, sizeof check_status, "Could not save preferences. Check folder permissions.");
@@ -890,9 +914,7 @@ static void main_page(void) {
 #else
     const char *intro = "Your disc is installed on this PC. Choose your players, then press Play.";
 #ifdef GAME_NATIVE
-    intro = c_port
-        ? "Native C starts at the title. For online matches, both players must choose Native C."
-        : "Classic includes movies. For online matches, both players must choose Classic.";
+    intro = c_port ? GAME_NATIVE_TEXT : GAME_CLASSIC_TEXT;
 #endif
     write_text(choosing ? GAME_NEED : intro,
                40, top + 53, 768, 14, 0, GAME_SOFT);
@@ -1013,7 +1035,11 @@ static void controls_page(void) {
         write_text(other[i], 609, y, 200, 14, 0, GAME_TEXT);
     }
     write_text("GAMEPADS", 40, top + 238, 185, 13, 1, GAME_ACCENT);
+#ifdef GAME_SKIP_MOVIES
+    write_text("Move with the D-pad or left stick. Press Start or Menu to begin or to skip a movie.", 40, top + 263, 768, 14, 0, GAME_SOFT);
+#else
     write_text("Move with the D-pad or left stick. Press Start or Menu to begin.", 40, top + 263, 768, 14, 0, GAME_SOFT);
+#endif
     write_text("The bottom, right, left and top buttons correspond to Cross, Circle, Square and Triangle.", 40, top + 284, 768, 14, 0, GAME_SOFT);
     if (button("Back", 40, top + 312, 127, 44, 0)) show(MAIN);
 }
@@ -1033,7 +1059,8 @@ static void picture_page(void) {
     write_text("Picture", 40, top + 19, 400, 24, 1, GAME_TEXT);
     write_text("All of this only changes what you see. The game, its timing and your saves stay the same.", 40, top + 54, 768, 14, 0, GAME_SOFT);
     write_text("SCREEN", 40, top + 90, 220, 12, 1, GAME_ACCENT);
-    const char before[] = {picture.widescreen, picture.plain_3d, picture.smooth_textures, picture.fullscreen, (char)picture.sharpness, (char)picture.display};
+    const char before[] = {picture.widescreen, picture.plain_3d, picture.smooth_textures, picture.fullscreen, (char)picture.sharpness, (char)picture.display,
+                           picture.skip_movies};
 #ifdef GAME_DISPLAY                         /* screen and sharpness share a row, to make room for it */
     static const char *const names[] = {GAME_DISPLAY_NAMES};
     write_text("SHARPNESS", 432, top + 90, 220, 12, 1, GAME_ACCENT);
@@ -1046,10 +1073,19 @@ static void picture_page(void) {
     rows(shapes, 2, top + 103, picture.widescreen, true, set_shape);
     rows(sharpness, 4, top + 182, picture.sharpness, true, set_sharpness);
 #endif
-    if (check_box("Steady 3D", 40, top + 236, 180, 32, !picture.plain_3d, true)) picture.plain_3d = !picture.plain_3d;
-    if (check_box("Smooth textures", 298, top + 236, 180, 32, picture.smooth_textures, true)) picture.smooth_textures = !picture.smooth_textures;
-    if (check_box("Full screen", 556, top + 236, 180, 32, picture.fullscreen, true)) picture.fullscreen = !picture.fullscreen;
-    const char after[] = {picture.widescreen, picture.plain_3d, picture.smooth_textures, picture.fullscreen, (char)picture.sharpness, (char)picture.display};
+#ifdef GAME_SKIP_MOVIES
+    const float column = 194;
+#else
+    const float column = 258;
+#endif
+    if (check_box("Steady 3D", 40, top + 236, 176, 32, !picture.plain_3d, true)) picture.plain_3d = !picture.plain_3d;
+    if (check_box("Smooth textures", 40 + column, top + 236, 176, 32, picture.smooth_textures, true)) picture.smooth_textures = !picture.smooth_textures;
+    if (check_box("Full screen", 40 + 2 * column, top + 236, 176, 32, picture.fullscreen, true)) picture.fullscreen = !picture.fullscreen;
+#ifdef GAME_SKIP_MOVIES
+    if (check_box(GAME_SKIP_MOVIES, 40 + 3 * column, top + 236, 176, 32, picture.skip_movies, true)) picture.skip_movies = !picture.skip_movies;
+#endif
+    const char after[] = {picture.widescreen, picture.plain_3d, picture.smooth_textures, picture.fullscreen, (char)picture.sharpness, (char)picture.display,
+                          picture.skip_movies};
     if (memcmp(before, after, sizeof before)) save_settings();
     write_text(GAME_PICTURE, 40, top + 283, 768, 14, 0, GAME_SOFT);
     if (button("Back", 40, top + 306, 127, 47, 0)) show(MAIN);
@@ -1503,7 +1539,10 @@ static void help(void) {
     puts(GAME_ADDON_HELP);
 #endif
 #ifdef GAME_NATIVE
-    puts("  --native                     Start at the title in native C, without movies");
+    puts("  --native                     Use " GAME_NATIVE " instead of Classic");
+#endif
+#ifdef GAME_SKIP_MOVIES
+    puts(GAME_SKIP_MOVIES_HELP);
 #endif
 }
 

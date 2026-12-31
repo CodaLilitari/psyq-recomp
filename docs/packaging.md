@@ -43,7 +43,7 @@ ports={"slus_00824": psxpackage.Port(config="config/slus_00824.json", sources=("
 A project can pass both `sources` and `ports` for one disc. For example, [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/tools/package_windows.py) supplies objects for Classic and builds `motk-native` from C on the build host. Its setup uses one copy of the disc data. A player who selects Native C first can add Classic later from those files.
 
 - Give each program a distinct name. List the translated target in `TARGETS` and the finished one in `FINISHED`. [test_psxpackage.py](../tests/test_psxpackage.py) exercises the two kinds of build.
-- In the shared [Linux launcher](../tools/linux/launcher.c), define `GAME_NATIVE` as the checkbox label. The launcher remembers `c-port=on` and forwards `--native` for local and online play. The project's Windows launcher and setup script must handle that choice too. Leave the macro undefined for a single engine.
+- In the shared [Linux launcher](../tools/linux/launcher.c), define `GAME_NATIVE` as the checkbox label, and `GAME_NATIVE_TEXT` and `GAME_CLASSIC_TEXT` as a sentence about each player. The launcher remembers `c-port=on` or `c-port=off` and forwards `--native` for local and online play. A new installation begins with the finished player. Whoever has a game installed and has not chosen yet keeps Classic. The project's Windows launcher and setup script must handle that choice too. Leave the macro undefined for a single engine.
 - A game whose two simulations differ can give one a distinct ID with `psx_net_extension` before starting the session. Check a mixed pair as well as two matching peers.
 
 ## One launcher of the port's own
@@ -81,8 +81,9 @@ The Linux launcher has a page for the picture if the game's launcher header defi
 | Smooth textures | `--smooth-textures` |
 | Full screen | `--fullscreen` |
 | Life bars and names, or whatever `GAME_DISPLAY` is called | `--display WORD` |
+| Skip movies, or whatever `GAME_SKIP_MOVIES` says | `--skip-movies` |
 
-The last row is only there if the header defines `GAME_DISPLAY`, its title, with `GAME_DISPLAY_OPTIONS`, the words, and `GAME_DISPLAY_NAMES`, what the page calls them. It is for games that can [draw their display anew](presentation.md#a-drawing-over-the-picture). The first word is what a player gets at first, and the last one the game's own display, for those who have chosen the console's sharpness. This choice has a line of its own in `launcher.ini`, so that an older launcher still reads the other one.
+The last box is only there if the header defines `GAME_SKIP_MOVIES`, its label, and `GAME_SKIP_MOVIES_HELP`, the line for `--help`. The row above it is only there if the header defines `GAME_DISPLAY`, its title, with `GAME_DISPLAY_OPTIONS`, the words, and `GAME_DISPLAY_NAMES`, what the page calls them. It is for games that can [draw their display anew](presentation.md#a-drawing-over-the-picture). The first word is what a player gets at first, and the last one the game's own display, for those who have chosen the console's sharpness. This choice has a line of its own in `launcher.ini`, so that an older launcher still reads the other one.
 
 The script translates them for the player, because only the port knows what "steady" means for its game: OpenTerasKasi passes `--option smooth=1`. Both launchers keep the choice in the same line of `launcher.ini`. Online, both players need the same screen shape. The rest is up to each of them.
 
