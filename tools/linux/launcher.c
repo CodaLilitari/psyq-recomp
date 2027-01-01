@@ -38,6 +38,18 @@ enum { USAGE = 64, FAILED = 70, NEEDS_DISC = 10, PATH = 4096 };
 extern char **environ;
 
 /* ---- the command line, also what the window's choices turn into --------------------------------------- */
+#ifdef GAME_ADDON
+/* Command line and page use the same source order. An optional image button shares its row's path. */
+static const char *const source_options[] = {GAME_SOURCES};
+static const char *const source_names[] = {GAME_SOURCE_NAMES};
+enum { SOURCE_COUNT = SDL_arraysize(source_options), SOURCE_TOP = 70, SOURCE_PITCH = 54 };
+_Static_assert(SOURCE_COUNT >= 1 && SOURCE_COUNT <= 3 && SOURCE_COUNT == SDL_arraysize(source_names),
+               "one to three sources, one name per source");
+#ifdef GAME_SOURCE_IMAGE
+_Static_assert(GAME_SOURCE_IMAGE >= 0 && GAME_SOURCE_IMAGE < SOURCE_COUNT, "image source outside page");
+#endif
+#endif
+
 typedef struct options {
 #ifdef GAME_NATIVE
     bool c_port;
@@ -63,7 +75,7 @@ typedef struct options {
 #endif
 #ifdef GAME_ADDON
     bool addon, build_addon;
-    const char *sources[2];
+    const char *sources[SOURCE_COUNT];
 #endif
     float scale;
 } options;
@@ -92,12 +104,6 @@ static int display_number(const char *text) {
     return -1;
 }
 #endif
-#endif
-
-#ifdef GAME_ADDON
-/* The options for the folders of the other games that the add-on is made from, and what the page calls them. */
-static const char *const source_options[] = {GAME_SOURCES};
-static const char *const source_names[] = {GAME_SOURCE_NAMES};
 #endif
 
 static bool number(const char *text, long most) {
@@ -174,9 +180,6 @@ static const char *parse(int argc, char **argv, options *o) {
         {"--display", &o->display},
 #endif
 #endif
-#ifdef GAME_ADDON
-        {source_options[0], &o->sources[0]}, {source_options[1], &o->sources[1]},
-#endif
         {"--disc", &o->disc}, {"--mode", &o->mode}, {"--kb-layout", &o->layout}, {"--host", &o->host}, {"--join", &o->join},
         {"--relay", &o->relay}, {"--room", &o->room}, {"--input-delay", &o->delay}, {"--preview", &o->preview},
         {"--preview-state", &o->state}, {"--preview-scale", &scale}};
@@ -185,11 +188,15 @@ static const char *parse(int argc, char **argv, options *o) {
         while (k < SDL_arraysize(flags) && strcmp(argv[i], flags[k].name)) k++;
         if (k < SDL_arraysize(flags)) { *flags[k].value = true; continue; }
         for (k = 0; k < SDL_arraysize(values) && strcmp(argv[i], values[k].name); k++) {}
-        if (k == SDL_arraysize(values) || i + 1 == argc || !argv[i + 1][0] || !strncmp(argv[i + 1], "--", 2)) {
-            snprintf(text, sizeof text, "%s %.80s", k == SDL_arraysize(values) ? "Unknown launcher option" : "Missing value for", argv[i]);
+        const char **value = k < SDL_arraysize(values) ? values[k].value : NULL;
+#ifdef GAME_ADDON
+        for (int j = 0; !value && j < SOURCE_COUNT; j++) if (!strcmp(argv[i], source_options[j])) value = &o->sources[j];
+#endif
+        if (!value || i + 1 == argc || !argv[i + 1][0] || !strncmp(argv[i + 1], "--", 2)) {
+            snprintf(text, sizeof text, "%s %.80s", value ? "Missing value for" : "Unknown launcher option", argv[i]);
             return text;
         }
-        *values[k].value = argv[++i];
+        *value = argv[++i];
     }
     if (scale) o->scale = strtof(scale, NULL);
     if (!(o->scale >= 0.75f && o->scale <= 3)) return "Invalid preview scale.";
@@ -197,7 +204,8 @@ static const char *parse(int argc, char **argv, options *o) {
     bool checks = o->prepare || o->smoke || o->verify;
 #ifdef GAME_ADDON
     checks = checks || o->build_addon;
-    if ((o->sources[0] || o->sources[1]) && !o->build_addon) return "The folders of other games go with --build-" GAME_ADDON ".";
+    for (int i = 0; i < SOURCE_COUNT; i++)
+        if (o->sources[i] && !o->build_addon) return "PC game paths go with --build-" GAME_ADDON ".";
 #endif
     if (o->play && checks) return "Choose play or setup checks.";
     if (o->host || o->join || o->relay) {
@@ -418,7 +426,7 @@ static void setup_arguments(const options *o) {
 #endif
 #ifdef GAME_ADDON
     if (o->build_addon) add("--build-" GAME_ADDON);
-    for (int i = 0; i < 2; i++) add_value(source_options[i], o->sources[i]);
+    for (int i = 0; i < SOURCE_COUNT; i++) add_value(source_options[i], o->sources[i]);
 #endif
     if (o->prepare) add("--setup-only");
     if (o->verify) add("--verify-reference");
@@ -470,7 +478,7 @@ static struct { bool widescreen, plain_3d, smooth_textures, fullscreen, skip_mov
 #endif
 
 #ifdef GAME_ADDON
-static struct { bool on, built, asked, wrong; char text[1024]; field sources[2]; } addon = {.on = true};
+static struct { bool on, built, asked, wrong; char text[1024]; field sources[SOURCE_COUNT]; } addon = {.on = true};
 #endif
 
 static const char *const roles[] = {"Direct host", "Direct join", "Relay host", "Relay join"};
@@ -785,13 +793,17 @@ static void open_addon(void) {
 }
 
 static void begin_addon(void) {
-    static char folders[2][1024];
+    static char folders[SOURCE_COUNT][1024];
     options o = {.build_addon = true};
     if (busy || previewing || installing) return;
     if (!installed) { say_addon("Set the game up with your disc first.", true); return; }
-    for (int i = 0; i < 2; i++)
-        if (trimmed(addon.sources[i].text, folders[i], sizeof folders[i])[0]) o.sources[i] = folders[i];
-    if (!o.sources[0] && !o.sources[1]) { say_addon("Choose the folder of at least one game.", true); return; }
+    bool chosen = false;
+    for (int i = 0; i < SOURCE_COUNT; i++) {
+        if (!trimmed(addon.sources[i].text, folders[i], sizeof folders[i])[0]) continue;
+        o.sources[i] = folders[i];
+        chosen = true;
+    }
+    if (!chosen) { say_addon("Choose at least one source.", true); return; }
     begin_work(ADDON_JOB);
     say_addon("Reading your games\u2026", false);
     setup_arguments(&o);
@@ -1099,13 +1111,23 @@ static void addon_page(void) {
     const float top = BANNER;
     int still = busy ? DISABLED : 0;
     write_text(GAME_ADDON_TITLE, 40, top + 19, 768, 24, 1, GAME_TEXT);
-    write_text(GAME_ADDON_TEXT, 40, top + 54, 768, 14, 0, GAME_SOFT);
-    for (int i = 0; i < 2; i++) {
-        float y = top + 90 + 79 * (float)i;
-        write_text(source_names[i], 40, y, 600, 12, 1, GAME_ACCENT);
-        text_field(&addon.sources[i], "The folder where it is installed", 40, y + 13, 601, !busy);
+    write_text(GAME_ADDON_TEXT, 40, top + 48, 768, 14, 0, GAME_SOFT);
+    for (int i = 0; i < SOURCE_COUNT; i++) {
+        float y = top + SOURCE_TOP + SOURCE_PITCH * (float)i;
+        bool image = false;
+#ifdef GAME_SOURCE_IMAGE
+        image = i == GAME_SOURCE_IMAGE;
+#endif
+        write_text(source_names[i], 40, y + 23, 207, 12, 1, GAME_ACCENT);
+        text_field(&addon.sources[i], image ? "PC folder or CD image" : "Game folder", 254, y, image ? 336 : 449, !busy);
         named = source_names[i];
-        if (button("Browse\u2026", 653, y + 13, 155, 46, still)) browse_for(SOURCE_SLOT + i);
+        if (button("Folder\u2026", image ? 600 : 713, y, 95, 46, still)) browse_for(SOURCE_SLOT + i);
+#ifdef GAME_SOURCE_IMAGE
+        if (image && button("Image\u2026", 705, y, 103, 46, still)) {
+            static const SDL_DialogFileFilter filters[] = {{"CD images", GAME_SOURCE_FILTER}, {"All files", "*"}};
+            SDL_ShowOpenFileDialog(on_file, (void *)(intptr_t)(SOURCE_SLOT + i), window, filters, 2, NULL, false);
+        }
+#endif
     }
     if (check_box(GAME_ADDON_USE, 40, top + 232, 170, 32, addon.on && addon.built, addon.built && !busy)) {
         addon.on = !addon.on;
@@ -1258,7 +1280,7 @@ static void on_line(int kind, const char *text, bool error) {
     }
 #ifdef GAME_ADDON
     if (kind == LOOK_JOB) {
-        for (int i = 0; !error && i < 2; i++) {
+        for (int i = 0; !error && i < SOURCE_COUNT; i++) {
             const char *option = source_options[i] + 2;             /* the same name without its dashes */
             size_t n = strlen(option);
             if (!strncmp(text, option, n) && text[n] == '=' && !addon.sources[i].text[0]) set_field(&addon.sources[i], text + n + 1);
@@ -1362,7 +1384,7 @@ static void on_event(const SDL_Event *e) {
             else install_ended(value);
 #ifdef GAME_ADDON
         } else if (kind >= SOURCE_SLOT) {
-            if (value) say_addon("No file chooser is installed. Drop the folder here, or paste its path.", true);
+            if (value) say_addon("No file chooser is installed. Drop the source here, or paste its path.", true);
             else if (!busy) set_field(&addon.sources[kind - SOURCE_SLOT], text);
 #endif
         } else if (!busy) {
@@ -1409,7 +1431,9 @@ static void on_event(const SDL_Event *e) {
 #ifdef GAME_ADDON
         if (!busy && e->drop.data && shown == ADDON) {               /* into the field that is nearer */
             mouse(e->drop.x, e->drop.y);
-            set_field(&addon.sources[ui.y > BANNER + 165], e->drop.data);
+            int row = 0;
+            while (row + 1 < SOURCE_COUNT && ui.y >= BANNER + SOURCE_TOP + (row + 1) * SOURCE_PITCH - 4) row++;
+            set_field(&addon.sources[row], e->drop.data);
         }
 #endif
         break;
@@ -1466,7 +1490,8 @@ static int preview(options *o) {
 #ifdef GAME_ADDON
     else if (!strcmp(o->state, GAME_ADDON)) {
         static const char *const examples[] = {GAME_ADDON_EXAMPLES};
-        for (int i = 0; i < 2; i++) set_field(&addon.sources[i], examples[i]);
+        _Static_assert(SOURCE_COUNT == SDL_arraysize(examples), "one preview path per source");
+        for (int i = 0; i < SOURCE_COUNT; i++) set_field(&addon.sources[i], examples[i]);
         say_addon(GAME_ADDON_READY, false);
         addon.built = true;
         show(ADDON);
@@ -1556,9 +1581,9 @@ int main(int argc, char **argv) {
     static char full[PATH];
     if (o.disc && realpath(o.disc, full)) o.disc = full;
 #ifdef GAME_ADDON
-    static char source_paths[2][PATH];
+    static char source_paths[SOURCE_COUNT][PATH];
     quiet = quiet || o.build_addon;
-    for (int i = 0; i < 2; i++) if (o.sources[i] && realpath(o.sources[i], source_paths[i])) o.sources[i] = source_paths[i];
+    for (int i = 0; i < SOURCE_COUNT; i++) if (o.sources[i] && realpath(o.sources[i], source_paths[i])) o.sources[i] = source_paths[i];
 #endif
 #ifdef GAME_EDITIONS
     static char archive_path[PATH], variant_path[PATH];

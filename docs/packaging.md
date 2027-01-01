@@ -89,12 +89,16 @@ The script translates them for the player, because only the port knows what "ste
 
 ## A page for what is made from other games
 
-A port can add to its game from the player's own copies of other games, as [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/roster.md) does with fighters from *Jedi Knight*. Both of its launchers have a page for that: a folder for each of two games, filled in if setup can find them, a button that builds, and a switch to play with the result. The Linux launcher has it if the game's launcher header defines `GAME_ADDON`, a word for the files. For `roster` it runs `setup_game.py` in these ways:
+A port can build optional content from a player's own PC games, as [OpenTerasKasi](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/docs/roster.md) does with extra fighters. Define `GAME_ADDON` in the game's Linux launcher header to enable the page. The player can choose where the games are, build once and switch the result on and off.
 
-| Command | What it does |
+Use the same order for `GAME_SOURCES` (one to three long options), `GAME_SOURCE_NAMES` (display labels) and `GAME_ADDON_EXAMPLES` (preview paths). The launcher derives the row count from the options. Every row has a folder chooser. To let one row also accept an image, define `GAME_SOURCE_IMAGE` as its zero-based index and `GAME_SOURCE_FILTER` as an SDL filter such as `"cue;bin;iso;img"`. The image and folder buttons populate the same path. The port handles validation and reads the selected source.
+
+With `GAME_ADDON` set to `"roster"`, the launcher calls `setup_game.py` as follows.
+
+| Option | What setup does |
 | --- | --- |
-| `--roster-state` | Prints a line for each of the two games, `NAME=FOLDER`, with nothing behind the `=` if it is not found, and `roster=` with a sentence about what has been built. The names are those of the options in `GAME_SOURCES`, without their dashes. |
-| `--build-roster`, with the folders as given in `GAME_SOURCES` | Builds and exits. A line that ends with `(3 of 40)...` moves the progress bar, and the last line stays on the page. |
+| `--roster-state` | Prints a line for each configured source, `NAME=PATH`, with nothing behind the `=` if it is not found, and `roster=` with a sentence about what has been built. The names are those of the options in `GAME_SOURCES`, without their dashes. |
+| `--build-roster`, with the paths as given in `GAME_SOURCES` | Builds and exits. A line that ends with `(3 of 40)...` moves the progress bar, and the last line stays on the page. |
 | `--roster` | Plays with it. Online it is left out. |
 
 The page offers to play with it once `GAME_ADDON_FILE` is there, a file in the folder of the installed game. The choice is a line of `launcher.ini`, `roster=on` or `roster=off`. If `setup_game.py` has `ASKS = (("&Fighters", "Nothing is built yet"),)`, [check_package.py](../tests/check_package.py) presses that button of a Windows launcher made with Windows Forms and waits for the answer. The other definitions are texts: see [the header](https://github.com/CodaLilitari/OpenTerasKasi/blob/main/launcher/linux/launcher.h).
