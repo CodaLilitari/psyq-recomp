@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
@@ -32,6 +33,36 @@ def guest() -> bytes:
     a.lw(V0, 4, T0); a.lw(V1, 8, T0); a.nop(); a.addu(V0, V0, V1); a.sw(V0, 4, T0)
     a.b("loop"); a.nop()
     return a.exe("main")
+
+
+class AgentCleanupTest(unittest.TestCase):
+    @staticmethod
+    def stopped():
+        session = object.__new__(psxagent.Agent)
+        session.child = Mock(returncode=0)
+        session.folder = Mock()
+        return session
+
+    @patch("time.sleep")
+    def test_release_runner_log_after_windows_sharing_violation(self, delay):
+        session = self.stopped()
+        busy = PermissionError("runner.log still open")
+        busy.winerror = 32
+        session.folder.cleanup.side_effect = [busy, None]
+        self.assertEqual(session.close(), 0)
+        self.assertEqual(session.folder.cleanup.call_count, 2)
+        delay.assert_called_once()
+
+    @patch("time.sleep")
+    def test_do_not_hide_persistent_errors(self, delay):
+        for code in (5, 32):
+            session = self.stopped()
+            error = PermissionError("cleanup failed")
+            error.winerror = code
+            session.folder.cleanup.side_effect = error
+            with self.assertRaises(PermissionError):
+                session.close()
+            self.assertEqual(session.folder.cleanup.call_count, 6 if code == 32 else 1)
 
 
 @unittest.skipUnless(CC, "needs a C11 compiler")

@@ -21,6 +21,7 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 BUTTONS = "select l3 r3 start up right down left l2 r2 l1 r1 triangle circle cross square".split()
@@ -119,7 +120,16 @@ class Agent:
                 pipe.close()
             except BrokenPipeError:                         # a command it did not live to read
                 pass
-        self.folder.cleanup()
+        # A Windows log reader can briefly keep runner.log open after the
+        # child has exited. Retry only that sharing violation, never the run.
+        for attempt in range(6):
+            try:
+                self.folder.cleanup()
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) != 32 or attempt == 5:
+                    raise
+                time.sleep(0.025 * (2 ** attempt))
         return self.child.returncode
 
     def ask(self, command: str) -> dict:
